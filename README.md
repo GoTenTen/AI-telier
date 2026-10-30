@@ -22,9 +22,11 @@ changements. Bouton **Arrêter l'Atelier** pour tout couper. Journal :
 
 ## Avec Claude Code
 
-Dans un terminal ouvert dans ce dossier : `claude`. Il trouve tout seul les
-outils de l'Atelier (`.mcp.json`) : lancer un agent, lire son journal, voir ses
-changements, l'arrêter, le supprimer. L'Atelier doit tourner.
+Bouton **Claude Code** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
+consignes (`CLAUDE.md`) et ses outils déjà autorisés (`.mcp.json`,
+`.claude/settings.json`) : lancer un agent, lire son journal, voir ses
+changements, l'arrêter, le supprimer. La première fois, il demande de se
+connecter à ton compte Claude.
 
 ## Ce que fait un agent
 

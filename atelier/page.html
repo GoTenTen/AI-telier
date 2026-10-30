@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atelier</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   :root {
     --bg: #14161b; --panel: #1c1f26; --line: #2a2e38; --text: #e6e8ee; --muted: #8b93a7;
@@ -45,6 +46,7 @@
   <span id="model" class="pill">modèle…</span>
   <span id="speed" class="pill">0 tok/s</span>
   <span class="grow"></span>
+  <button class="ghost" id="claude">Claude Code</button>
   <button id="new">Nouvel agent</button>
   <button class="ghost" id="quit">Arrêter l'Atelier</button>
 </header>
@@ -104,7 +106,7 @@ async function refresh() {
   try { state = await api("/api/state"); } catch { document.getElementById("model").textContent = "Atelier arrêté"; return; }
   const model = document.getElementById("model");
   model.textContent = state.model.note;
-  model.className = "pill " + (state.model.kind === "none" ? "bad" : "ok");
+  model.className = "pill " + (state.model.kind === "none" ? "bad" : state.model.kind === "starting" ? "" : "ok");
   document.getElementById("speed").textContent = state.speed + " tok/s en tout";
   const projects = document.getElementById("project");
   if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
@@ -132,6 +134,10 @@ document.getElementById("quit").onclick = async () => {
   if (!confirm("Arrêter l'Atelier ? Les agents en cours s'arrêtent, leurs copies restent.")) return;
   await api("/api/quit", {});
   document.getElementById("model").textContent = "Atelier arrêté";
+};
+document.getElementById("claude").onclick = async () => {
+  const result = await api("/api/claude", {});
+  if (result.error) alert(result.error);
 };
 document.getElementById("new").onclick = () => document.getElementById("newDialog").showModal();
 document.getElementById("cancel").onclick = () => document.getElementById("newDialog").close();

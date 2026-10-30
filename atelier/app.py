@@ -30,6 +30,8 @@ DEFAULTS = {
     },
     "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
     "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
+    # Claude Code, the conductor: its own installer puts it here.
+    "claude": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
 }
 
 
@@ -60,11 +62,11 @@ class Backend:
 
     def __init__(self, config):
         self.config = config
-        self.kind = "none"
+        self.kind = "starting"
         self.url = ""
         self.model = config["ollama"]["model"]
         self.process = None
-        self.note = "not started"
+        self.note = "the local model is starting..."
 
     def _get(self, url, timeout=3):
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -135,6 +137,9 @@ class Atelier:
         self.lock = threading.Lock()
         # Set from the page's stop button: the launcher then shuts everything down.
         self.quit = threading.Event()
+        # When the page last asked for news: it asks every second and a half
+        # while its window is open, so a long silence means it was closed.
+        self.last_seen = None
 
     def model(self):
         if self.model_factory is not None:
@@ -207,6 +212,19 @@ class Atelier:
         if os.path.exists(log):
             os.remove(log)
 
+    def open_claude(self):
+        """Claude Code in a terminal of its own, in the Atelier's folder, where
+        it finds its instructions (CLAUDE.md) and its tools (.mcp.json)."""
+        claude = self.config.get("claude", "")
+        if not os.path.isfile(claude):
+            raise ValueError("Claude Code is not installed at " + claude)
+        terminal = shutil.which("wt")
+        if terminal:
+            command = [terminal, "-d", ROOT, "--title", "Claude Code", claude]
+        else:
+            command = ["cmd", "/c", "start", "Claude Code", "/D", ROOT, claude]
+        subprocess.Popen(command, cwd=ROOT)
+
     def state(self):
         with self.lock:
             agents = [a.summary_view() for a in self.agents.values()]
@@ -240,7 +258,11 @@ def handler_for(atelier):
                 if not parts:
                     with open(page, "rb") as handle:
                         return self.send(200, handle.read(), "text/html")
+                if parts == ["favicon.ico"]:
+                    with open(os.path.join(ROOT, "atelier.ico"), "rb") as handle:
+                        return self.send(200, handle.read(), "image/x-icon")
                 if parts == ["api", "state"]:
+                    atelier.last_seen = time.time()
                     return self.send(200, atelier.state())
                 if len(parts) == 3 and parts[:2] == ["api", "agent"]:
                     agent = atelier.agents[parts[2]]
@@ -254,6 +276,9 @@ def handler_for(atelier):
         def do_POST(self):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
+                if parts == ["api", "claude"]:
+                    atelier.open_claude()
+                    return self.send(200, {"ok": True})
                 if parts == ["api", "quit"]:
                     atelier.quit.set()
                     return self.send(200, {"ok": True})
@@ -277,7 +302,13 @@ def handler_for(atelier):
     return Handler
 
 
+class OwnPortServer(ThreadingHTTPServer):
+    # Never share the port: on Windows the default would let a second
+    # Atelier bind it too, and load the model a second time.
+    allow_reuse_address = False
+
+
 def serve(atelier, port):
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(atelier))
+    server = OwnPortServer(("127.0.0.1", port), handler_for(atelier))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

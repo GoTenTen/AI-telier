@@ -185,6 +185,8 @@ class AtelierTests(unittest.TestCase):
     def test_page_and_state(self):
         with urllib.request.urlopen(self.url + "/") as response:
             self.assertIn(b"Atelier", response.read())
+        with urllib.request.urlopen(self.url + "/favicon.ico") as response:
+            self.assertEqual(response.headers["Content-Type"].split(";")[0], "image/x-icon")
         state = self.call("/api/state")
         self.assertEqual(state["projects"], ["Demo"])
         self.assertEqual(state["agents"], [])
@@ -207,6 +209,19 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
         self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
         self.assertEqual(self.call(f"/api/agent/{agent['id']}"), {"error": "no such agent"})
+
+    def test_the_page_checking_in_is_noted(self):
+        self.assertIsNone(self.atelier.last_seen)
+        self.call("/api/state")
+        self.assertAlmostEqual(self.atelier.last_seen, time.time(), delta=5)
+
+    def test_one_atelier_per_port(self):
+        with self.assertRaises(OSError):
+            app.serve(self.atelier, self.server.server_address[1])
+
+    def test_claude_button_reports_a_missing_install(self):
+        self.atelier.config["claude"] = os.path.join(self.dir, "nowhere", "claude.exe")
+        self.assertIn("not installed", self.call("/api/claude", {})["error"])
 
     def test_quit_from_the_page(self):
         self.assertFalse(self.atelier.quit.is_set())
