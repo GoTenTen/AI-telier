@@ -1,0 +1,278 @@
+"""The Atelier: a local page to run several model agents side by side.
+
+Everything it keeps lives under the Atelier folder (data/): its settings,
+each agent's log and each agent's working copy. The only trace it leaves in
+a project is one git branch per agent, atelier/<id>, which uninstall.py
+removes along with the working copies.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .agent import Agent, OpenAIModel, Workspace
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DATA = os.path.join(ROOT, "data")
+WORK = os.path.join(DATA, "work")
+
+DEFAULTS = {
+    "port": 7878,
+    "projects": {
+        "LaMenace": {"path": "C:/Dev/LaMenace", "test": ["bash", "./tools/test.sh"]},
+    },
+    "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
+    "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
+}
+
+
+def load_config():
+    os.makedirs(DATA, exist_ok=True)
+    path = os.path.join(DATA, "config.json")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(DEFAULTS, handle, indent=2)
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    for key, value in DEFAULTS.items():
+        config.setdefault(key, value)
+    return config
+
+
+def git(*args, cwd):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+    if done.returncode != 0:
+        raise RuntimeError(done.stderr.strip() or done.stdout.strip())
+    return done.stdout
+
+
+class Backend:
+    """The local model: llama.cpp when it is there (agents really run side
+    by side), Ollama otherwise (they take turns). One model loaded, ever."""
+
+    def __init__(self, config):
+        self.config = config
+        self.kind = "none"
+        self.url = ""
+        self.model = config["ollama"]["model"]
+        self.process = None
+        self.note = "not started"
+
+    def _get(self, url, timeout=3):
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.read()
+
+    def _ollama_blob(self):
+        """The model file Ollama already downloaded, so llama.cpp needs no copy."""
+        try:
+            done = subprocess.run(["ollama", "show", "--modelfile", self.model], capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        for line in done.stdout.splitlines():
+            if line.startswith("FROM ") and os.path.isfile(line[5:].strip()):
+                return line[5:].strip()
+        return None
+
+    def _unload_ollama(self):
+        body = json.dumps({"model": self.model, "keep_alive": 0}).encode()
+        try:
+            urllib.request.urlopen(urllib.request.Request(self.config["ollama"]["url"] + "/api/generate",
+                                                          data=body), timeout=30).read()
+        except OSError:
+            pass
+
+    def start(self):
+        llama = self.config["llama"]
+        blob = self._ollama_blob() if os.path.isfile(llama["server"]) else None
+        if blob:
+            self._unload_ollama()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.process = subprocess.Popen(
+                [llama["server"], "-m", blob, "--port", str(llama["port"]), "--host", "127.0.0.1",
+                 "-ngl", "99", "--parallel", str(llama["parallel"]), "-c", str(llama["context"])],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+            self.kind, self.url = "llama.cpp", f"http://127.0.0.1:{llama['port']}"
+            for _ in range(120):
+                try:
+                    self._get(self.url + "/health")
+                    self.note = f"llama.cpp, {llama['parallel']} agents at once"
+                    return
+                except OSError:
+                    time.sleep(1)
+            self.note = "llama.cpp did not answer; falling back to Ollama"
+            self.stop()
+        try:
+            self._get(self.config["ollama"]["url"] + "/api/tags")
+            self.kind, self.url = "ollama", self.config["ollama"]["url"]
+            self.note = "Ollama, agents take turns (add llama.cpp to run them side by side)"
+        except OSError:
+            self.kind, self.note = "none", "no local model: start Ollama"
+
+    def stop(self):
+        if self.process is not None:
+            self.process.terminate()
+            self.process = None
+
+    def view(self):
+        return {"kind": self.kind, "note": self.note, "model": self.model}
+
+
+class Atelier:
+    def __init__(self, config, model_factory=None):
+        self.config = config
+        self.backend = Backend(config)
+        self.model_factory = model_factory
+        self.agents = {}
+        self.lock = threading.Lock()
+
+    def model(self):
+        if self.model_factory is not None:
+            return self.model_factory()
+        return OpenAIModel(self.backend.url, self.backend.model)
+
+    def worktree(self, project, ident):
+        repo = self.config["projects"][project]["path"]
+        folder = os.path.join(WORK, ident)
+        os.makedirs(WORK, exist_ok=True)
+        git("worktree", "add", "-b", f"atelier/{ident}", folder, "HEAD", cwd=repo)
+        return folder
+
+    def spawn(self, task, project="LaMenace"):
+        if project not in self.config["projects"]:
+            raise ValueError("unknown project: " + project)
+        if not task or not task.strip():
+            raise ValueError("a task is needed")
+        ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+        folder = self.worktree(project, ident)
+        settings = self.config["projects"][project]
+        workspace = Workspace(folder, settings.get("test"))
+        agent = Agent(ident, task.strip(), workspace, self.model(), on_change=self.save)
+        agent.project = project
+        with self.lock:
+            self.agents[ident] = agent
+        threading.Thread(target=self._run, args=(agent,), daemon=True).start()
+        return agent
+
+    def _run(self, agent):
+        agent.run()
+        if agent.status == "done":
+            try:
+                git("add", "-A", cwd=agent.workspace.root)
+                git("commit", "-m", "Atelier agent: " + agent.summary.splitlines()[0][:70],
+                    "--allow-empty", cwd=agent.workspace.root)
+            except RuntimeError as error:
+                agent.event("status", "could not commit: " + str(error))
+        self.save(agent)
+
+    def save(self, agent):
+        folder = os.path.join(DATA, "agents")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, agent.id + ".json"), "w", encoding="utf-8") as handle:
+            json.dump({**agent.summary_view(), "project": getattr(agent, "project", ""),
+                       "events": agent.events}, handle, ensure_ascii=False)
+
+    def diff(self, ident):
+        agent = self.agents[ident]
+        root = agent.workspace.root
+        git("add", "-A", cwd=root)
+        staged = git("diff", "--cached", "--stat", cwd=root) + "\n" + git("diff", "--cached", cwd=root)
+        committed = git("diff", "HEAD~1", "--stat", cwd=root) if agent.status == "done" else ""
+        return (committed + staged).strip() or "(no change)"
+
+    def discard(self, ident):
+        agent = self.agents.pop(ident)
+        agent.stop()
+        repo = self.config["projects"][agent.project]["path"]
+        try:
+            git("worktree", "remove", "--force", agent.workspace.root, cwd=repo)
+        except RuntimeError:
+            shutil.rmtree(agent.workspace.root, ignore_errors=True)
+            git("worktree", "prune", cwd=repo)
+        try:
+            git("branch", "-D", f"atelier/{ident}", cwd=repo)
+        except RuntimeError:
+            pass
+        log = os.path.join(DATA, "agents", ident + ".json")
+        if os.path.exists(log):
+            os.remove(log)
+
+    def state(self):
+        with self.lock:
+            agents = [a.summary_view() for a in self.agents.values()]
+        running = [a for a in self.agents.values() if a.status == "running"]
+        return {"model": self.backend.view(), "agents": agents, "projects": list(self.config["projects"]),
+                "speed": round(sum(a.speed for a in running), 1)}
+
+
+def handler_for(atelier):
+    page = os.path.join(HERE, "page.html")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, code, body, kind="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def body(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(length) or b"{}")
+
+        def do_GET(self):
+            parts = [p for p in self.path.split("?")[0].split("/") if p]
+            try:
+                if not parts:
+                    with open(page, "rb") as handle:
+                        return self.send(200, handle.read(), "text/html")
+                if parts == ["api", "state"]:
+                    return self.send(200, atelier.state())
+                if len(parts) == 3 and parts[:2] == ["api", "agent"]:
+                    agent = atelier.agents[parts[2]]
+                    return self.send(200, {**agent.summary_view(), "events": agent.events})
+                if len(parts) == 4 and parts[:2] == ["api", "agent"] and parts[3] == "diff":
+                    return self.send(200, {"diff": atelier.diff(parts[2])})
+            except KeyError:
+                return self.send(404, {"error": "no such agent"})
+            self.send(404, {"error": "not found"})
+
+        def do_POST(self):
+            parts = [p for p in self.path.split("?")[0].split("/") if p]
+            try:
+                if parts == ["api", "agents"]:
+                    body = self.body()
+                    agent = atelier.spawn(body.get("task", ""), body.get("project", "LaMenace"))
+                    return self.send(200, agent.summary_view())
+                if len(parts) == 4 and parts[:2] == ["api", "agent"]:
+                    if parts[3] == "stop":
+                        atelier.agents[parts[2]].stop()
+                        return self.send(200, {"ok": True})
+                    if parts[3] == "discard":
+                        atelier.discard(parts[2])
+                        return self.send(200, {"ok": True})
+            except KeyError:
+                return self.send(404, {"error": "no such agent"})
+            except (ValueError, RuntimeError) as error:
+                return self.send(400, {"error": str(error)})
+            self.send(404, {"error": "not found"})
+
+    return Handler
+
+
+def serve(atelier, port):
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(atelier))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server

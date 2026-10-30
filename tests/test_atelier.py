@@ -1,0 +1,250 @@
+"""The Atelier, end to end, with a scripted model instead of the real one.
+
+    python -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+import mcp_server
+from atelier import app
+from atelier.agent import Agent, ToolError, Workspace, parse_tool
+
+
+def git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+def make_repo(folder):
+    os.makedirs(folder)
+    git("init", "-q", "-b", "main", cwd=folder)
+    git("config", "user.email", "test@example.com", cwd=folder)
+    git("config", "user.name", "Test", cwd=folder)
+    with open(os.path.join(folder, "hello.txt"), "w", encoding="utf-8") as handle:
+        handle.write("hello\nworld\n")
+    git("add", "-A", cwd=folder)
+    git("commit", "-q", "-m", "first", cwd=folder)
+
+
+def scripted(*replies):
+    """A model that answers with these texts in turn."""
+    queue = list(replies)
+
+    def model(_messages):
+        return queue.pop(0), 10, 0.5
+
+    return model
+
+
+def tool(name, **args):
+    return "thinking\n```tool\n" + json.dumps({"name": name, "args": args}) + "\n```"
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        make_repo(os.path.join(self.dir, "repo"))
+        self.ws = Workspace(os.path.join(self.dir, "repo"), ["python", "-c", "print('tests ok')"])
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_paths_stay_inside(self):
+        for bad in ["../outside.txt", "..", "/etc/passwd", "C:/Windows/win.ini", "sub/../../x", ".git/config", ""]:
+            with self.assertRaises(ToolError, msg=bad):
+                self.ws.path(bad)
+        self.assertTrue(self.ws.path("hello.txt").endswith("hello.txt"))
+
+    def test_tools(self):
+        self.assertIn("hello.txt", self.ws.list_files("."))
+        self.assertNotIn(".git", self.ws.list_files("."))
+        self.assertIn("1\thello", self.ws.read_file("hello.txt"))
+        self.ws.write_file("src/new.luau", "return 1\n")
+        self.assertIn("return 1", self.ws.read_file("src/new.luau"))
+        self.ws.replace("hello.txt", "world", "there")
+        self.assertIn("there", self.ws.read_file("hello.txt"))
+        with self.assertRaises(ToolError):
+            self.ws.replace("hello.txt", "missing", "x")
+        with self.assertRaises(ToolError):
+            self.ws.replace("hello.txt", "", "x")
+        self.assertIn("hello.txt:1", self.ws.search("hello"))
+        self.assertIn("exit code 0", self.ws.run_tests())
+        self.assertIn("tests ok", self.ws.run_tests())
+
+    def test_parse_tool(self):
+        self.assertEqual(parse_tool(tool("read_file", path="a")), ("read_file", {"path": "a"}))
+        self.assertIsNone(parse_tool("no block here"))
+        self.assertIsNone(parse_tool("```tool\n{not json}\n```"))
+        self.assertIsNone(parse_tool("```tool\n[1, 2]\n```"))
+        self.assertEqual(parse_tool('```tool\n{"name": "finish"}\n```'), ("finish", {}))
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        make_repo(os.path.join(self.dir, "repo"))
+        self.ws = Workspace(os.path.join(self.dir, "repo"))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_works_then_finishes(self):
+        agent = Agent("a1", "write a file", self.ws, scripted(
+            tool("write_file", path="out.txt", content="done"),
+            tool("finish", summary="wrote out.txt")))
+        agent.run()
+        self.assertEqual(agent.status, "done")
+        self.assertEqual(agent.summary, "wrote out.txt")
+        self.assertEqual(agent.steps, 2)
+        self.assertEqual(agent.tokens, 20)
+        self.assertAlmostEqual(agent.speed, 20.0)
+        self.assertTrue(os.path.exists(os.path.join(self.ws.root, "out.txt")))
+
+    def test_tool_errors_go_back_to_the_model(self):
+        agent = Agent("a2", "t", self.ws, scripted(
+            tool("read_file", path="../escape"),
+            tool("finish", summary="gave up nicely")))
+        agent.run()
+        self.assertEqual(agent.status, "done")
+        self.assertTrue(any(e["text"].startswith("ERROR") for e in agent.events))
+
+    def test_silent_model_fails_after_three_strikes(self):
+        agent = Agent("a3", "t", self.ws, scripted("hm", "hm", "hm"))
+        agent.run()
+        self.assertEqual(agent.status, "failed")
+
+    def test_crashing_model_fails_cleanly(self):
+        def broken(_messages):
+            raise OSError("server down")
+        agent = Agent("a4", "t", self.ws, broken)
+        agent.run()
+        self.assertEqual(agent.status, "failed")
+        self.assertIn("server down", agent.events[-1]["text"])
+
+    def test_stop(self):
+        agent = Agent("a5", "t", self.ws, scripted(tool("list_files", path=".")))
+        agent.stop()
+        agent.run()
+        self.assertEqual(agent.status, "stopped")
+
+    def test_unknown_tool_and_bad_args(self):
+        agent = Agent("a6", "t", self.ws, scripted(
+            tool("rm_rf", path="."), tool("read_file", nope=1), tool("finish", summary="ok")))
+        agent.run()
+        errors = [e["text"] for e in agent.events if e["kind"] == "result"]
+        self.assertTrue(errors[0].startswith("ERROR: unknown tool"))
+        self.assertTrue(errors[1].startswith("ERROR: bad arguments"))
+
+
+class AtelierTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.repo = os.path.join(self.dir, "repo")
+        make_repo(self.repo)
+        self.saved = (app.DATA, app.WORK)
+        app.DATA = os.path.join(self.dir, "data")
+        app.WORK = os.path.join(app.DATA, "work")
+        config = {**app.DEFAULTS, "port": 0, "projects": {"Demo": {"path": self.repo, "test": None}}}
+        replies = [tool("write_file", path="made.txt", content="by the agent"), tool("finish", summary="made it")]
+        self.atelier = app.Atelier(config, model_factory=lambda: scripted(*replies))
+        self.server = app.serve(self.atelier, 0)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        for ident in list(self.atelier.agents):
+            self.atelier.discard(ident)
+        app.DATA, app.WORK = self.saved
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def call(self, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            return json.load(error)
+
+    def wait(self, ident):
+        for _ in range(100):
+            if self.atelier.agents[ident].status in ("done", "failed", "stopped") and \
+                    os.path.exists(os.path.join(app.DATA, "agents", ident + ".json")):
+                time.sleep(0.2)
+                return
+            time.sleep(0.05)
+        self.fail("agent did not finish")
+
+    def test_page_and_state(self):
+        with urllib.request.urlopen(self.url + "/") as response:
+            self.assertIn(b"Atelier", response.read())
+        state = self.call("/api/state")
+        self.assertEqual(state["projects"], ["Demo"])
+        self.assertEqual(state["agents"], [])
+
+    def test_agent_works_on_its_own_branch(self):
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.wait(agent["id"])
+        done = self.call(f"/api/agent/{agent['id']}")
+        self.assertEqual(done["status"], "done")
+        branch = f"atelier/{agent['id']}"
+        self.assertIn(branch, git("branch", "--list", branch, cwd=self.repo))
+        self.assertIn("made.txt", git("show", "--stat", branch, cwd=self.repo))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "made.txt")), "main stays untouched")
+        self.assertIn("made.txt", self.call(f"/api/agent/{agent['id']}/diff")["diff"])
+
+    def test_discard_leaves_nothing(self):
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.wait(agent["id"])
+        self.assertEqual(self.call(f"/api/agent/{agent['id']}/discard", {}), {"ok": True})
+        self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
+        self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
+        self.assertEqual(self.call(f"/api/agent/{agent['id']}"), {"error": "no such agent"})
+
+    def test_bad_requests(self):
+        self.assertIn("error", self.call("/api/agents", {"task": "", "project": "Demo"}))
+        self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))
+        self.assertIn("error", self.call("/api/agent/nope/stop", {}))
+        self.assertIn("error", self.call("/api/nothing"))
+
+
+class McpTests(unittest.TestCase):
+    def test_protocol(self):
+        init = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"protocolVersion": "2025-06-18"}})
+        self.assertEqual(init["result"]["serverInfo"]["name"], "atelier")
+        self.assertIsNone(mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        tools = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        self.assertEqual({t["name"] for t in tools},
+                         {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"})
+        calls = []
+
+        def fake(name, args):
+            calls.append((name, args))
+            return {"id": "x1"}
+        reply = mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                   "params": {"name": "spawn_agent", "arguments": {"task": "do it"}}}, tool=fake)
+        self.assertEqual(calls, [("spawn_agent", {"task": "do it"})])
+        self.assertFalse(reply["result"]["isError"])
+        self.assertIn("x1", reply["result"]["content"][0]["text"])
+        unknown = mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"})
+        self.assertEqual(unknown["error"]["code"], -32601)
+
+    def test_atelier_down_is_reported(self):
+        saved = mcp_server.ATELIER
+        mcp_server.ATELIER = "http://127.0.0.1:1"
+        try:
+            self.assertIn("not running", mcp_server.run_tool("list_agents", {})["error"])
+        finally:
+            mcp_server.ATELIER = saved
+
+
+if __name__ == "__main__":
+    unittest.main()

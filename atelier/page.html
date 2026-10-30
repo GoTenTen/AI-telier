@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atelier</title>
+<style>
+  :root {
+    --bg: #14161b; --panel: #1c1f26; --line: #2a2e38; --text: #e6e8ee; --muted: #8b93a7;
+    --accent: #6e8cff; --ok: #4cc38a; --warn: #e5b454; --bad: #e5677a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0; }
+  .pill { padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); }
+  .grow { flex: 1; }
+  button { background: var(--accent); color: white; border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
+  button.danger { background: transparent; border: 1px solid var(--bad); color: var(--bad); }
+  main { display: flex; gap: 12px; padding: 14px; overflow-x: auto; height: calc(100vh - 58px); }
+  .empty { color: var(--muted); margin: auto; text-align: center; }
+  .col { flex: 0 0 380px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 0; }
+  .col .head { padding: 12px; border-bottom: 1px solid var(--line); }
+  .col .task { font-weight: 600; white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
+  .meta { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #252a35; color: var(--muted); }
+  .badge.running { color: var(--accent); } .badge.done { color: var(--ok); } .badge.failed, .badge.stopped { color: var(--bad); }
+  .log { flex: 1; overflow-y: auto; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+  .ev { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+  .ev.think { color: var(--text); } .ev.tool { color: var(--accent); } .ev.result { color: var(--muted); } .ev.status { color: var(--warn); }
+  .actions { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; width: min(640px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; }
+  textarea { min-height: 160px; resize: vertical; }
+  pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre; }
+  .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Atelier</h1>
+  <span id="model" class="pill">modèle…</span>
+  <span id="speed" class="pill">0 tok/s</span>
+  <span class="grow"></span>
+  <button id="new">Nouvel agent</button>
+</header>
+<main id="cols"><div class="empty">Aucun agent pour l'instant.<br>Clique sur « Nouvel agent », ou demande à Claude Code d'en lancer.</div></main>
+
+<dialog id="newDialog">
+  <h3>Nouvel agent</h3>
+  <p class="badge">Une tâche précise et petite marche mieux qu'une grande tâche floue.</p>
+  <p><select id="project"></select></p>
+  <textarea id="task" placeholder="Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"></textarea>
+  <div class="row"><button class="ghost" id="cancel">Annuler</button><button id="go">Lancer</button></div>
+</dialog>
+<dialog id="diffDialog"><h3>Changements</h3><pre class="diff" id="diffText"></pre><div class="row"><button id="closeDiff">Fermer</button></div></dialog>
+
+<script>
+const labels = { queued: "en attente", running: "en cours", done: "fini", failed: "échec", stopped: "arrêté" };
+const seen = {};       // agent id -> number of events drawn
+const cols = document.getElementById("cols");
+
+async function api(path, body) {
+  const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  return response.json();
+}
+
+function column(agent) {
+  let col = document.getElementById("a-" + agent.id);
+  if (col) return col;
+  col = document.createElement("section");
+  col.className = "col";
+  col.id = "a-" + agent.id;
+  col.innerHTML = `<div class="head"><div class="task"></div><div class="meta"></div></div>
+    <div class="log"></div>
+    <div class="actions"><button class="ghost" data-act="diff">Voir les changements</button>
+      <button class="ghost" data-act="stop">Arrêter</button><span class="grow"></span>
+      <button class="danger" data-act="discard">Supprimer</button></div>`;
+  col.querySelector(".task").textContent = agent.task;
+  col.querySelector('[data-act="diff"]').onclick = async () => {
+    const result = await api(`/api/agent/${agent.id}/diff`);
+    document.getElementById("diffText").textContent = result.diff || result.error;
+    document.getElementById("diffDialog").showModal();
+  };
+  col.querySelector('[data-act="stop"]').onclick = () => api(`/api/agent/${agent.id}/stop`, {});
+  col.querySelector('[data-act="discard"]').onclick = async () => {
+    if (!confirm("Supprimer cet agent, sa copie de travail et sa branche ?")) return;
+    await api(`/api/agent/${agent.id}/discard`, {});
+    col.remove(); delete seen[agent.id];
+  };
+  const empty = cols.querySelector(".empty");
+  if (empty) empty.remove();
+  cols.appendChild(col);
+  return col;
+}
+
+async function refresh() {
+  let state;
+  try { state = await api("/api/state"); } catch { document.getElementById("model").textContent = "Atelier arrêté"; return; }
+  const model = document.getElementById("model");
+  model.textContent = state.model.note;
+  model.className = "pill " + (state.model.kind === "none" ? "bad" : "ok");
+  document.getElementById("speed").textContent = state.speed + " tok/s en tout";
+  const projects = document.getElementById("project");
+  if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
+  for (const agent of state.agents) {
+    const col = column(agent);
+    col.querySelector(".meta").innerHTML =
+      `<span class="badge ${agent.status}">${labels[agent.status] || agent.status}</span>
+       <span class="badge">${agent.speed} tok/s</span><span class="badge">${agent.steps} étapes</span>`;
+    if ((seen[agent.id] || 0) < agent.events) {
+      const detail = await api(`/api/agent/${agent.id}`);
+      const log = col.querySelector(".log");
+      for (const ev of detail.events.slice(seen[agent.id] || 0)) {
+        const line = document.createElement("div");
+        line.className = "ev " + ev.kind;
+        line.textContent = (ev.kind === "tool" ? "→ " : ev.kind === "result" ? "  " : "") + ev.text;
+        log.appendChild(line);
+      }
+      seen[agent.id] = detail.events.length;
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+}
+
+document.getElementById("new").onclick = () => document.getElementById("newDialog").showModal();
+document.getElementById("cancel").onclick = () => document.getElementById("newDialog").close();
+document.getElementById("closeDiff").onclick = () => document.getElementById("diffDialog").close();
+document.getElementById("go").onclick = async () => {
+  const task = document.getElementById("task").value;
+  const result = await api("/api/agents", { task, project: document.getElementById("project").value });
+  if (result.error) { alert(result.error); return; }
+  document.getElementById("task").value = "";
+  document.getElementById("newDialog").close();
+  refresh();
+};
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>
