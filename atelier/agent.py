@@ -185,8 +185,9 @@ class OpenAIModel:
 class Agent:
     """Works on one task until it calls finish, fails, or is stopped."""
 
-    def __init__(self, ident, task, workspace, model, on_change=None):
+    def __init__(self, ident, task, workspace, model, on_change=None, max_steps=MAX_STEPS):
         self.id = ident
+        self.max_steps = max_steps
         self.task = task
         self.workspace = workspace
         self.model = model
@@ -239,7 +240,7 @@ class Agent:
                     {"role": "user", "content": "Your task:\n" + self.task}]
         strikes = 0
         try:
-            while self.steps < MAX_STEPS:
+            while self.steps < self.max_steps:
                 if self._stop.is_set():
                     self.status = "stopped"
                     self.event("status", "stopped")
@@ -274,7 +275,7 @@ class Agent:
                     result = "ERROR: " + str(error)
                 self.event("result", result[:1500])
                 messages.append({"role": "user", "content": f"Result of {name}:\n{result}"})
-            raise ToolError(f"no finish after {MAX_STEPS} steps")
+            raise ToolError(f"no finish after {self.max_steps} steps")
         except Exception as error:  # an agent's failure must never take the app down
             self.status = "failed"
             self.event("status", "failed: " + str(error))
@@ -282,4 +283,4 @@ class Agent:
     def summary_view(self):
         return {"id": self.id, "task": self.task, "status": self.status, "summary": self.summary,
                 "steps": self.steps, "tokens": self.tokens, "speed": round(self.speed, 1),
-                "events": len(self.events)}
+                "events": len(self.events), "max_steps": self.max_steps}

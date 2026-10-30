@@ -10,70 +10,156 @@
 <script src="/static/addon-fit.js"></script>
 <style>
   :root {
-    --bg: #14161b; --panel: #1c1f26; --line: #2a2e38; --text: #e6e8ee; --muted: #8b93a7;
-    --accent: #6e8cff; --ok: #4cc38a; --warn: #e5b454; --bad: #e5677a;
+    --bg: #111318; --side: #16181e; --panel: #1b1e25; --raised: #232731; --line: #2a2e38;
+    --text: #e6e8ee; --muted: #8b93a7; --faint: #5d6476;
+    --accent: #6e8cff; --ok: #4cc38a; --warn: #e5b454; --bad: #e5677a; --screen: #0c0d10;
+    --radius: 10px; --gap: 12px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
-  header { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
-  h1 { font-size: 16px; margin: 0; }
-  .pill { padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
-  .pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); }
+  html, body { height: 100%; }
+  body { margin: 0; display: flex; background: var(--bg); color: var(--text);
+         font: 13px/1.45 system-ui, "Segoe UI", sans-serif; overflow: hidden; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px; border: 1px solid var(--line);
+           background: var(--raised); color: var(--text); }
+  button:hover { border-color: var(--faint); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { background: transparent; border-color: transparent; color: var(--bad); }
+  button.danger:hover { border-color: var(--bad); }
+  button.small { padding: 3px 9px; font-size: 12px; }
+  select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+                     border-radius: 8px; padding: 6px 8px; }
+  select:focus, textarea:focus { outline: none; border-color: var(--accent); }
   .grow { flex: 1; }
-  button { background: var(--accent); color: white; border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
-  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
-  button.danger { background: transparent; border: 1px solid var(--bad); color: var(--bad); }
-  main { display: flex; gap: 12px; padding: 14px; overflow-x: auto; height: calc(100vh - 58px); }
-  .empty { color: var(--muted); margin: auto; text-align: center; }
-  .col { flex: 0 0 380px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 0; }
-  .col .head { padding: 12px; border-bottom: 1px solid var(--line); }
-  .col .task { font-weight: 600; white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
-  .meta { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-  .badge { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #252a35; color: var(--muted); }
-  .badge.running { color: var(--accent); } .badge.done { color: var(--ok); } .badge.failed, .badge.stopped { color: var(--bad); }
-  .log { flex: 1; overflow-y: auto; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+  .muted { color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .dot.run { background: var(--accent); box-shadow: 0 0 0 3px rgba(110,140,255,.18); }
+
+  /* Side hub */
+  aside { flex: 0 0 284px; display: flex; flex-direction: column; background: var(--side);
+          border-right: 1px solid var(--line); min-height: 0; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; }
+  .brand img { width: 22px; height: 22px; }
+  .brand b { font-size: 15px; }
+  .scroll { flex: 1; overflow-y: auto; padding: 0 12px 12px; display: flex; flex-direction: column; gap: var(--gap); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+  .card h2 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+             color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .field label { color: var(--muted); }
+  .field select { width: 150px; }
+  .card button.wide { width: 100%; margin-top: 4px; }
+  .stat { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .stat span:last-child { font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; margin: 2px 0 8px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .model-name { font-weight: 600; word-break: break-word; }
+  .note { font-size: 12px; color: var(--muted); margin: 2px 0 10px; }
+  .sessions { display: flex; flex-direction: column; gap: 2px; }
+  .session { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .session:hover { background: var(--raised); }
+  .session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session small { margin-left: auto; color: var(--faint); }
+  .foot { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  .foot button { flex: 1; }
+
+  /* Work area: every panel, terminal or agent, is the same card */
+  main { flex: 1; display: flex; gap: var(--gap); padding: var(--gap); overflow-x: auto; min-width: 0; }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 380px; }
+  .empty b { display: block; color: var(--text); font-size: 15px; margin-bottom: 6px; }
+  .panel { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+           border-radius: var(--radius); min-height: 0; overflow: hidden; }
+  .panel.flash { border-color: var(--accent); }
+  .panel.term { flex: 0 0 720px; resize: horizontal; }
+  .panel.agent { flex: 0 0 380px; }
+  .panel .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line);
+                 min-height: 42px; }
+  .panel .head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .panel .head select { padding: 3px 6px; font-size: 12px; }
+  .panel .screen { flex: 1; min-height: 0; padding: 6px; background: var(--screen); }
+  .chip { font-size: 11px; padding: 2px 8px; border-radius: 6px; background: var(--raised); color: var(--muted);
+          white-space: nowrap; }
+  .chip.running { color: var(--accent); } .chip.done { color: var(--ok); }
+  .chip.failed, .chip.stopped { color: var(--bad); }
+  .task { padding: 10px 12px 0; font-weight: 600; white-space: pre-wrap; max-height: 5.5em; overflow: hidden; }
+  .meta { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px 10px; border-bottom: 1px solid var(--line); }
+  .log { flex: 1; overflow-y: auto; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace;
+         background: var(--screen); }
   .ev { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
-  .ev.think { color: var(--text); } .ev.tool { color: var(--accent); } .ev.result { color: var(--muted); } .ev.status { color: var(--warn); }
-  .term { flex: 0 0 720px; display: flex; flex-direction: column; background: #0c0d10; border: 1px solid var(--line); border-radius: 12px; min-height: 0; resize: horizontal; overflow: hidden; }
-  .term .bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); border-radius: 12px 12px 0 0; }
-  .term .bar b { flex: 1; }
-  .term .screen { flex: 1; min-height: 0; padding: 6px; }
-  .term button { padding: 3px 10px; }
-  .actions { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; width: min(640px, 92vw); }
+  .ev.tool { color: var(--accent); } .ev.result { color: var(--muted); } .ev.status { color: var(--warn); }
+  .actions { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
+
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
+           width: min(640px, 92vw); padding: 18px; }
   dialog::backdrop { background: rgba(0,0,0,.55); }
-  textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; }
-  textarea { min-height: 160px; resize: vertical; }
-  pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre; }
+  dialog h3 { margin: 0 0 6px; font-size: 15px; }
+  dialog textarea { width: 100%; min-height: 160px; resize: vertical; margin-top: 10px; }
+  dialog select { width: 100%; margin-top: 10px; }
+  pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre;
+             background: var(--screen); padding: 10px; border-radius: 8px; }
   .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Atelier</h1>
-  <span id="model" class="pill">modèle…</span>
-  <span id="speed" class="pill">0 tok/s</span>
-  <span class="grow"></span>
-  <button class="ghost" id="claude">+ Claude Code</button>
-  <button class="ghost" id="shell">+ Terminal</button>
-  <button id="new">Nouvel agent</button>
-  <button class="ghost" id="quit">Arrêter l'Atelier</button>
-</header>
-<main id="cols"><div class="empty">Rien d'ouvert pour l'instant.<br>« + Claude Code » pour le chef d'orchestre, « Nouvel agent » pour un agent local.</div></main>
+<aside>
+  <div class="brand"><img src="/favicon.ico" alt=""><b>Atelier</b><span class="grow"></span>
+    <span class="dot" id="statusDot" title=""></span></div>
+  <div class="scroll">
+    <section class="card">
+      <h2>Modèle local</h2>
+      <div class="model-name" id="localModel">…</div>
+      <div class="note" id="backend">démarrage…</div>
+      <div class="stat"><span class="muted">Vitesse</span><span id="speed">0 tok/s</span></div>
+      <div id="gpuBox">
+        <div class="stat"><span class="muted">Mémoire carte</span><span id="vram">–</span></div>
+        <div class="bar"><i id="vramBar"></i></div>
+        <div class="stat"><span class="muted">Charge carte</span><span id="load">–</span></div>
+        <div class="bar"><i id="loadBar"></i></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Claude Code</h2>
+      <div class="field"><label for="claude_model">Modèle</label><select id="claude_model" data-setting></select></div>
+      <div class="field"><label for="claude_effort">Effort</label><select id="claude_effort" data-setting></select></div>
+      <button class="primary wide" id="claude">Nouvelle session</button>
+    </section>
+    <section class="card">
+      <h2>Agents locaux</h2>
+      <div class="field"><label for="agent_effort">Effort</label><select id="agent_effort" data-setting></select></div>
+      <button class="primary wide" id="new">Nouvel agent</button>
+    </section>
+    <section class="card">
+      <h2>Ouvert <span class="grow"></span><span id="count">0</span></h2>
+      <div class="sessions" id="sessions"><div class="muted">Rien pour l'instant.</div></div>
+    </section>
+  </div>
+  <div class="foot">
+    <button id="shell">Terminal</button>
+    <button class="danger" id="quit">Arrêter</button>
+  </div>
+</aside>
+
+<main id="cols"><div class="empty"><b>Rien d'ouvert pour l'instant.</b>
+  « Nouvelle session » ouvre Claude Code, le chef d'orchestre. « Nouvel agent » lance un agent local sur une tâche.</div></main>
 
 <dialog id="newDialog">
   <h3>Nouvel agent</h3>
-  <p class="badge">Une tâche précise et petite marche mieux qu'une grande tâche floue.</p>
-  <p><select id="project"></select></p>
+  <div class="muted">Une tâche précise et petite marche mieux qu'une grande tâche floue.</div>
+  <select id="project"></select>
   <textarea id="task" placeholder="Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"></textarea>
-  <div class="row"><button class="ghost" id="cancel">Annuler</button><button id="go">Lancer</button></div>
+  <div class="row"><button id="cancel">Annuler</button><button class="primary" id="go">Lancer</button></div>
 </dialog>
-<dialog id="diffDialog"><h3>Changements</h3><pre class="diff" id="diffText"></pre><div class="row"><button id="closeDiff">Fermer</button></div></dialog>
+<dialog id="diffDialog"><h3>Changements</h3><pre class="diff" id="diffText"></pre>
+  <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
 
 <script>
 const labels = { queued: "en attente", running: "en cours", done: "fini", failed: "échec", stopped: "arrêté" };
+const dots = { queued: "", running: "run", done: "ok", failed: "bad", stopped: "bad" };
 const seen = {};       // agent id -> number of events drawn
+const terms = {};      // terminal id -> { term, socket, send }
 const cols = document.getElementById("cols");
+const $ = id => document.getElementById(id);
+let choices = null;
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -81,22 +167,53 @@ async function api(path, body) {
   return response.json();
 }
 
+function fill(select, options, value) {
+  select.innerHTML = "";
+  for (const [key, label] of Object.entries(options)) select.add(new Option(label, key));
+  select.value = value;
+}
+
+function place(panel, beforeAgents) {
+  const empty = cols.querySelector(".empty");
+  if (empty) empty.remove();
+  cols.insertBefore(panel, beforeAgents ? cols.querySelector(".agent") : null);
+}
+
+function shortModel(name) {
+  // hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M -> Ornith-1.5-9B · Q5_K_M
+  const [path, tag] = name.split(":");
+  const base = path.split("/").pop().replace(/-GGUF$/i, "");
+  return tag ? `${base} · ${tag}` : base;
+}
+
+function reveal(id) {
+  const panel = $(id);
+  if (!panel) return;
+  panel.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+  panel.classList.add("flash");
+  setTimeout(() => panel.classList.remove("flash"), 900);
+  const info = terms[id.slice(2)];
+  if (info) info.term.focus();
+}
+
 function column(agent) {
-  let col = document.getElementById("a-" + agent.id);
+  let col = $("a-" + agent.id);
   if (col) return col;
   col = document.createElement("section");
-  col.className = "col";
+  col.className = "panel agent";
   col.id = "a-" + agent.id;
-  col.innerHTML = `<div class="head"><div class="task"></div><div class="meta"></div></div>
+  col.innerHTML = `<div class="head"><span class="dot"></span><b>Agent local</b><span class="grow"></span>
+      <span class="chip">${agent.id}</span></div>
+    <div class="task"></div><div class="meta"></div>
     <div class="log"></div>
-    <div class="actions"><button class="ghost" data-act="diff">Voir les changements</button>
-      <button class="ghost" data-act="stop">Arrêter</button><span class="grow"></span>
-      <button class="danger" data-act="discard">Supprimer</button></div>`;
+    <div class="actions"><button class="small" data-act="diff">Changements</button>
+      <button class="small" data-act="stop">Arrêter</button><span class="grow"></span>
+      <button class="small danger" data-act="discard">Supprimer</button></div>`;
   col.querySelector(".task").textContent = agent.task;
   col.querySelector('[data-act="diff"]').onclick = async () => {
     const result = await api(`/api/agent/${agent.id}/diff`);
-    document.getElementById("diffText").textContent = result.diff || result.error;
-    document.getElementById("diffDialog").showModal();
+    $("diffText").textContent = result.diff || result.error;
+    $("diffDialog").showModal();
   };
   col.querySelector('[data-act="stop"]').onclick = () => api(`/api/agent/${agent.id}/stop`, {});
   col.querySelector('[data-act="discard"]').onclick = async () => {
@@ -104,27 +221,114 @@ function column(agent) {
     await api(`/api/agent/${agent.id}/discard`, {});
     col.remove(); delete seen[agent.id];
   };
-  const empty = cols.querySelector(".empty");
-  if (empty) empty.remove();
-  cols.appendChild(col);
+  place(col, false);
   return col;
+}
+
+// Terminals inside the window: xterm.js drawing a real console on the PC,
+// over a WebSocket. They sit first, before the agents' columns.
+function terminalPanel(info) {
+  if (terms[info.id]) return;
+  const panel = document.createElement("section");
+  panel.className = "panel term";
+  panel.id = "t-" + info.id;
+  panel.innerHTML = `<div class="head"><span class="dot ok"></span><b></b><span class="grow"></span>
+    <span class="live"></span><button class="small danger">Fermer</button></div><div class="screen"></div>`;
+  panel.querySelector("b").textContent = info.title;
+  place(panel, true);
+  const term = new Terminal({ fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 13, cursorBlink: true,
+    theme: { background: "#0c0d10" } });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(panel.querySelector(".screen"));
+  const socket = new WebSocket(`ws://${location.host}/ws/terminal/${info.id}`);
+  const send = message => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+  socket.onmessage = event => { const m = JSON.parse(event.data); if (m.type === "output") term.write(m.data); };
+  socket.onopen = () => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); };
+  term.onData(data => send({ type: "input", data }));
+  new ResizeObserver(() => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); })
+    .observe(panel.querySelector(".screen"));
+  if (info.kind === "claude" && choices) {
+    // Switching a running session: type Claude Code's own commands into it.
+    const live = panel.querySelector(".live");
+    for (const [key, command] of [["claude_model", "/model"], ["claude_effort", "/effort"]]) {
+      const select = document.createElement("select");
+      const options = Object.fromEntries(Object.entries(choices[key]).filter(([k]) => k));
+      fill(select, { "": key === "claude_model" ? "modèle…" : "effort…", ...options },
+           key === "claude_model" ? info.model : info.effort);
+      select.title = key === "claude_model" ? "Changer le modèle de cette session" : "Changer l'effort de cette session";
+      select.onchange = () => { if (select.value) { send({ type: "input", data: `${command} ${select.value}\r` }); term.focus(); } };
+      live.appendChild(select);
+    }
+  }
+  panel.querySelector("button.danger").onclick = async () => {
+    if (!confirm("Fermer ce terminal ?")) return;
+    await api(`/api/terminal/${info.id}/close`, {});
+    socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
+  };
+  terms[info.id] = { term, socket, send };
+  term.focus();
+}
+
+function drawSessions(state) {
+  const list = $("sessions");
+  const items = [
+    ...(state.terminals || []).map(t => ({ id: "t-" + t.id, dot: t.alive ? "ok" : "bad", name: t.title,
+      tag: t.kind === "claude" ? (choices.claude_model[t.model] || "") : "" })),
+    ...state.agents.map(a => ({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
+      tag: labels[a.status] || a.status })),
+  ];
+  $("count").textContent = items.length;
+  list.innerHTML = items.length ? "" : `<div class="muted">Rien pour l'instant.</div>`;
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "session";
+    row.innerHTML = `<span class="dot ${item.dot}"></span><span></span><small></small>`;
+    row.children[1].textContent = item.name;
+    row.children[2].textContent = item.tag === "par défaut" ? "" : item.tag;
+    row.title = item.name;
+    row.onclick = () => reveal(item.id);
+    list.appendChild(row);
+  }
+}
+
+function drawStatus(state) {
+  const kind = state.model.kind;
+  $("statusDot").className = "dot " + (kind === "none" ? "bad" : kind === "starting" ? "warn" : "ok");
+  $("statusDot").title = state.model.note;
+  $("localModel").textContent = shortModel(state.model.model);
+  $("backend").textContent = state.model.note;
+  $("speed").textContent = state.speed + " tok/s";
+  const gpu = state.gpu;
+  $("gpuBox").style.display = gpu ? "" : "none";
+  if (gpu) {
+    $("vram").textContent = `${(gpu.used / 1024).toFixed(1)} / ${(gpu.total / 1024).toFixed(0)} Go`;
+    $("vramBar").style.width = (100 * gpu.used / gpu.total) + "%";
+    $("load").textContent = gpu.load + " %";
+    $("loadBar").style.width = gpu.load + "%";
+  }
 }
 
 async function refresh() {
   let state;
-  try { state = await api("/api/state"); } catch { document.getElementById("model").textContent = "Atelier arrêté"; return; }
-  const model = document.getElementById("model");
-  model.textContent = state.model.note;
-  model.className = "pill " + (state.model.kind === "none" ? "bad" : state.model.kind === "starting" ? "" : "ok");
-  document.getElementById("speed").textContent = state.speed + " tok/s en tout";
-  const projects = document.getElementById("project");
+  try { state = await api("/api/state"); } catch {
+    $("statusDot").className = "dot bad"; $("backend").textContent = "Atelier arrêté"; return;
+  }
+  if (!choices) {
+    choices = state.choices;
+    for (const select of document.querySelectorAll("[data-setting]"))
+      fill(select, choices[select.id], state.settings[select.id]);
+  }
+  drawStatus(state);
+  const projects = $("project");
   if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
   for (const info of state.terminals || []) terminalPanel(info);
   for (const agent of state.agents) {
     const col = column(agent);
+    col.querySelector(".head .dot").className = "dot " + dots[agent.status];
     col.querySelector(".meta").innerHTML =
-      `<span class="badge ${agent.status}">${labels[agent.status] || agent.status}</span>
-       <span class="badge">${agent.speed} tok/s</span><span class="badge">${agent.steps} étapes</span>`;
+      `<span class="chip ${agent.status}">${labels[agent.status] || agent.status}</span>
+       <span class="chip">${agent.speed} tok/s</span><span class="chip">${agent.steps} / ${agent.max_steps} étapes</span>`;
     if ((seen[agent.id] || 0) < agent.events) {
       const detail = await api(`/api/agent/${agent.id}`);
       const log = col.querySelector(".log");
@@ -138,63 +342,37 @@ async function refresh() {
       log.scrollTop = log.scrollHeight;
     }
   }
+  drawSessions(state);
 }
 
-document.getElementById("quit").onclick = async () => {
-  if (!confirm("Arrêter l'Atelier ? Les agents en cours s'arrêtent, leurs copies restent.")) return;
-  await api("/api/quit", {});
-  document.getElementById("model").textContent = "Atelier arrêté";
-};
-// Terminals inside the window: xterm.js drawing a real console on the PC,
-// over a WebSocket. They sit first, before the agents' columns.
-const terms = {};
-function terminalPanel(info) {
-  if (terms[info.id]) return;
-  const panel = document.createElement("section");
-  panel.className = "term";
-  panel.id = "t-" + info.id;
-  panel.innerHTML = `<div class="bar"><b></b><button class="ghost">Fermer</button></div><div class="screen"></div>`;
-  panel.querySelector("b").textContent = info.title;
-  const empty = cols.querySelector(".empty");
-  if (empty) empty.remove();
-  const firstAgent = cols.querySelector(".col");
-  cols.insertBefore(panel, firstAgent);
-  const term = new Terminal({ fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 13, cursorBlink: true,
-    theme: { background: "#0c0d10" } });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(panel.querySelector(".screen"));
-  const socket = new WebSocket(`ws://${location.host}/ws/terminal/${info.id}`);
-  const send = message => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
-  socket.onmessage = event => { const m = JSON.parse(event.data); if (m.type === "output") term.write(m.data); };
-  socket.onopen = () => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); };
-  term.onData(data => send({ type: "input", data }));
-  new ResizeObserver(() => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); })
-    .observe(panel.querySelector(".screen"));
-  panel.querySelector("button").onclick = async () => {
-    if (!confirm("Fermer ce terminal ?")) return;
-    await api(`/api/terminal/${info.id}/close`, {});
-    socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
+for (const select of document.querySelectorAll("[data-setting]")) {
+  select.onchange = async () => {
+    const result = await api("/api/settings", { [select.id]: select.value });
+    if (result.error) alert(result.error);
   };
-  terms[info.id] = { term, socket };
-  term.focus();
 }
 async function openTerminal(kind) {
   const result = await api("/api/terminals", { kind });
   if (result.error) { alert(result.error); return; }
   terminalPanel(result);
+  reveal("t-" + result.id);
 }
-document.getElementById("claude").onclick = () => openTerminal("claude");
-document.getElementById("shell").onclick = () => openTerminal("shell");
-document.getElementById("new").onclick = () => document.getElementById("newDialog").showModal();
-document.getElementById("cancel").onclick = () => document.getElementById("newDialog").close();
-document.getElementById("closeDiff").onclick = () => document.getElementById("diffDialog").close();
-document.getElementById("go").onclick = async () => {
-  const task = document.getElementById("task").value;
-  const result = await api("/api/agents", { task, project: document.getElementById("project").value });
+$("claude").onclick = () => openTerminal("claude");
+$("shell").onclick = () => openTerminal("shell");
+$("quit").onclick = async () => {
+  if (!confirm("Arrêter l'Atelier ? Les agents en cours s'arrêtent, leurs copies restent.")) return;
+  await api("/api/quit", {});
+  $("statusDot").className = "dot bad"; $("backend").textContent = "Atelier arrêté";
+};
+$("new").onclick = () => $("newDialog").showModal();
+$("cancel").onclick = () => $("newDialog").close();
+$("closeDiff").onclick = () => $("diffDialog").close();
+$("go").onclick = async () => {
+  const task = $("task").value;
+  const result = await api("/api/agents", { task, project: $("project").value });
   if (result.error) { alert(result.error); return; }
-  document.getElementById("task").value = "";
-  document.getElementById("newDialog").close();
+  $("task").value = "";
+  $("newDialog").close();
   refresh();
 };
 refresh();

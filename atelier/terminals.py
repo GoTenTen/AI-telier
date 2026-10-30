@@ -48,6 +48,8 @@ class Terminal:
         self.listeners = []
         self.lock = threading.Lock()
         self.alive = True
+        self.kind = "shell"
+        self.model = self.effort = ""  # Claude Code's, as it was started
         if spawn is None:
             from winpty import PtyProcess
             spawn = PtyProcess.spawn
@@ -104,7 +106,8 @@ class Terminal:
         self.alive = False
 
     def view(self):
-        return {"id": self.id, "title": self.title, "alive": self.alive}
+        return {"id": self.id, "title": self.title, "alive": self.alive, "kind": self.kind,
+                "model": self.model, "effort": self.effort}
 
 
 # --- WebSocket, the bare minimum of RFC 6455 the page needs ---------------

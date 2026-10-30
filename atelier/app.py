@@ -33,7 +33,18 @@ DEFAULTS = {
     "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
     # Claude Code, the conductor: its own installer puts it here.
     "claude": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
+    # Chosen from the page's side panel; "" means Claude Code's own default.
+    "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium"},
 }
+
+# What the side panel offers. Claude Code takes these as --model / --effort.
+CLAUDE_MODELS = {"": "par défaut", "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku",
+                 "claude-fable-5-1": "Fable"}
+CLAUDE_EFFORTS = {"": "par défaut", "low": "bas", "medium": "moyen", "high": "haut", "xhigh": "très haut",
+                  "max": "max"}
+# A local agent's effort is how many steps it may take before giving up.
+AGENT_EFFORTS = {"low": 15, "medium": 40, "high": 80}
+AGENT_LABELS = {"low": "bas", "medium": "moyen", "high": "haut"}
 
 
 def load_config():
@@ -46,7 +57,34 @@ def load_config():
         config = json.load(handle)
     for key, value in DEFAULTS.items():
         config.setdefault(key, value)
+    config["settings"] = {**DEFAULTS["settings"], **config["settings"]}
     return config
+
+
+def save_settings(settings):
+    """Keeps the side panel's choices in data/config.json for the next start."""
+    path = os.path.join(DATA, "config.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        stored = dict(DEFAULTS)
+    stored["settings"] = settings
+    os.makedirs(DATA, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(stored, handle, indent=2)
+
+
+def gpu():
+    """The graphics card's memory and load, or None without nvidia-smi."""
+    try:
+        done = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        name, used, total, load = [part.strip() for part in done.stdout.splitlines()[0].split(",")]
+        return {"name": name, "used": int(used), "total": int(total), "load": int(load)}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
 
 
 def git(*args, cwd):
@@ -67,7 +105,7 @@ class Backend:
         self.url = ""
         self.model = config["ollama"]["model"]
         self.process = None
-        self.note = "the local model is starting..."
+        self.note = "démarrage du modèle…"
 
     def _get(self, url, timeout=3):
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -118,18 +156,18 @@ class Backend:
                 try:
                     self._get(self.url + "/health")
                     print("Atelier: llama.cpp is ready")
-                    self.note = f"llama.cpp, {llama['parallel']} agents at once"
+                    self.note = f"llama.cpp, {llama['parallel']} agents en même temps"
                     return
                 except OSError:
                     time.sleep(1)
-            self.note = "llama.cpp did not answer; falling back to Ollama"
+            self.note = "llama.cpp ne répond pas, passage à Ollama"
             self.stop()
         try:
             self._get(self.config["ollama"]["url"] + "/api/tags")
             self.kind, self.url = "ollama", self.config["ollama"]["url"]
-            self.note = "Ollama, agents take turns (add llama.cpp to run them side by side)"
+            self.note = "Ollama, les agents passent un par un"
         except OSError:
-            self.kind, self.note = "none", "no local model: start Ollama"
+            self.kind, self.note = "none", "pas de modèle local : lance Ollama"
 
     def stop(self):
         if self.process is not None:
@@ -154,6 +192,7 @@ class Atelier:
         # When the page last asked for news: it asks every second and a half
         # while its window is open, so a long silence means it was closed.
         self.last_seen = None
+        self._gpu = (0.0, None)  # (when, reading): nvidia-smi is slow to ask every second
 
     def model(self):
         if self.model_factory is not None:
@@ -176,7 +215,8 @@ class Atelier:
         folder = self.worktree(project, ident)
         settings = self.config["projects"][project]
         workspace = Workspace(folder, settings.get("test"))
-        agent = Agent(ident, task.strip(), workspace, self.model(), on_change=self.save)
+        steps = AGENT_EFFORTS[self.config["settings"]["agent_effort"]]
+        agent = Agent(ident, task.strip(), workspace, self.model(), on_change=self.save, max_steps=steps)
         agent.project = project
         with self.lock:
             self.agents[ident] = agent
@@ -235,11 +275,20 @@ class Atelier:
             if not os.path.isfile(claude):
                 raise ValueError("Claude Code is not installed at " + claude)
             title, argv = "Claude Code", [claude]
+            settings = self.config["settings"]
+            if settings["claude_model"]:
+                argv += ["--model", settings["claude_model"]]
+            if settings["claude_effort"]:
+                argv += ["--effort", settings["claude_effort"]]
         elif kind == "shell":
             title, argv = "Terminal", terminals.shell_command()
         else:
             raise ValueError("unknown terminal: " + str(kind))
         terminal = terminals.Terminal(title, argv, ROOT, spawn=self.terminal_spawn)
+        terminal.kind = kind
+        if kind == "claude":
+            terminal.model = self.config["settings"]["claude_model"]
+            terminal.effort = self.config["settings"]["claude_effort"]
         with self.lock:
             self.terminals[terminal.id] = terminal
         return terminal
@@ -253,13 +302,35 @@ class Atelier:
             terminal.close()
         self.terminals.clear()
 
+    def change_settings(self, changes):
+        settings = dict(self.config["settings"])
+        for key, value in changes.items():
+            allowed = {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
+                       "agent_effort": AGENT_EFFORTS}.get(key)
+            if allowed is None or value not in allowed:
+                raise ValueError(f"bad setting: {key} = {value}")
+            settings[key] = value
+        self.config["settings"] = settings
+        save_settings(settings)
+        return settings
+
+    def gpu(self):
+        when, reading = self._gpu
+        if time.time() - when > 5:
+            reading = gpu()
+            self._gpu = (time.time(), reading)
+        return reading
+
     def state(self):
         with self.lock:
             agents = [a.summary_view() for a in self.agents.values()]
         running = [a for a in self.agents.values() if a.status == "running"]
         return {"model": self.backend.view(), "agents": agents, "projects": list(self.config["projects"]),
                 "terminals": [t.view() for t in list(self.terminals.values())],
-                "speed": round(sum(a.speed for a in running), 1)}
+                "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
+                "gpu": self.gpu(),
+                "choices": {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
+                            "agent_effort": {k: f"{AGENT_LABELS[k]} ({v} étapes)" for k, v in AGENT_EFFORTS.items()}}}
 
 
 # The page's own files: the terminal drawing (xterm.js), served from here.
@@ -320,6 +391,8 @@ def handler_for(atelier):
                 if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "close":
                     atelier.close_terminal(parts[2])
                     return self.send(200, {"ok": True})
+                if parts == ["api", "settings"]:
+                    return self.send(200, atelier.change_settings(self.body()))
                 if parts == ["api", "quit"]:
                     atelier.quit.set()
                     return self.send(200, {"ok": True})

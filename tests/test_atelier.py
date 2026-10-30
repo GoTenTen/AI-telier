@@ -265,6 +265,39 @@ class AtelierTests(unittest.TestCase):
         self.assertTrue(fake.killed)
         self.assertEqual(self.call("/api/state")["terminals"], [])
 
+    def test_side_panel_settings(self):
+        state = self.call("/api/state")
+        self.assertEqual(state["settings"], app.DEFAULTS["settings"])
+        self.assertIn("opus", state["choices"]["claude_model"])
+        self.assertIn("xhigh", state["choices"]["claude_effort"])
+        self.assertIn("gpu", state)
+        changed = self.call("/api/settings", {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "low"})
+        self.assertEqual(changed, {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "low"})
+        with open(os.path.join(app.DATA, "config.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["settings"], changed, "kept for the next start")
+        self.assertIn("error", self.call("/api/settings", {"claude_model": "gpt"}))
+        self.assertIn("error", self.call("/api/settings", {"port": 1}))
+        self.assertEqual(self.call("/api/state")["settings"], changed, "a refused change changes nothing")
+        # A new Claude Code session starts with them...
+        claude = os.path.join(self.dir, "claude.exe")
+        open(claude, "w").close()
+        self.atelier.config["claude"] = claude
+        fake = FakePty()
+        self.atelier.terminal_spawn = lambda argv, cwd, env, dimensions: fake.start(argv, env, dimensions)
+        info = self.call("/api/terminals", {"kind": "claude"})
+        self.assertEqual(fake.argv, [claude, "--model", "sonnet", "--effort", "high"])
+        self.assertEqual((info["kind"], info["model"], info["effort"]), ("claude", "sonnet", "high"))
+        self.call(f"/api/terminal/{info['id']}/close", {})
+        # ...and a new agent gets the step budget of its effort.
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.assertEqual(agent["max_steps"], app.AGENT_EFFORTS["low"])
+        self.wait(agent["id"])
+        # Back to the defaults: Claude Code without flags.
+        self.call("/api/settings", {"claude_model": "", "claude_effort": ""})
+        info = self.call("/api/terminals", {"kind": "claude"})
+        self.assertEqual(fake.argv, [claude])
+        self.call(f"/api/terminal/{info['id']}/close", {})
+
     def test_quit_from_the_page(self):
         self.assertFalse(self.atelier.quit.is_set())
         self.assertEqual(self.call("/api/quit", {}), {"ok": True})

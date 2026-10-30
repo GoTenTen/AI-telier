@@ -8,10 +8,10 @@ avec Claude Code comme chef d'orchestre.
 
 **Clic sur l'icône épinglée, ou double-clic sur `Atelier.pyw`.** L'Atelier
 s'ouvre dans sa propre fenêtre (http://127.0.0.1:7878). S'il tourne déjà,
-le clic rouvre juste la fenêtre. Bouton **Nouvel agent** : une tâche, et
+le clic rouvre juste la fenêtre. **Nouvel agent** : une tâche, et
 l'agent part ; chaque colonne montre ce qu'il fait, sa vitesse et ses
 changements. Fermer la fenêtre arrête l'Atelier (au bout de 2 min 30), le
-bouton **Arrêter l'Atelier** tout de suite. Journal : `data/atelier.log`.
+bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 
 **Barre des tâches** : clic droit sur `Atelier.lnk` (dans ce dossier), puis
 « Épingler à la barre des tâches ».
@@ -20,16 +20,31 @@ bouton **Arrêter l'Atelier** tout de suite. Journal : `data/atelier.log`.
   vraiment en même temps (4 par défaut).
 - Sans : Ollama les fait passer un par un.
 
+## La barre de gauche
+
+- **Modèle local** : le modèle, sa vitesse, la mémoire et la charge de la
+  carte graphique.
+- **Claude Code** : le modèle (Opus, Sonnet, Haiku, Fable) et l'effort des
+  prochaines sessions, puis **Nouvelle session**. Dans une session déjà
+  ouverte, les deux menus en haut de son panneau changent son modèle et son
+  effort sur le moment.
+- **Agents locaux** : l'effort, c'est le nombre d'étapes qu'un agent a
+  avant d'abandonner (bas 15, moyen 40, haut 80), puis **Nouvel agent**.
+- **Ouvert** : tout ce qui tourne ; un clic amène le panneau à l'écran.
+- En bas : **Terminal** (un Git Bash) et **Arrêter** l'Atelier.
+
+Les choix sont gardés pour la prochaine fois (`data/config.json`).
+
 ## Terminaux dans la fenêtre
 
-**+ Claude Code** ouvre Claude Code dans un panneau de l'Atelier, **+ Terminal**
-un Git Bash, à côté des colonnes des agents. Plusieurs à la fois si tu veux ;
-« Fermer » sur un panneau l'arrête. Ils s'arrêtent tous avec l'Atelier.
+Claude Code et les terminaux s'ouvrent dans des panneaux, à côté des
+colonnes des agents. Plusieurs à la fois si tu veux ; « Fermer » sur un
+panneau l'arrête. Ils s'arrêtent tous avec l'Atelier.
 (pywinpty et xterm.js, rangés dans `vendor/` et `atelier/static/`.)
 
 ## Avec Claude Code
 
-Bouton **+ Claude Code** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
+**Nouvelle session** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
 consignes (`CLAUDE.md`) et ses outils (`.mcp.json`) : lancer un agent, lire
 son journal, voir ses changements, l'arrêter, le supprimer. La première fois,
 il demande de se connecter à ton compte Claude, puis de faire confiance au
