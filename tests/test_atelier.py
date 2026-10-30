@@ -208,6 +208,11 @@ class AtelierTests(unittest.TestCase):
         self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
         self.assertEqual(self.call(f"/api/agent/{agent['id']}"), {"error": "no such agent"})
 
+    def test_quit_from_the_page(self):
+        self.assertFalse(self.atelier.quit.is_set())
+        self.assertEqual(self.call("/api/quit", {}), {"ok": True})
+        self.assertTrue(self.atelier.quit.is_set())
+
     def test_bad_requests(self):
         self.assertIn("error", self.call("/api/agents", {"task": "", "project": "Demo"}))
         self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))

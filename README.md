@@ -6,14 +6,12 @@ avec Claude Code comme chef d'orchestre.
 
 ## Lancer
 
-```bash
-cd /c/Dev/Atelier
-python atelier.py
-```
-
-La page s'ouvre dans le navigateur (http://127.0.0.1:7878). Bouton
-**Nouvel agent** : une tâche, et l'agent part. Chaque colonne montre ce qu'il
-fait, sa vitesse, et ses changements. Ctrl+C dans le terminal arrête tout.
+**Double-clic sur `Atelier.pyw`.** La page s'ouvre dans le navigateur
+(http://127.0.0.1:7878), sans fenêtre noire. Si l'Atelier tourne déjà, le
+double-clic rouvre juste la page. Bouton **Nouvel agent** : une tâche, et
+l'agent part ; chaque colonne montre ce qu'il fait, sa vitesse et ses
+changements. Bouton **Arrêter l'Atelier** pour tout couper. Journal :
+`data/atelier.log`.
 
 - Avec **llama.cpp** dans `C:\Dev\tools-ext\llama\` : les agents tournent
   vraiment en même temps (4 par défaut).

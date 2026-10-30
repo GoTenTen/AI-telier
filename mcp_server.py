@@ -42,7 +42,7 @@ def call_atelier(path, body=None):
     except urllib.error.HTTPError as error:
         return json.load(error)
     except OSError:
-        return {"error": "the Atelier is not running: start it with `python atelier.py`"}
+        return {"error": "the Atelier is not running: double-click Atelier.pyw"}
 
 
 def run_tool(name, args):

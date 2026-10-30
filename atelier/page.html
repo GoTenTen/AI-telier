@@ -46,6 +46,7 @@
   <span id="speed" class="pill">0 tok/s</span>
   <span class="grow"></span>
   <button id="new">Nouvel agent</button>
+  <button class="ghost" id="quit">Arrêter l'Atelier</button>
 </header>
 <main id="cols"><div class="empty">Aucun agent pour l'instant.<br>Clique sur « Nouvel agent », ou demande à Claude Code d'en lancer.</div></main>
 
@@ -127,6 +128,11 @@ async function refresh() {
   }
 }
 
+document.getElementById("quit").onclick = async () => {
+  if (!confirm("Arrêter l'Atelier ? Les agents en cours s'arrêtent, leurs copies restent.")) return;
+  await api("/api/quit", {});
+  document.getElementById("model").textContent = "Atelier arrêté";
+};
 document.getElementById("new").onclick = () => document.getElementById("newDialog").showModal();
 document.getElementById("cancel").onclick = () => document.getElementById("newDialog").close();
 document.getElementById("closeDiff").onclick = () => document.getElementById("diffDialog").close();

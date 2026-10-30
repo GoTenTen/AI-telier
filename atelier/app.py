@@ -133,6 +133,8 @@ class Atelier:
         self.model_factory = model_factory
         self.agents = {}
         self.lock = threading.Lock()
+        # Set from the page's stop button: the launcher then shuts everything down.
+        self.quit = threading.Event()
 
     def model(self):
         if self.model_factory is not None:
@@ -252,6 +254,9 @@ def handler_for(atelier):
         def do_POST(self):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
+                if parts == ["api", "quit"]:
+                    atelier.quit.set()
+                    return self.send(200, {"ok": True})
                 if parts == ["api", "agents"]:
                     body = self.body()
                     agent = atelier.spawn(body.get("task", ""), body.get("project", "LaMenace"))
