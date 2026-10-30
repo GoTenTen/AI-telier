@@ -223,7 +223,11 @@ class Atelier:
             command = [terminal, "-d", ROOT, "--title", "Claude Code", claude]
         else:
             command = ["cmd", "/c", "start", "Claude Code", "/D", ROOT, claude]
-        subprocess.Popen(command, cwd=ROOT)
+        # A clean start: nothing inherited from whatever launched the Atelier
+        # (a Claude Code session started from another one would not save
+        # its conversations).
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+        subprocess.Popen(command, cwd=ROOT, env=env)
 
     def state(self):
         with self.lock:
