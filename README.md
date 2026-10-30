@@ -24,6 +24,10 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 
 - **Modèle local** : le modèle, sa vitesse, la mémoire et la charge de la
   carte graphique.
+- **Projet** : la branche du projet, **Rojo** (bouton Lancer / Arrêter ; un
+  Rojo lancé ailleurs est juste signalé), si **Studio** est ouvert, et les
+  **tests** (bouton Tester ; clic sur le résultat pour tout lire). Le Rojo
+  lancé d'ici s'arrête avec l'Atelier ; son journal : `data/rojo.log`.
 - **Claude Code** : le modèle (Opus, Sonnet, Haiku, Fable) et l'effort des
   prochaines sessions, puis **Nouvelle session**. Dans une session déjà
   ouverte, les deux menus en haut de son panneau changent son modèle et son

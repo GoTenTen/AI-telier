@@ -15,7 +15,9 @@ import urllib.request
 import socket
 
 import mcp_server
-from atelier import app, terminals
+import sys
+
+from atelier import app, project, terminals
 from atelier.agent import Agent, ToolError, Workspace, parse_tool
 
 
@@ -298,6 +300,19 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(fake.argv, [claude])
         self.call(f"/api/terminal/{info['id']}/close", {})
 
+    def test_project_card(self):
+        self.atelier.projects._rojo_answers = lambda: False
+        self.atelier.projects._studio_open = lambda: True
+        view = self.call("/api/project/Demo")
+        self.assertEqual(view["branch"], git("branch", "--show-current", cwd=self.repo).strip())
+        self.assertEqual(view["changes"], 0)
+        self.assertTrue(view["studio"])
+        self.assertIsNone(view["tests"])
+        self.assertIn("error", self.call("/api/project/Nope"))
+        self.assertIn("error", self.call("/api/project/Demo/tests", {}), "Demo has no tests")
+        self.assertIn("error", self.call("/api/project/Demo/rojo-start", {}), "nor a Rojo")
+        self.assertIn("error", self.call("/api/project/Demo/explode", {}))
+
     def test_quit_from_the_page(self):
         self.assertFalse(self.atelier.quit.is_set())
         self.assertEqual(self.call("/api/quit", {}), {"ok": True})
@@ -308,6 +323,66 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))
         self.assertIn("error", self.call("/api/agent/nope/stop", {}))
         self.assertIn("error", self.call("/api/nothing"))
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.repo = os.path.join(self.dir, "repo")
+        make_repo(self.repo)
+        self.answers = False
+        self.config = {"projects": {"Demo": {
+            "path": self.repo,
+            "test": [sys.executable, "-c", "print('lots of noise'); print('headless: 1234 passed, 0 failed')"],
+            "serve": [sys.executable, "-c", "import time; time.sleep(60)"]}}}
+        self.projects = project.Projects(self.config, os.path.join(self.dir, "data"),
+                                         rojo_answers=lambda: self.answers, studio_open=lambda: False)
+
+    def tearDown(self):
+        self.projects.stop_all()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def wait_tests(self):
+        deadline = time.time() + 20
+        while self.projects.view("Demo")["tests"]["state"] == "running" and time.time() < deadline:
+            time.sleep(0.05)
+        return self.projects.view("Demo")["tests"]
+
+    def test_tests_run_and_report_their_count(self):
+        self.projects.run_tests("Demo")
+        run = self.wait_tests()
+        self.assertEqual(run["state"], "passed")
+        self.assertEqual(run["summary"], "1 234 ok, 0 en échec")
+        self.assertNotIn("output", run, "the long output is fetched on its own")
+        self.assertIn("lots of noise", self.projects.test_output("Demo"))
+
+    def test_failing_tests_say_so(self):
+        self.config["projects"]["Demo"]["test"] = [sys.executable, "-c", "import sys; print('boom'); sys.exit(1)"]
+        self.projects.run_tests("Demo")
+        run = self.wait_tests()
+        self.assertEqual((run["state"], run["summary"]), ("failed", "boom"))
+
+    def test_rojo_starts_and_stops_with_the_atelier(self):
+        self.assertFalse(self.projects.view("Demo")["rojo"]["running"])
+        self.projects.start_rojo("Demo")
+        rojo = self.projects.view("Demo")["rojo"]
+        self.assertTrue(rojo["running"] and rojo["ours"])
+        process = self.projects.rojo["Demo"]
+        self.projects.stop_all()
+        self.assertIsNotNone(process.poll(), "stopped")
+        self.assertFalse(self.projects.view("Demo")["rojo"]["running"])
+
+    def test_a_rojo_started_elsewhere_is_left_alone(self):
+        self.answers = True
+        self.projects.start_rojo("Demo")
+        self.assertEqual(self.projects.rojo, {}, "no second Rojo on the same port")
+        rojo = self.projects.view("Demo")["rojo"]
+        self.assertTrue(rojo["running"])
+        self.assertFalse(rojo["ours"])
+
+    def test_summary_without_a_count(self):
+        self.assertEqual(project.summarise("a\nlast line\n\n"), "last line")
+        self.assertEqual(project.summarise(""), "")
 
 
 class FakePty:

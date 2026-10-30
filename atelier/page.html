@@ -60,6 +60,12 @@
   .session:hover { background: var(--raised); }
   .session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .session small { margin-left: auto; color: var(--faint); }
+  .line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+  .line .label { color: var(--muted); width: 58px; flex: 0 0 auto; }
+  .line .value { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .line button { padding: 2px 9px; font-size: 12px; }
+  .card h2 select { margin-left: auto; padding: 2px 6px; font-size: 12px; text-transform: none; letter-spacing: 0; }
+  .link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
   .foot { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
   .foot button { flex: 1; }
 
@@ -118,6 +124,16 @@
       </div>
     </section>
     <section class="card">
+      <h2>Projet <select id="projectPick"></select></h2>
+      <div class="line"><span class="label">Branche</span><span class="value" id="branch">…</span></div>
+      <div class="line"><span class="dot" id="rojoDot"></span><span class="label">Rojo</span>
+        <span class="value muted" id="rojoText"></span><button id="rojoButton" hidden></button></div>
+      <div class="line"><span class="dot" id="studioDot"></span><span class="label">Studio</span>
+        <span class="value muted" id="studioText"></span></div>
+      <div class="line"><span class="dot" id="testDot"></span><span class="label">Tests</span>
+        <span class="value muted" id="testText">pas encore lancés</span><button id="testButton">Tester</button></div>
+    </section>
+    <section class="card">
       <h2>Claude Code</h2>
       <div class="field"><label for="claude_model">Modèle</label><select id="claude_model" data-setting></select></div>
       <div class="field"><label for="claude_effort">Effort</label><select id="claude_effort" data-setting></select></div>
@@ -149,7 +165,7 @@
   <textarea id="task" placeholder="Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"></textarea>
   <div class="row"><button id="cancel">Annuler</button><button class="primary" id="go">Lancer</button></div>
 </dialog>
-<dialog id="diffDialog"><h3>Changements</h3><pre class="diff" id="diffText"></pre>
+<dialog id="diffDialog"><h3 id="diffTitle">Changements</h3><pre class="diff" id="diffText"></pre>
   <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
 
 <script>
@@ -212,6 +228,7 @@ function column(agent) {
   col.querySelector(".task").textContent = agent.task;
   col.querySelector('[data-act="diff"]').onclick = async () => {
     const result = await api(`/api/agent/${agent.id}/diff`);
+    $("diffTitle").textContent = "Changements";
     $("diffText").textContent = result.diff || result.error;
     $("diffDialog").showModal();
   };
@@ -309,6 +326,50 @@ function drawStatus(state) {
   }
 }
 
+// The project card: branch, Rojo, Studio, tests.
+let ticks = 0;
+function drawProject(view) {
+  if (view.error) return;
+  $("branch").textContent = view.branch + (view.changes ? ` · ${view.changes} modif.` : "");
+  $("branch").title = view.branch;
+  const rojo = view.rojo;
+  $("rojoDot").className = "dot " + (rojo.running ? "ok" : "");
+  $("rojoText").textContent = !rojo.available ? "pas pour ce projet" : rojo.running
+    ? (rojo.ours ? "en marche" : "lancé ailleurs") : "arrêté";
+  const button = $("rojoButton");
+  button.hidden = !rojo.available || (rojo.running && !rojo.ours);
+  button.textContent = rojo.running ? "Arrêter" : "Lancer";
+  button.dataset.action = rojo.running ? "rojo-stop" : "rojo-start";
+  $("studioDot").className = "dot " + (view.studio ? "ok" : "");
+  $("studioText").textContent = view.studio ? "ouvert" : "fermé";
+  const tests = view.tests;
+  $("testDot").className = "dot " + (!tests ? "" : tests.state === "running" ? "run" : tests.state === "passed" ? "ok" : "bad");
+  $("testText").textContent = !tests ? "pas encore lancés" : tests.state === "running" ? "en cours…"
+    : `${tests.summary || (tests.state === "passed" ? "ok" : "échec")} · ${tests.seconds} s`;
+  $("testText").className = "value " + (tests && tests.state !== "running" ? "link" : "muted");
+  $("testButton").disabled = !!tests && tests.state === "running";
+}
+async function refreshProject() {
+  const name = $("projectPick").value;
+  if (name) drawProject(await api(`/api/project/${encodeURIComponent(name)}`));
+}
+async function projectAction(action) {
+  const view = await api(`/api/project/${encodeURIComponent($("projectPick").value)}/${action}`, {});
+  if (view.error) { alert(view.error); return; }
+  drawProject(view);
+}
+$("rojoButton").onclick = () => projectAction($("rojoButton").dataset.action);
+$("testButton").onclick = () => projectAction("tests");
+$("projectPick").onchange = refreshProject;
+$("testText").onclick = async () => {
+  if (!$("testText").classList.contains("link")) return;
+  const result = await api(`/api/project/${encodeURIComponent($("projectPick").value)}/tests`);
+  $("diffTitle").textContent = "Tests";
+  $("diffText").textContent = result.output || result.error || "(rien)";
+  $("diffDialog").showModal();
+  $("diffText").scrollTop = $("diffText").scrollHeight;
+};
+
 async function refresh() {
   let state;
   try { state = await api("/api/state"); } catch {
@@ -322,6 +383,8 @@ async function refresh() {
   drawStatus(state);
   const projects = $("project");
   if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
+  if (!$("projectPick").options.length) state.projects.forEach(p => $("projectPick").add(new Option(p, p)));
+  if (ticks++ % 2 === 0) refreshProject();
   for (const info of state.terminals || []) terminalPanel(info);
   for (const agent of state.agents) {
     const col = column(agent);

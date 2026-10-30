@@ -105,6 +105,7 @@ def main():
         for agent in list(atelier.agents.values()):
             agent.stop()
         atelier.close_all()
+        atelier.projects.stop_all()
         server.shutdown()
         server.server_close()
         atelier.backend.stop()

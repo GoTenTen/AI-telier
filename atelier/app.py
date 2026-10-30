@@ -17,6 +17,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import terminals
+from .project import Projects
 from .agent import Agent, OpenAIModel, Workspace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,7 @@ WORK = os.path.join(DATA, "work")
 DEFAULTS = {
     "port": 7878,
     "projects": {
-        "LaMenace": {"path": "C:/Dev/LaMenace", "test": ["bash", "./tools/test.sh"]},
+        "LaMenace": {"path": "C:/Dev/LaMenace", "test": ["bash", "./tools/test.sh"], "serve": ["rojo", "serve"]},
     },
     "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
     "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
@@ -58,6 +59,9 @@ def load_config():
     for key, value in DEFAULTS.items():
         config.setdefault(key, value)
     config["settings"] = {**DEFAULTS["settings"], **config["settings"]}
+    for name, project in DEFAULTS["projects"].items():  # keys added since the config was written
+        if name in config["projects"]:
+            config["projects"][name] = {**project, **config["projects"][name]}
     return config
 
 
@@ -182,6 +186,7 @@ class Atelier:
     def __init__(self, config, model_factory=None):
         self.config = config
         self.backend = Backend(config)
+        self.projects = Projects(config, DATA)
         self.model_factory = model_factory
         self.agents = {}
         self.lock = threading.Lock()
@@ -371,6 +376,10 @@ def handler_for(atelier):
                 if parts == ["favicon.ico"]:
                     with open(os.path.join(ROOT, "atelier.ico"), "rb") as handle:
                         return self.send(200, handle.read(), "image/x-icon")
+                if len(parts) == 3 and parts[:2] == ["api", "project"]:
+                    return self.send(200, atelier.projects.view(parts[2]))
+                if len(parts) == 4 and parts[:2] == ["api", "project"] and parts[3] == "tests":
+                    return self.send(200, {"output": atelier.projects.test_output(parts[2])})
                 if parts == ["api", "state"]:
                     atelier.last_seen = time.time()
                     return self.send(200, atelier.state())
@@ -381,6 +390,8 @@ def handler_for(atelier):
                     return self.send(200, {"diff": atelier.diff(parts[2])})
             except KeyError:
                 return self.send(404, {"error": "no such agent"})
+            except ValueError as error:
+                return self.send(400, {"error": str(error)})
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -391,6 +402,17 @@ def handler_for(atelier):
                 if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "close":
                     atelier.close_terminal(parts[2])
                     return self.send(200, {"ok": True})
+                if len(parts) == 4 and parts[:2] == ["api", "project"]:
+                    projects, name = atelier.projects, parts[2]
+                    if parts[3] == "rojo-start":
+                        projects.start_rojo(name)
+                    elif parts[3] == "rojo-stop":
+                        projects.stop_rojo(name)
+                    elif parts[3] == "tests":
+                        projects.run_tests(name)
+                    else:
+                        return self.send(404, {"error": "not found"})
+                    return self.send(200, projects.view(name))
                 if parts == ["api", "settings"]:
                     return self.send(200, atelier.change_settings(self.body()))
                 if parts == ["api", "quit"]:
