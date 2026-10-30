@@ -6,12 +6,12 @@ avec Claude Code comme chef d'orchestre.
 
 ## Lancer
 
-**Double-clic sur `Atelier.pyw`.** La page s'ouvre dans le navigateur
-(http://127.0.0.1:7878), sans fenêtre noire. Si l'Atelier tourne déjà, le
-double-clic rouvre juste la page. Bouton **Nouvel agent** : une tâche, et
+**Clic sur l'icône épinglée, ou double-clic sur `Atelier.pyw`.** L'Atelier
+s'ouvre dans sa propre fenêtre (http://127.0.0.1:7878). S'il tourne déjà,
+le clic rouvre juste la fenêtre. Bouton **Nouvel agent** : une tâche, et
 l'agent part ; chaque colonne montre ce qu'il fait, sa vitesse et ses
-changements. Bouton **Arrêter l'Atelier** pour tout couper. Journal :
-`data/atelier.log`.
+changements. Fermer la fenêtre arrête l'Atelier (au bout de 2 min 30), le
+bouton **Arrêter l'Atelier** tout de suite. Journal : `data/atelier.log`.
 
 **Barre des tâches** : clic droit sur `Atelier.lnk` (dans ce dossier), puis
 « Épingler à la barre des tâches ».
@@ -23,10 +23,10 @@ changements. Bouton **Arrêter l'Atelier** pour tout couper. Journal :
 ## Avec Claude Code
 
 Bouton **Claude Code** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
-consignes (`CLAUDE.md`) et ses outils déjà autorisés (`.mcp.json`,
-`.claude/settings.json`) : lancer un agent, lire son journal, voir ses
-changements, l'arrêter, le supprimer. La première fois, il demande de se
-connecter à ton compte Claude.
+consignes (`CLAUDE.md`) et ses outils (`.mcp.json`) : lancer un agent, lire
+son journal, voir ses changements, l'arrêter, le supprimer. La première fois,
+il demande de se connecter à ton compte Claude, puis de faire confiance au
+dossier et à l'outil `atelier` : réponds oui.
 
 ## Ce que fait un agent
 
@@ -37,12 +37,15 @@ enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`.
 ## Désinstaller
 
 ```bash
-python uninstall.py        # copies de travail, branches atelier/*, données
-python uninstall.py --ollama   # en plus : le réglage OLLAMA_NUM_PARALLEL
+python uninstall.py           # copies de travail, branches atelier/*, données
+python uninstall.py --ollama  # en plus : le réglage OLLAMA_NUM_PARALLEL
 ```
 
-Puis désépingler l'Atelier de la barre des tâches (clic droit, « Détacher »)
-et supprimer le dossier `C:\Dev\Atelier`. Le modèle Ornith reste dans
-Ollama : `ollama rm hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M` pour l'enlever.
-Rien d'autre n'a été installé : pas de paquet, pas de registre, pas de
-raccourci.
+Puis détacher l'Atelier de la barre des tâches (clic droit, « Détacher ») et
+supprimer le dossier `C:\Dev\Atelier`. Le modèle Ornith reste dans Ollama :
+`ollama rm hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M` pour l'enlever. Rien
+d'autre n'a été installé pour l'Atelier : pas de paquet, pas de registre.
+
+Claude Code a son propre installeur (dans `.local\bin` de ton profil) : le
+garder ou non ne change rien à l'Atelier. Ne supprime pas le dossier
+`.claude` de ton profil : l'app Claude s'en sert aussi.
