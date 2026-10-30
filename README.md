@@ -20,9 +20,16 @@ bouton **Arrêter l'Atelier** tout de suite. Journal : `data/atelier.log`.
   vraiment en même temps (4 par défaut).
 - Sans : Ollama les fait passer un par un.
 
+## Terminaux dans la fenêtre
+
+**+ Claude Code** ouvre Claude Code dans un panneau de l'Atelier, **+ Terminal**
+un Git Bash, à côté des colonnes des agents. Plusieurs à la fois si tu veux ;
+« Fermer » sur un panneau l'arrête. Ils s'arrêtent tous avec l'Atelier.
+(pywinpty et xterm.js, rangés dans `vendor/` et `atelier/static/`.)
+
 ## Avec Claude Code
 
-Bouton **Claude Code** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
+Bouton **+ Claude Code** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
 consignes (`CLAUDE.md`) et ses outils (`.mcp.json`) : lancer un agent, lire
 son journal, voir ses changements, l'arrêter, le supprimer. La première fois,
 il demande de se connecter à ton compte Claude, puis de faire confiance au

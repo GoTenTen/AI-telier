@@ -12,8 +12,10 @@ import time
 import unittest
 import urllib.request
 
+import socket
+
 import mcp_server
-from atelier import app
+from atelier import app, terminals
 from atelier.agent import Agent, ToolError, Workspace, parse_tool
 
 
@@ -219,9 +221,49 @@ class AtelierTests(unittest.TestCase):
         with self.assertRaises(OSError):
             app.serve(self.atelier, self.server.server_address[1])
 
-    def test_claude_button_reports_a_missing_install(self):
+    def test_claude_terminal_reports_a_missing_install(self):
         self.atelier.config["claude"] = os.path.join(self.dir, "nowhere", "claude.exe")
-        self.assertIn("not installed", self.call("/api/claude", {})["error"])
+        self.assertIn("not installed", self.call("/api/terminals", {"kind": "claude"})["error"])
+        self.assertIn("unknown terminal", self.call("/api/terminals", {"kind": "rm"})["error"])
+
+    def test_terminal_over_websocket(self):
+        fake = FakePty()
+        self.atelier.terminal_spawn = lambda argv, cwd, env, dimensions: fake.start(argv, env, dimensions)
+        info = self.call("/api/terminals", {"kind": "shell"})
+        self.assertEqual(info["title"], "Terminal")
+        self.assertEqual([t["id"] for t in self.call("/api/state")["terminals"]], [info["id"]])
+        self.assertFalse(any(k.startswith("CLAUDE_CODE_") for k in fake.env), "no inherited session markers")
+        fake.output.append("hello\r\n")
+        sock = socket.create_connection(("127.0.0.1", self.server.server_address[1]))
+        sock.sendall((f"GET /ws/terminal/{info['id']} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                      "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                      "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        reader = sock.makefile("rb")
+        status = reader.readline()
+        self.assertIn(b"101", status)
+        headers = b""
+        while True:
+            line = reader.readline()
+            if line in (b"\r\n", b""):
+                break
+            headers += line
+        self.assertIn(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", headers)
+        received = ""
+        deadline = time.time() + 5
+        while "hello" not in received and time.time() < deadline:
+            received += json.loads(terminals.read_frame(reader)[1])["data"]
+        self.assertIn("hello", received)
+        sock.sendall(client_frame(json.dumps({"type": "input", "data": "ls\r"})))
+        sock.sendall(client_frame(json.dumps({"type": "resize", "cols": 100, "rows": 30})))
+        deadline = time.time() + 5
+        while (fake.written != ["ls\r"] or fake.size != (30, 100)) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(fake.written, ["ls\r"])
+        self.assertEqual(fake.size, (30, 100))
+        sock.close()
+        self.assertEqual(self.call(f"/api/terminal/{info['id']}/close", {}), {"ok": True})
+        self.assertTrue(fake.killed)
+        self.assertEqual(self.call("/api/state")["terminals"], [])
 
     def test_quit_from_the_page(self):
         self.assertFalse(self.atelier.quit.is_set())
@@ -233,6 +275,86 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))
         self.assertIn("error", self.call("/api/agent/nope/stop", {}))
         self.assertIn("error", self.call("/api/nothing"))
+
+
+class FakePty:
+    """Stands in for a Windows pseudo-console."""
+
+    def __init__(self):
+        self.output, self.written, self.size, self.killed = [], [], None, False
+
+    def start(self, argv, env, dimensions):
+        self.argv, self.env, self.size = argv, env, dimensions
+        return self
+
+    def read(self, _size):
+        if self.killed:
+            raise EOFError
+        if self.output:
+            return self.output.pop(0)
+        time.sleep(0.02)
+        return ""
+
+    def isalive(self):
+        return not self.killed
+
+    def write(self, data):
+        self.written.append(data)
+
+    def setwinsize(self, rows, cols):
+        self.size = (rows, cols)
+
+    def terminate(self, force=False):
+        self.killed = True
+
+
+def client_frame(text):
+    """A masked text frame, as a browser sends it."""
+    payload, mask = text.encode(), bytes([1, 2, 3, 4])
+    head = bytes([0x81, 0x80 | len(payload)]) if len(payload) < 126 else \
+        bytes([0x81, 0x80 | 126]) + len(payload).to_bytes(2, "big")
+    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+class TerminalTests(unittest.TestCase):
+    def test_frames_round_trip(self):
+        import io
+        frame = terminals.encode_frame("x" * 70000)
+        opcode, text = terminals.read_frame(io.BytesIO(frame))
+        self.assertEqual((opcode, len(text)), (1, 70000))
+        self.assertEqual(terminals.read_frame(io.BytesIO(client_frame("héllo")))[1], "héllo")
+        self.assertIsNone(terminals.read_frame(io.BytesIO(b"")))
+
+    def test_replay_and_markers(self):
+        os.environ["CLAUDE_CODE_CHILD_SESSION"] = "1"
+        try:
+            self.assertNotIn("CLAUDE_CODE_CHILD_SESSION", terminals.clean_env())
+        finally:
+            del os.environ["CLAUDE_CODE_CHILD_SESSION"]
+        fake = FakePty()
+        fake.output += ["a" * (terminals.REPLAY_LIMIT // 2), "b" * terminals.REPLAY_LIMIT]
+        term = terminals.Terminal("t", ["x"], ".", spawn=lambda argv, cwd, env, dimensions: fake.start(argv, env, dimensions))
+        deadline = time.time() + 5
+        while len(term.buffer) < terminals.REPLAY_LIMIT and time.time() < deadline:
+            time.sleep(0.02)
+        got = []
+        past = term.attach(got.append)
+        self.assertEqual(len(past), terminals.REPLAY_LIMIT)
+        self.assertTrue(past.endswith("b"))
+        term.close()
+
+
+class LauncherTests(unittest.TestCase):
+    def test_every_module_loads(self):
+        # The launcher runs without a console: an error in it only shows as
+        # an app that never opens.
+        import importlib
+        for name in ("atelier.launcher", "atelier.app", "atelier.agent", "atelier.terminals"):
+            importlib.import_module(name)
+        import runpy
+        source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Atelier.pyw"),
+                      encoding="utf-8").read()
+        compile(source, "Atelier.pyw", "exec")
 
 
 class McpTests(unittest.TestCase):

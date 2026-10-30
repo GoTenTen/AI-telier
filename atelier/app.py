@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import terminals
 from .agent import Agent, OpenAIModel, Workspace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +86,14 @@ class Backend:
         return None
 
     def _unload_ollama(self):
+        """Frees the card if Ollama holds the model. Only then: asked to unload
+        a model it does not hold, Ollama would first load it."""
+        try:
+            loaded = json.loads(self._get(self.config["ollama"]["url"] + "/api/ps"))
+        except (OSError, ValueError):
+            return
+        if not any(m.get("name") == self.model or m.get("model") == self.model for m in loaded.get("models", [])):
+            return
         body = json.dumps({"model": self.model, "keep_alive": 0}).encode()
         try:
             urllib.request.urlopen(urllib.request.Request(self.config["ollama"]["url"] + "/api/generate",
@@ -96,7 +105,9 @@ class Backend:
         llama = self.config["llama"]
         blob = self._ollama_blob() if os.path.isfile(llama["server"]) else None
         if blob:
+            print("Atelier: freeing the card from Ollama if needed")
             self._unload_ollama()
+            print("Atelier: starting llama.cpp")
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self.process = subprocess.Popen(
                 [llama["server"], "-m", blob, "--port", str(llama["port"]), "--host", "127.0.0.1",
@@ -106,6 +117,7 @@ class Backend:
             for _ in range(120):
                 try:
                     self._get(self.url + "/health")
+                    print("Atelier: llama.cpp is ready")
                     self.note = f"llama.cpp, {llama['parallel']} agents at once"
                     return
                 except OSError:
@@ -137,6 +149,8 @@ class Atelier:
         self.lock = threading.Lock()
         # Set from the page's stop button: the launcher then shuts everything down.
         self.quit = threading.Event()
+        self.terminals = {}
+        self.terminal_spawn = None  # tests swap in a fake pseudo-console
         # When the page last asked for news: it asks every second and a half
         # while its window is open, so a long silence means it was closed.
         self.last_seen = None
@@ -212,29 +226,44 @@ class Atelier:
         if os.path.exists(log):
             os.remove(log)
 
-    def open_claude(self):
-        """Claude Code in a terminal of its own, in the Atelier's folder, where
-        it finds its instructions (CLAUDE.md) and its tools (.mcp.json)."""
-        claude = self.config.get("claude", "")
-        if not os.path.isfile(claude):
-            raise ValueError("Claude Code is not installed at " + claude)
-        terminal = shutil.which("wt")
-        if terminal:
-            command = [terminal, "-d", ROOT, "--title", "Claude Code", claude]
+    def open_terminal(self, kind):
+        """A terminal inside the window: Claude Code in the Atelier's folder,
+        where it finds its instructions (CLAUDE.md) and its tools
+        (.mcp.json), or a shell."""
+        if kind == "claude":
+            claude = self.config.get("claude", "")
+            if not os.path.isfile(claude):
+                raise ValueError("Claude Code is not installed at " + claude)
+            title, argv = "Claude Code", [claude]
+        elif kind == "shell":
+            title, argv = "Terminal", terminals.shell_command()
         else:
-            command = ["cmd", "/c", "start", "Claude Code", "/D", ROOT, claude]
-        # A clean start: nothing inherited from whatever launched the Atelier
-        # (a Claude Code session started from another one would not save
-        # its conversations).
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
-        subprocess.Popen(command, cwd=ROOT, env=env)
+            raise ValueError("unknown terminal: " + str(kind))
+        terminal = terminals.Terminal(title, argv, ROOT, spawn=self.terminal_spawn)
+        with self.lock:
+            self.terminals[terminal.id] = terminal
+        return terminal
+
+    def close_terminal(self, ident):
+        terminal = self.terminals.pop(ident)
+        terminal.close()
+
+    def close_all(self):
+        for terminal in list(self.terminals.values()):
+            terminal.close()
+        self.terminals.clear()
 
     def state(self):
         with self.lock:
             agents = [a.summary_view() for a in self.agents.values()]
         running = [a for a in self.agents.values() if a.status == "running"]
         return {"model": self.backend.view(), "agents": agents, "projects": list(self.config["projects"]),
+                "terminals": [t.view() for t in list(self.terminals.values())],
                 "speed": round(sum(a.speed for a in running), 1)}
+
+
+# The page's own files: the terminal drawing (xterm.js), served from here.
+STATIC = {"xterm.js": "text/javascript", "addon-fit.js": "text/javascript", "xterm.css": "text/css"}
 
 
 def handler_for(atelier):
@@ -262,6 +291,12 @@ def handler_for(atelier):
                 if not parts:
                     with open(page, "rb") as handle:
                         return self.send(200, handle.read(), "text/html")
+                if len(parts) == 3 and parts[:2] == ["ws", "terminal"]:
+                    terminal = atelier.terminals[parts[2]]
+                    return terminals.serve_socket(self, terminal)
+                if len(parts) == 2 and parts[0] == "static" and parts[1] in STATIC:
+                    with open(os.path.join(HERE, "static", parts[1]), "rb") as handle:
+                        return self.send(200, handle.read(), STATIC[parts[1]])
                 if parts == ["favicon.ico"]:
                     with open(os.path.join(ROOT, "atelier.ico"), "rb") as handle:
                         return self.send(200, handle.read(), "image/x-icon")
@@ -280,8 +315,10 @@ def handler_for(atelier):
         def do_POST(self):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
-                if parts == ["api", "claude"]:
-                    atelier.open_claude()
+                if parts == ["api", "terminals"]:
+                    return self.send(200, atelier.open_terminal(self.body().get("kind")).view())
+                if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "close":
+                    atelier.close_terminal(parts[2])
                     return self.send(200, {"ok": True})
                 if parts == ["api", "quit"]:
                     atelier.quit.set()

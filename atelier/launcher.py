@@ -60,7 +60,23 @@ def main():
         return
     if sys.stdout is None:  # started without a console (Atelier.pyw): keep a log instead
         os.makedirs(DATA, exist_ok=True)
-        sys.stdout = sys.stderr = open(os.path.join(DATA, "atelier.log"), "a", encoding="utf-8", buffering=1)
+        log = open(os.path.join(DATA, "atelier.log"), "a", encoding="utf-8", buffering=1)
+
+        class Stamped:
+            """Each finished line, with the time it was written."""
+            pending = ""
+
+            def write(self, text):
+                self.pending += text
+                while "\n" in self.pending:
+                    line, self.pending = self.pending.split("\n", 1)
+                    if line.strip():
+                        log.write(time.strftime("%H:%M:%S ") + line.strip() + "\n")
+
+            def flush(self):
+                log.flush()
+
+        sys.stdout = sys.stderr = Stamped()
     atelier = Atelier(config)
     # The port first: from now on a second start only opens the window.
     try:
@@ -88,6 +104,7 @@ def main():
     finally:
         for agent in list(atelier.agents.values()):
             agent.stop()
+        atelier.close_all()
         server.shutdown()
         server.server_close()
         atelier.backend.stop()

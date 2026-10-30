@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atelier</title>
 <link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/xterm.css">
+<script src="/static/xterm.js"></script>
+<script src="/static/addon-fit.js"></script>
 <style>
   :root {
     --bg: #14161b; --panel: #1c1f26; --line: #2a2e38; --text: #e6e8ee; --muted: #8b93a7;
@@ -31,6 +34,11 @@
   .log { flex: 1; overflow-y: auto; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
   .ev { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
   .ev.think { color: var(--text); } .ev.tool { color: var(--accent); } .ev.result { color: var(--muted); } .ev.status { color: var(--warn); }
+  .term { flex: 0 0 720px; display: flex; flex-direction: column; background: #0c0d10; border: 1px solid var(--line); border-radius: 12px; min-height: 0; resize: horizontal; overflow: hidden; }
+  .term .bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); border-radius: 12px 12px 0 0; }
+  .term .bar b { flex: 1; }
+  .term .screen { flex: 1; min-height: 0; padding: 6px; }
+  .term button { padding: 3px 10px; }
   .actions { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; width: min(640px, 92vw); }
   dialog::backdrop { background: rgba(0,0,0,.55); }
@@ -46,11 +54,12 @@
   <span id="model" class="pill">modèle…</span>
   <span id="speed" class="pill">0 tok/s</span>
   <span class="grow"></span>
-  <button class="ghost" id="claude">Claude Code</button>
+  <button class="ghost" id="claude">+ Claude Code</button>
+  <button class="ghost" id="shell">+ Terminal</button>
   <button id="new">Nouvel agent</button>
   <button class="ghost" id="quit">Arrêter l'Atelier</button>
 </header>
-<main id="cols"><div class="empty">Aucun agent pour l'instant.<br>Clique sur « Nouvel agent », ou demande à Claude Code d'en lancer.</div></main>
+<main id="cols"><div class="empty">Rien d'ouvert pour l'instant.<br>« + Claude Code » pour le chef d'orchestre, « Nouvel agent » pour un agent local.</div></main>
 
 <dialog id="newDialog">
   <h3>Nouvel agent</h3>
@@ -110,6 +119,7 @@ async function refresh() {
   document.getElementById("speed").textContent = state.speed + " tok/s en tout";
   const projects = document.getElementById("project");
   if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
+  for (const info of state.terminals || []) terminalPanel(info);
   for (const agent of state.agents) {
     const col = column(agent);
     col.querySelector(".meta").innerHTML =
@@ -135,10 +145,47 @@ document.getElementById("quit").onclick = async () => {
   await api("/api/quit", {});
   document.getElementById("model").textContent = "Atelier arrêté";
 };
-document.getElementById("claude").onclick = async () => {
-  const result = await api("/api/claude", {});
-  if (result.error) alert(result.error);
-};
+// Terminals inside the window: xterm.js drawing a real console on the PC,
+// over a WebSocket. They sit first, before the agents' columns.
+const terms = {};
+function terminalPanel(info) {
+  if (terms[info.id]) return;
+  const panel = document.createElement("section");
+  panel.className = "term";
+  panel.id = "t-" + info.id;
+  panel.innerHTML = `<div class="bar"><b></b><button class="ghost">Fermer</button></div><div class="screen"></div>`;
+  panel.querySelector("b").textContent = info.title;
+  const empty = cols.querySelector(".empty");
+  if (empty) empty.remove();
+  const firstAgent = cols.querySelector(".col");
+  cols.insertBefore(panel, firstAgent);
+  const term = new Terminal({ fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 13, cursorBlink: true,
+    theme: { background: "#0c0d10" } });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(panel.querySelector(".screen"));
+  const socket = new WebSocket(`ws://${location.host}/ws/terminal/${info.id}`);
+  const send = message => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+  socket.onmessage = event => { const m = JSON.parse(event.data); if (m.type === "output") term.write(m.data); };
+  socket.onopen = () => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); };
+  term.onData(data => send({ type: "input", data }));
+  new ResizeObserver(() => { fit.fit(); send({ type: "resize", cols: term.cols, rows: term.rows }); })
+    .observe(panel.querySelector(".screen"));
+  panel.querySelector("button").onclick = async () => {
+    if (!confirm("Fermer ce terminal ?")) return;
+    await api(`/api/terminal/${info.id}/close`, {});
+    socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
+  };
+  terms[info.id] = { term, socket };
+  term.focus();
+}
+async function openTerminal(kind) {
+  const result = await api("/api/terminals", { kind });
+  if (result.error) { alert(result.error); return; }
+  terminalPanel(result);
+}
+document.getElementById("claude").onclick = () => openTerminal("claude");
+document.getElementById("shell").onclick = () => openTerminal("shell");
 document.getElementById("new").onclick = () => document.getElementById("newDialog").showModal();
 document.getElementById("cancel").onclick = () => document.getElementById("newDialog").close();
 document.getElementById("closeDiff").onclick = () => document.getElementById("diffDialog").close();
