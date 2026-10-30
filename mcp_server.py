@@ -20,6 +20,19 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "task": {"type": "string"}, "project": {"type": "string", "default": "LaMenace"}},
          "required": ["task"]}},
+    {"name": "start_task",
+     "description": "Start a Claude Code session on one task, in its own git working copy and branch "
+                    "(atelier/<id>), in a new panel of the Atelier, next to the others. Use it to run "
+                    "several sizeable tasks in parallel; give each task different files. The user follows "
+                    "and answers each session in its panel. Returns its id and branch.",
+     "inputSchema": {"type": "object", "properties": {
+         "task": {"type": "string"}, "project": {"type": "string", "default": "LaMenace"}},
+         "required": ["task"]}},
+    {"name": "list_tasks", "description": "Every Claude Code task: id, task, branch, running or paused, "
+                                          "commits and uncommitted changes.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "task_diff", "description": "A task's commits and changes since it started.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
     {"name": "list_agents", "description": "Every agent: id, task, status, steps, speed.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "agent_log", "description": "An agent's log: its reasoning, tool calls and their results.",
@@ -48,6 +61,13 @@ def call_atelier(path, body=None):
 def run_tool(name, args):
     if name == "spawn_agent":
         return call_atelier("/api/agents", {"task": args.get("task", ""), "project": args.get("project", "LaMenace")})
+    if name == "start_task":
+        return call_atelier("/api/tasks", {"task": args.get("task", ""), "project": args.get("project", "LaMenace")})
+    if name == "list_tasks":
+        state = call_atelier("/api/state")
+        return state.get("tasks", state)
+    if name == "task_diff":
+        return call_atelier(f"/api/task/{args['id']}/diff")
     if name == "list_agents":
         return call_atelier("/api/state")
     if name == "agent_log":

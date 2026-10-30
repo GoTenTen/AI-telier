@@ -19,6 +19,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(ROOT, "data")
+# The Claude Code tasks' copies, kept out of the Atelier folder (see app.py).
+TASK_WORK = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Atelier")
 
 
 def git(*args, cwd):
@@ -39,8 +41,9 @@ def main():
             continue
         listing = git("worktree", "list", "--porcelain", cwd=repo).stdout
         for line in listing.splitlines():
-            if line.startswith("worktree ") and os.path.normcase(os.path.join(DATA, "work")) in \
-                    os.path.normcase(os.path.abspath(line[9:])):
+            folder = os.path.normcase(os.path.abspath(line[9:]))
+            if line.startswith("worktree ") and any(os.path.normcase(os.path.join(place, "work")) in folder
+                                                    for place in (DATA, TASK_WORK)):
                 git("worktree", "remove", "--force", line[9:], cwd=repo)
                 print("removed working copy", line[9:])
         git("worktree", "prune", cwd=repo)
@@ -48,8 +51,9 @@ def main():
         for branch in branches:
             git("branch", "-D", branch, cwd=repo)
             print(f"{name}: removed branch {branch}")
-    shutil.rmtree(DATA, ignore_errors=True)
-    print("removed", DATA)
+    for folder in (DATA, TASK_WORK):
+        shutil.rmtree(folder, ignore_errors=True)
+        print("removed", folder)
     if "--ollama" in sys.argv and os.name == "nt":
         subprocess.run(["powershell", "-NoProfile", "-Command",
                         "[Environment]::SetEnvironmentVariable('OLLAMA_NUM_PARALLEL', $null, 'User')"])

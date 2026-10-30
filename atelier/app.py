@@ -24,6 +24,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DATA = os.path.join(ROOT, "data")
 WORK = os.path.join(DATA, "work")
+# Claude Code reads the instructions (CLAUDE.md) and tools (.mcp.json) of
+# every folder above the one it starts in: a task's copy under the Atelier
+# would make it the conductor. Tasks get their copies away from it.
+TASK_WORK = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Atelier", "work")
 
 DEFAULTS = {
     "port": 7878,
@@ -205,6 +209,7 @@ class Atelier:
         self.quit = threading.Event()
         self.terminals = {}
         self.terminal_spawn = None  # tests swap in a fake pseudo-console
+        self.tasks = self._load_tasks()
         # When the page last asked for news: it asks every second and a half
         # while its window is open, so a long silence means it was closed.
         self.last_seen = None
@@ -215,10 +220,11 @@ class Atelier:
             return self.model_factory()
         return OpenAIModel(self.backend.url, self.backend.model)
 
-    def worktree(self, project, ident):
+    def worktree(self, project, ident, where=None):
         repo = self.config["projects"][project]["path"]
-        folder = os.path.join(WORK, ident)
-        os.makedirs(WORK, exist_ok=True)
+        where = where or WORK
+        folder = os.path.join(where, ident)
+        os.makedirs(where, exist_ok=True)
         git("worktree", "add", "-b", f"atelier/{ident}", folder, "HEAD", cwd=repo)
         return folder
 
@@ -282,25 +288,29 @@ class Atelier:
         if os.path.exists(log):
             os.remove(log)
 
-    def open_terminal(self, kind):
+    def claude_argv(self, *extra):
+        claude = self.config.get("claude", "")
+        if not os.path.isfile(claude):
+            raise ValueError("Claude Code is not installed at " + claude)
+        argv = [claude]
+        settings = self.config["settings"]
+        if settings["claude_model"]:
+            argv += ["--model", settings["claude_model"]]
+        if settings["claude_effort"]:
+            argv += ["--effort", settings["claude_effort"]]
+        return argv + list(extra)
+
+    def open_terminal(self, kind, cwd=ROOT, argv=None, title=None):
         """A terminal inside the window: Claude Code in the Atelier's folder,
         where it finds its instructions (CLAUDE.md) and its tools
-        (.mcp.json), or a shell."""
+        (.mcp.json), or a shell. Tasks pass their own folder and command."""
         if kind == "claude":
-            claude = self.config.get("claude", "")
-            if not os.path.isfile(claude):
-                raise ValueError("Claude Code is not installed at " + claude)
-            title, argv = "Claude Code", [claude]
-            settings = self.config["settings"]
-            if settings["claude_model"]:
-                argv += ["--model", settings["claude_model"]]
-            if settings["claude_effort"]:
-                argv += ["--effort", settings["claude_effort"]]
+            title, argv = title or "Claude Code", argv or self.claude_argv()
         elif kind == "shell":
             title, argv = "Terminal", terminals.shell_command()
         else:
             raise ValueError("unknown terminal: " + str(kind))
-        terminal = terminals.Terminal(title, argv, ROOT, spawn=self.terminal_spawn)
+        terminal = terminals.Terminal(title, argv, cwd, spawn=self.terminal_spawn)
         terminal.kind = kind
         if kind == "claude":
             terminal.model = self.config["settings"]["claude_model"]
@@ -308,6 +318,112 @@ class Atelier:
         with self.lock:
             self.terminals[terminal.id] = terminal
         return terminal
+
+    # --- Tasks: one Claude Code session per task, side by side ------------
+    #
+    # Each task gets its own working copy of the project (data/work/<id>) on
+    # its own branch (atelier/<id>), started from the project's current
+    # branch, so sessions never step on each other. Closing a task's panel
+    # pauses it; its copy and its conversation stay until it is deleted.
+
+    def _load_tasks(self):
+        try:
+            with open(os.path.join(DATA, "tasks.json"), encoding="utf-8") as handle:
+                stored = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        return {t["id"]: t for t in stored if os.path.isdir(t["folder"])}
+
+    def _save_tasks(self):
+        os.makedirs(DATA, exist_ok=True)
+        with open(os.path.join(DATA, "tasks.json"), "w", encoding="utf-8") as handle:
+            json.dump([{k: v for k, v in t.items() if k != "terminal"} for t in self.tasks.values()],
+                      handle, ensure_ascii=False, indent=1)
+
+    def _task_session(self, task, resume):
+        brief = (f"You work on one task in your own git working copy, on branch {task['branch']}, "
+                 f"started from {task['base_branch'] or task['base']}. Other sessions work on other tasks "
+                 "in parallel, each on its own branch. Stay on your branch and commit your work there, "
+                 "following the project's rules. Never merge into another branch and never push: the "
+                 "user decides that. Speak French to the user.")
+        extra = ["--continue"] if resume else []
+        argv = self.claude_argv("--append-system-prompt", brief, "-n", task["title"], *extra)
+        if not resume:
+            argv.append(task["task"])
+        terminal = self.open_terminal("claude", cwd=task["folder"], argv=argv, title=task["title"])
+        terminal.task = task["id"]
+        task["terminal"] = terminal.id
+        return terminal
+
+    def start_task(self, task, project="LaMenace"):
+        if project not in self.config["projects"]:
+            raise ValueError("unknown project: " + project)
+        if not task or not task.strip():
+            raise ValueError("a task is needed")
+        self.claude_argv()  # Claude Code missing: say so before making a copy
+        repo = self.config["projects"][project]["path"]
+        ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+        base = git("rev-parse", "HEAD", cwd=repo).strip()
+        base_branch = git("branch", "--show-current", cwd=repo).strip()
+        folder = self.worktree(project, ident, TASK_WORK)
+        first = task.strip().splitlines()[0]
+        entry = {"id": ident, "project": project, "task": task.strip(),
+                 "title": first[:60] + ("…" if len(first) > 60 else ""), "branch": f"atelier/{ident}",
+                 "base": base, "base_branch": base_branch, "folder": folder, "created": time.time()}
+        with self.lock:
+            self.tasks[ident] = entry
+        self._save_tasks()
+        self._task_session(entry, resume=False)
+        return self.task_view(entry)
+
+    def resume_task(self, ident):
+        task = self.tasks[ident]
+        terminal = self.terminals.get(task.get("terminal") or "")
+        if terminal is None or not terminal.alive:
+            self._task_session(task, resume=True)
+        return self.task_view(task)
+
+    def task_diff(self, ident):
+        task = self.tasks[ident]
+        root = task["folder"]
+        git("add", "-A", "-N", cwd=root)  # new files show too, nothing is staged
+        log = git("log", "--oneline", f"{task['base']}..HEAD", cwd=root).strip()
+        diff = git("diff", "--stat", task["base"], cwd=root) + "\n" + git("diff", task["base"], cwd=root)
+        return ((("Commits:\n" + log + "\n\n") if log else "") + diff).strip() or "(no change)"
+
+    def discard_task(self, ident):
+        task = self.tasks.pop(ident)
+        terminal = self.terminals.pop(task.get("terminal") or "", None)
+        if terminal is not None:
+            terminal.close()
+        repo = self.config["projects"][task["project"]]["path"]
+        for _ in range(10):  # the session just closed may still hold its folder for a moment
+            try:
+                git("worktree", "remove", "--force", task["folder"], cwd=repo)
+                break
+            except RuntimeError:
+                time.sleep(0.3)
+        else:
+            shutil.rmtree(task["folder"], ignore_errors=True)
+            git("worktree", "prune", cwd=repo)
+        try:
+            git("branch", "-D", task["branch"], cwd=repo)
+        except RuntimeError:
+            pass
+        self._save_tasks()
+
+    def task_view(self, task):
+        terminal = self.terminals.get(task.get("terminal") or "")
+        running = terminal is not None and terminal.alive
+        status = git("status", "--porcelain", cwd=task["folder"]) if os.path.isdir(task["folder"]) else ""
+        try:
+            commits = int(git("rev-list", "--count", f"{task['base']}..HEAD", cwd=task["folder"]).strip())
+        except (RuntimeError, ValueError, OSError):
+            commits = 0
+        return {"id": task["id"], "project": task["project"], "task": task["task"], "title": task["title"],
+                "branch": task["branch"], "base_branch": task["base_branch"], "running": running,
+                "terminal": task.get("terminal") if running else None, "commits": commits,
+                "changes": len(status.splitlines())}
 
     def close_terminal(self, ident):
         terminal = self.terminals.pop(ident)
@@ -343,6 +459,7 @@ class Atelier:
         running = [a for a in self.agents.values() if a.status == "running"]
         return {"model": self.backend.view(), "agents": agents, "projects": list(self.config["projects"]),
                 "terminals": [t.view() for t in list(self.terminals.values())],
+                "tasks": [self.task_view(t) for t in list(self.tasks.values())],
                 "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
                 "gpu": self.gpu(),
                 "choices": {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
@@ -397,6 +514,8 @@ def handler_for(atelier):
                 if len(parts) == 3 and parts[:2] == ["api", "agent"]:
                     agent = atelier.agents[parts[2]]
                     return self.send(200, {**agent.summary_view(), "events": agent.events})
+                if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] == "diff":
+                    return self.send(200, {"diff": atelier.task_diff(parts[2])})
                 if len(parts) == 4 and parts[:2] == ["api", "agent"] and parts[3] == "diff":
                     return self.send(200, {"diff": atelier.diff(parts[2])})
             except KeyError:
@@ -408,6 +527,14 @@ def handler_for(atelier):
         def do_POST(self):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
+                if parts == ["api", "tasks"]:
+                    body = self.body()
+                    return self.send(200, atelier.start_task(body.get("task", ""), body.get("project", "LaMenace")))
+                if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] in ("resume", "discard"):
+                    if parts[3] == "resume":
+                        return self.send(200, atelier.resume_task(parts[2]))
+                    atelier.discard_task(parts[2])
+                    return self.send(200, {"ok": True})
                 if parts == ["api", "terminals"]:
                     return self.send(200, atelier.open_terminal(self.body().get("kind")).view())
                 if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "close":

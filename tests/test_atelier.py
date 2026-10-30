@@ -152,9 +152,10 @@ class AtelierTests(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.repo = os.path.join(self.dir, "repo")
         make_repo(self.repo)
-        self.saved = (app.DATA, app.WORK)
+        self.saved = (app.DATA, app.WORK, app.TASK_WORK)
         app.DATA = os.path.join(self.dir, "data")
         app.WORK = os.path.join(app.DATA, "work")
+        app.TASK_WORK = os.path.join(self.dir, "tasks")
         config = {**app.DEFAULTS, "port": 0, "projects": {"Demo": {"path": self.repo, "test": None}}}
         replies = [tool("write_file", path="made.txt", content="by the agent"), tool("finish", summary="made it")]
         self.atelier = app.Atelier(config, model_factory=lambda: scripted(*replies))
@@ -166,7 +167,7 @@ class AtelierTests(unittest.TestCase):
         self.server.server_close()
         for ident in list(self.atelier.agents):
             self.atelier.discard(ident)
-        app.DATA, app.WORK = self.saved
+        app.DATA, app.WORK, app.TASK_WORK = self.saved
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def call(self, path, body=None):
@@ -300,6 +301,74 @@ class AtelierTests(unittest.TestCase):
         info = self.call("/api/terminals", {"kind": "claude"})
         self.assertEqual(fake.argv, [claude])
         self.call(f"/api/terminal/{info['id']}/close", {})
+
+    def test_tasks_run_side_by_side_on_their_own_branches(self):
+        claude = os.path.join(self.dir, "claude.exe")
+        open(claude, "w").close()
+        self.atelier.config["claude"] = claude
+        ptys = []
+
+        def spawn(argv, cwd, env, dimensions):
+            fake = FakePty()
+            fake.cwd = cwd
+            ptys.append(fake)
+            return fake.start(argv, env, dimensions)
+
+        self.atelier.terminal_spawn = spawn
+        first = self.call("/api/tasks", {"task": "Add a shop basket\nwith two slots", "project": "Demo"})
+        second = self.call("/api/tasks", {"task": "Fix the lobby music", "project": "Demo"})
+        self.assertNotEqual(first["branch"], second["branch"])
+        self.assertEqual(first["title"], "Add a shop basket")
+        self.assertTrue(first["running"])
+        for task, fake in zip((first, second), ptys):
+            self.assertEqual(os.path.normcase(fake.cwd), os.path.normcase(os.path.join(app.TASK_WORK, task["id"])))
+            self.assertEqual(git("branch", "--show-current", cwd=fake.cwd).strip(), task["branch"])
+            self.assertIn("--append-system-prompt", fake.argv)
+            self.assertIn(task["branch"], fake.argv[fake.argv.index("--append-system-prompt") + 1])
+            self.assertNotIn("--continue", fake.argv)
+        self.assertEqual(ptys[0].argv[-1], "Add a shop basket\nwith two slots", "the task is the first message")
+        state = self.call("/api/state")
+        self.assertEqual({t["id"] for t in state["tasks"]}, {first["id"], second["id"]})
+        self.assertEqual({t["task"] for t in state["terminals"]}, {first["id"], second["id"]})
+
+        # Work in the first copy shows in its diff, not in the other's nor in the project.
+        folder = ptys[0].cwd
+        with open(os.path.join(folder, "basket.txt"), "w") as handle:
+            handle.write("basket")
+        git("add", "basket.txt", cwd=folder)
+        git("commit", "-qm", "Add the basket", cwd=folder)
+        with open(os.path.join(folder, "draft.txt"), "w") as handle:
+            handle.write("not committed yet")
+        diff = self.call(f"/api/task/{first['id']}/diff")["diff"]
+        self.assertIn("Add the basket", diff)
+        self.assertIn("draft.txt", diff)
+        self.assertEqual(self.call(f"/api/task/{second['id']}/diff")["diff"], "(no change)")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "basket.txt")))
+        view = [t for t in self.call("/api/state")["tasks"] if t["id"] == first["id"]][0]
+        self.assertEqual((view["commits"], view["changes"]), (1, 1))
+
+        # Closing the panel pauses the task; resuming continues its conversation.
+        self.call(f"/api/terminal/{first['terminal']}/close", {})
+        view = [t for t in self.call("/api/state")["tasks"] if t["id"] == first["id"]][0]
+        self.assertFalse(view["running"])
+        resumed = self.call(f"/api/task/{first['id']}/resume", {})
+        self.assertTrue(resumed["running"])
+        self.assertIn("--continue", ptys[-1].argv)
+        self.assertNotIn("Add a shop basket\nwith two slots", ptys[-1].argv)
+
+        # A restarted Atelier finds its tasks again, paused.
+        again = app.Atelier(self.atelier.config)
+        self.assertEqual(set(again.tasks), {first["id"], second["id"]})
+        self.assertFalse(again.task_view(again.tasks[first["id"]])["running"])
+
+        # Deleting leaves nothing behind.
+        for task in (first, second):
+            self.assertEqual(self.call(f"/api/task/{task['id']}/discard", {}), {"ok": True})
+        self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
+        self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
+        self.assertEqual(self.call("/api/state")["tasks"], [])
+        self.assertIn("error", self.call("/api/task/nope/resume", {}))
+        self.assertIn("error", self.call("/api/tasks", {"task": " ", "project": "Demo"}))
 
     def test_project_card(self):
         self.atelier.projects._rojo_answers = lambda: False
@@ -500,7 +569,8 @@ class McpTests(unittest.TestCase):
         self.assertIsNone(mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual({t["name"] for t in tools},
-                         {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"})
+                         {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent",
+                          "start_task", "list_tasks", "task_diff"})
         calls = []
 
         def fake(name, args):

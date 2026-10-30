@@ -50,6 +50,7 @@ class Terminal:
         self.alive = True
         self.kind = "shell"
         self.model = self.effort = ""  # Claude Code's, as it was started
+        self.task = None  # the task it works on, if any
         if spawn is None:
             from winpty import PtyProcess
             spawn = PtyProcess.spawn
@@ -107,7 +108,7 @@ class Terminal:
 
     def view(self):
         return {"id": self.id, "title": self.title, "alive": self.alive, "kind": self.kind,
-                "model": self.model, "effort": self.effort}
+                "model": self.model, "effort": self.effort, "task": self.task}
 
 
 # --- WebSocket, the bare minimum of RFC 6455 the page needs ---------------

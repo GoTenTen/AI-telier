@@ -8,8 +8,15 @@ aucune expérience de Lua.
 
 ## Tes outils (serveur MCP `atelier`)
 
-- `spawn_agent(task, project)` : un agent sur UNE tâche, dans sa copie de
-  travail `data/work/<id>` et sa branche `atelier/<id>`.
+- `start_task(task, project)` : une **session Claude Code** sur une tâche,
+  dans sa copie et sa branche `atelier/<id>`, dans un nouveau panneau. Pour
+  les vraies tâches (une fonctionnalité, un écran, un correctif) : c'est le
+  moyen de paralléliser qui marche. Plusieurs à la fois, sur des fichiers
+  différents. `list_tasks`, `task_diff(id)` pour suivre et relire.
+- `spawn_agent(task, project)` : un agent **local** (Ornith, gratuit) sur
+  UNE toute petite tâche, dans sa copie de travail `data/work/<id>` et sa
+  branche `atelier/<id>`. Les essais montrent qu'il échoue dès que la tâche
+  demande plusieurs fichiers : réserve-le au très simple.
 - `list_agents`, `agent_log(id)`, `agent_diff(id)`, `stop_agent(id)`,
   `discard_agent(id)`.
 

@@ -137,7 +137,8 @@
       <h2>Claude Code</h2>
       <div class="field"><label for="claude_model">Modèle</label><select id="claude_model" data-setting></select></div>
       <div class="field"><label for="claude_effort">Effort</label><select id="claude_effort" data-setting></select></div>
-      <button class="primary wide" id="claude">Nouvelle session</button>
+      <button class="primary wide" id="newTask">Nouvelle tâche</button>
+      <button class="wide" id="claude">Session libre</button>
     </section>
     <section class="card">
       <h2>Agents locaux</h2>
@@ -156,7 +157,8 @@
 </aside>
 
 <main id="cols"><div class="empty"><b>Rien d'ouvert pour l'instant.</b>
-  « Nouvelle session » ouvre Claude Code, le chef d'orchestre. « Nouvel agent » lance un agent local sur une tâche.</div></main>
+  « Nouvelle tâche » : Claude Code sur une tâche, dans sa copie et sa branche. Lances-en plusieurs, elles avancent
+  en même temps. « Session libre » : Claude Code chef d'orchestre. « Nouvel agent » : un agent local, gratuit, pour les petites tâches.</div></main>
 
 <dialog id="newDialog">
   <h3>Nouvel agent</h3>
@@ -164,6 +166,14 @@
   <select id="project"></select>
   <textarea id="task" placeholder="Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"></textarea>
   <div class="row"><button id="cancel">Annuler</button><button class="primary" id="go">Lancer</button></div>
+</dialog>
+<dialog id="taskDialog">
+  <h3>Nouvelle tâche</h3>
+  <div class="muted">Claude Code s'en charge dans sa propre copie du projet, sur sa propre branche : lance-en
+    plusieurs, elles avancent en même temps sans se gêner. Donne-leur des fichiers différents.</div>
+  <select id="taskProject"></select>
+  <textarea id="taskText" placeholder="Ce qu'il faut faire. Claude te posera ses questions dans son panneau."></textarea>
+  <div class="row"><button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
 </dialog>
 <dialog id="diffDialog"><h3 id="diffTitle">Changements</h3><pre class="diff" id="diffText"></pre>
   <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
@@ -173,6 +183,7 @@ const labels = { queued: "en attente", running: "en cours", done: "fini", failed
 const dots = { queued: "", running: "run", done: "ok", failed: "bad", stopped: "bad" };
 const seen = {};       // agent id -> number of events drawn
 const terms = {};      // terminal id -> { term, socket, send }
+let tasksById = {};
 const cols = document.getElementById("cols");
 const $ = id => document.getElementById(id);
 let choices = null;
@@ -252,6 +263,26 @@ function terminalPanel(info) {
   panel.innerHTML = `<div class="head"><span class="dot ok"></span><b></b><span class="grow"></span>
     <span class="live"></span><button class="small danger">Fermer</button></div><div class="screen"></div>`;
   panel.querySelector("b").textContent = info.title;
+  if (info.task) {
+    const task = tasksById[info.task] || {};
+    panel.querySelector("b").title = task.task || "";
+    const close = panel.querySelector("button.danger");
+    close.textContent = "Pause"; close.className = "small"; close.title = "Fermer la session ; la copie et la conversation restent";
+    const chip = document.createElement("span");
+    chip.className = "chip"; chip.textContent = task.branch || ""; chip.title = "Sa branche";
+    const changes = document.createElement("button");
+    changes.className = "small"; changes.textContent = "Changements";
+    changes.onclick = () => showTaskDiff(info.task);
+    const remove = document.createElement("button");
+    remove.className = "small danger"; remove.textContent = "Supprimer";
+    remove.onclick = async () => {
+      if (!confirm("Supprimer cette tâche, sa copie et sa branche ? Son travail est perdu s'il n'a pas été fusionné.")) return;
+      await api(`/api/task/${info.task}/discard`, {});
+      socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
+    };
+    close.before(chip, changes);
+    close.after(remove);
+  }
   place(panel, true);
   const term = new Terminal({ fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 13, cursorBlink: true,
     theme: { background: "#0c0d10" } });
@@ -278,8 +309,8 @@ function terminalPanel(info) {
       live.appendChild(select);
     }
   }
-  panel.querySelector("button.danger").onclick = async () => {
-    if (!confirm("Fermer ce terminal ?")) return;
+  panel.querySelector(info.task ? ".head button[title^='Fermer']" : "button.danger").onclick = async () => {
+    if (!info.task && !confirm("Fermer ce terminal ?")) return;
     await api(`/api/terminal/${info.id}/close`, {});
     socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
   };
@@ -287,10 +318,25 @@ function terminalPanel(info) {
   term.focus();
 }
 
+async function showTaskDiff(id) {
+  const result = await api(`/api/task/${id}/diff`);
+  $("diffTitle").textContent = "Changements de la tâche";
+  $("diffText").textContent = result.diff || result.error;
+  $("diffDialog").showModal();
+}
+async function openTask(task) {
+  if (task.running) { reveal("t-" + task.terminal); return; }
+  const result = await api(`/api/task/${task.id}/resume`, {});
+  if (result.error) { alert(result.error); return; }
+  await refresh();
+  reveal("t-" + result.terminal);
+}
 function drawSessions(state) {
   const list = $("sessions");
   const items = [
-    ...(state.terminals || []).map(t => ({ id: "t-" + t.id, dot: t.alive ? "ok" : "bad", name: t.title,
+    ...(state.tasks || []).map(t => ({ dot: t.running ? "run" : "", name: t.title, open: () => openTask(t),
+      tag: t.running ? (t.commits ? `${t.commits} commit${t.commits > 1 ? "s" : ""}` : "en cours") : "en pause" })),
+    ...(state.terminals || []).filter(t => !t.task).map(t => ({ id: "t-" + t.id, dot: t.alive ? "ok" : "bad", name: t.title,
       tag: t.kind === "claude" ? (choices.claude_model[t.model] || "") : "" })),
     ...state.agents.map(a => ({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
       tag: labels[a.status] || a.status })),
@@ -304,7 +350,7 @@ function drawSessions(state) {
     row.children[1].textContent = item.name;
     row.children[2].textContent = item.tag === "par défaut" ? "" : item.tag;
     row.title = item.name;
-    row.onclick = () => reveal(item.id);
+    row.onclick = item.open || (() => reveal(item.id));
     list.appendChild(row);
   }
 }
@@ -385,6 +431,8 @@ async function refresh() {
   if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
   if (!$("projectPick").options.length) state.projects.forEach(p => $("projectPick").add(new Option(p, p)));
   if (ticks++ % 2 === 0) refreshProject();
+  tasksById = Object.fromEntries((state.tasks || []).map(t => [t.id, t]));
+  if (!$("taskProject").options.length) state.projects.forEach(p => $("taskProject").add(new Option(p, p)));
   for (const info of state.terminals || []) terminalPanel(info);
   for (const agent of state.agents) {
     const col = column(agent);
@@ -428,6 +476,16 @@ $("quit").onclick = async () => {
   $("statusDot").className = "dot bad"; $("backend").textContent = "Atelier arrêté";
 };
 $("new").onclick = () => $("newDialog").showModal();
+$("newTask").onclick = () => { $("taskDialog").showModal(); $("taskText").focus(); };
+$("taskCancel").onclick = () => $("taskDialog").close();
+$("taskGo").onclick = async () => {
+  const result = await api("/api/tasks", { task: $("taskText").value, project: $("taskProject").value });
+  if (result.error) { alert(result.error); return; }
+  $("taskText").value = "";
+  $("taskDialog").close();
+  await refresh();
+  reveal("t-" + result.terminal);
+};
 $("cancel").onclick = () => $("newDialog").close();
 $("closeDiff").onclick = () => $("diffDialog").close();
 $("go").onclick = async () => {

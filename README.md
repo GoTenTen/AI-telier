@@ -20,6 +20,30 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
   vraiment en même temps (4 par défaut).
 - Sans : Ollama les fait passer un par un.
 
+## Plusieurs tâches en parallèle
+
+**Nouvelle tâche** : tu écris la tâche, Claude Code s'en charge dans un
+panneau, dans **sa propre copie** du projet et sur **sa propre branche**
+(`atelier/<id>`), partie de la branche en cours. Lances-en plusieurs : elles
+avancent en même temps sans se gêner (donne-leur des fichiers différents).
+Chaque session te pose ses questions dans son panneau.
+
+- La première fois, chaque tâche demande si tu fais confiance à son
+  dossier : réponds oui (c'est une copie de ton projet).
+- **Changements** : ce que la tâche a fait depuis son départ.
+- **Pause** ferme la session ; la copie et la conversation restent. Un clic
+  sur la tâche dans « Ouvert » la reprend là où elle en était, même après
+  avoir redémarré l'Atelier.
+- **Supprimer** efface la copie et la branche.
+- Rien ne va dans `main` ni sur GitHub tout seul : quand une tâche est
+  prête, demande à Claude (session libre) de relire et de fusionner sa
+  branche.
+- Les copies des tâches sont dans `%LOCALAPPDATA%\Atelier` (hors du
+  dossier de l'Atelier, sinon Claude y lirait les consignes du chef
+  d'orchestre) ; `uninstall.py` les enlève aussi.
+- Chaque session compte sur ton abonnement Claude, comme une session
+  normale.
+
 ## La barre de gauche
 
 - **Modèle local** : le modèle, sa vitesse, la mémoire et la charge de la
@@ -48,7 +72,7 @@ panneau l'arrête. Ils s'arrêtent tous avec l'Atelier.
 
 ## Avec Claude Code
 
-**Nouvelle session** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
+**Session libre** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
 consignes (`CLAUDE.md`) et ses outils (`.mcp.json`) : lancer un agent, lire
 son journal, voir ses changements, l'arrêter, le supprimer. La première fois,
 il demande de se connecter à ton compte Claude, puis de faire confiance au
