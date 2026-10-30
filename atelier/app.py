@@ -145,6 +145,17 @@ class Backend:
 
     def start(self):
         llama = self.config["llama"]
+        # A llama.cpp already on the port (a test, an Atelier that did not
+        # stop): use it. Starting another would load the model a second time,
+        # and Windows would let both listen on the same port.
+        try:
+            self._get(f"http://127.0.0.1:{llama['port']}/health")
+            self.kind, self.url = "llama.cpp", f"http://127.0.0.1:{llama['port']}"
+            self.note = "llama.cpp, déjà lancé"
+            print("Atelier: llama.cpp is already running; using it")
+            return
+        except OSError:
+            pass
         blob = self._ollama_blob() if os.path.isfile(llama["server"]) else None
         if blob:
             print("Atelier: freeing the card from Ollama if needed")
@@ -153,7 +164,7 @@ class Backend:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self.process = subprocess.Popen(
                 [llama["server"], "-m", blob, "--port", str(llama["port"]), "--host", "127.0.0.1",
-                 "-ngl", "99", "--parallel", str(llama["parallel"]), "-c", str(llama["context"])],
+                 "-ngl", "99", "--parallel", str(llama["parallel"]), "-c", str(llama["context"]), "--kv-unified"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
             self.kind, self.url = "llama.cpp", f"http://127.0.0.1:{llama['port']}"
             for _ in range(120):

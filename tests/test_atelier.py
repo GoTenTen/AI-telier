@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
@@ -323,6 +324,32 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))
         self.assertIn("error", self.call("/api/agent/nope/stop", {}))
         self.assertIn("error", self.call("/api/nothing"))
+
+
+class BackendTests(unittest.TestCase):
+    def test_a_running_model_is_reused_not_loaded_twice(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Health(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == "/health" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Health)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            config = {**app.DEFAULTS, "llama": {**app.DEFAULTS["llama"], "port": server.server_address[1]}}
+            backend = app.Backend(config)
+            backend.start()
+            self.assertEqual(backend.kind, "llama.cpp")
+            self.assertEqual(backend.url, f"http://127.0.0.1:{server.server_address[1]}")
+            self.assertIsNone(backend.process, "nothing started, so nothing to stop")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class ProjectTests(unittest.TestCase):
