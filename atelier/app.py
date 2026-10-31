@@ -260,9 +260,32 @@ class Atelier:
         self._models = {}  # terminal id -> when its conversation was last read
         self.account = None  # the Claude account, asked once in the background (it takes a second)
         threading.Thread(target=self._ask_account, daemon=True).start()
+        self.usage = None  # the plan's limits, as /usage shows them, read every 5 minutes
+        self._usage_now = threading.Event()
+        threading.Thread(target=self._watch_usage, daemon=True).start()
 
     def _ask_account(self):
         self.account = claude_info.account(self.config.get("claude", ""))
+
+    USAGE_EVERY = 300
+
+    def _watch_usage(self):
+        while not self.quit.is_set():
+            self.check_usage()
+            self._usage_now.wait(self.USAGE_EVERY)
+            self._usage_now.clear()
+
+    def check_usage(self):
+        # Outside the Atelier's folder: there it would read the conductor's instructions and tools.
+        limits = claude_info.usage(self.config.get("claude", ""), os.path.join(os.path.dirname(TASK_WORK), "usage"),
+                                   env=terminals.clean_env())
+        if limits is not None:
+            self.usage = {"limits": limits, "checked": time.time()}
+        return self.usage
+
+    def refresh_usage(self):
+        """The page asked: read it again now, in the background."""
+        self._usage_now.set()
 
     def model(self):
         if self.model_factory is not None:
@@ -712,7 +735,7 @@ class Atelier:
                 "terminals": [t.view() for t in list(self.terminals.values())],
                 "tasks": [self.task_view(t) for t in list(self.tasks.values())],
                 "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
-                "gpu": self.gpu(), "account": self.account,
+                "gpu": self.gpu(), "account": self.account, "usage": self.usage,
                 "choices": {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
                             "agent_effort": {k: f"{AGENT_LABELS[k]} ({v} étapes)" for k, v in AGENT_EFFORTS.items()}}}
 
@@ -828,6 +851,9 @@ def handler_for(atelier):
                     return self.send(200, projects.view(name))
                 if parts == ["api", "settings"]:
                     return self.send(200, atelier.change_settings(self.body()))
+                if parts == ["api", "usage"]:
+                    atelier.refresh_usage()
+                    return self.send(200, {"ok": True})
                 if parts == ["api", "quit"]:
                     atelier.quit.set()
                     return self.send(200, {"ok": True})

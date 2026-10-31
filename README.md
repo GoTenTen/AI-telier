@@ -91,8 +91,10 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
   carte graphique (la mémoire est aussi en bas de la barre).
 
 Tout en bas : ton **compte Claude** (Claude Pro…) avec le modèle et
-l'effort des prochaines sessions, puis **Terminal** (un Git Bash) et
-**Arrêter** l'Atelier. Chaque panneau Claude affiche aussi le modèle
+l'effort des prochaines sessions, et ta **consommation du forfait**
+(la session de 5 h et la semaine, avec l'heure où elles repartent à zéro),
+comme `/usage` : relue toutes les 5 minutes, ou d'un clic ; elle ne coûte
+rien. Puis **Terminal** (un Git Bash) et **Arrêter** l'Atelier. Chaque panneau Claude affiche aussi le modèle
 qu'il utilise **vraiment** (par exemple Opus 5.5), lu dans sa
 conversation, même après un `/model`.
 

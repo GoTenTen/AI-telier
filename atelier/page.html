@@ -104,6 +104,12 @@
   .account { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
   .account[hidden] { display: none; }
   .account .avatar { width: 28px; height: 28px; border-radius: 50%; font-size: 12px; }
+  .limits { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px; cursor: pointer; }
+  .limits[hidden] { display: none; }
+  .limit { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: 11px; color: var(--muted); }
+  .limit .bar { grid-column: 1 / -1; margin: 0; height: 4px; }
+  .limit b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+  .limit .bar i.high { background: var(--warn); } .limit .bar i.full { background: var(--bad); }
   .chip.model { color: var(--text); }
   .chip.model[hidden] { display: none; }
   .mini { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--line);
@@ -245,6 +251,7 @@
   <div class="account" id="account" hidden>
     <span class="avatar" id="accountAvatar"></span>
     <span class="who"><b id="accountPlan"></b><small id="accountModel"></small></span></div>
+  <div class="limits" id="limits" hidden title="Ta consommation du forfait Claude, comme /usage. Clic : relire maintenant"></div>
   <div class="mini" id="mini" title="Le modèle local et la carte graphique">
     <span>Carte</span><div class="bar"><i id="miniBar"></i></div><span id="miniText">–</span></div>
   <div class="foot">
@@ -619,6 +626,28 @@ function drawAccount(state) {
   $("accountModel").textContent = [model, effort].filter(Boolean).join(" · ");
 }
 
+// The plan's limits: the current session (5 hours) and the week.
+function drawUsage(state) {
+  const usage = state.account && state.usage;
+  $("limits").hidden = !usage;
+  if (!usage) return;
+  const box = $("limits");
+  box.innerHTML = "";
+  for (const limit of usage.limits) {
+    const row = document.createElement("div");
+    row.className = "limit";
+    row.innerHTML = `<span></span><b></b><div class="bar"><i></i></div>`;
+    row.children[0].textContent = limit.name + (limit.resets ? ` · repart ${limit.resets}` : "");
+    row.children[1].textContent = limit.percent + " %";
+    const fill = row.querySelector("i");
+    fill.style.width = Math.min(100, limit.percent) + "%";
+    fill.className = limit.percent >= 90 ? "full" : limit.percent >= 70 ? "high" : "";
+    box.appendChild(row);
+  }
+  box.title = `Ta consommation du forfait Claude, comme /usage (lue il y a ${duration(Date.now() / 1000 - usage.checked)}). Clic : relire maintenant`;
+}
+$("limits").onclick = () => api("/api/usage", {});
+
 function drawStatus(state) {
   const kind = state.model.kind;
   $("statusDot").className = "dot " + (kind === "none" ? "bad" : kind === "starting" ? "warn" : "ok");
@@ -784,6 +813,7 @@ async function refresh() {
   }
   drawStatus(state);
   drawAccount(state);
+  drawUsage(state);
   const switched = drawProjects(state);
   if (switched || (!$("pane-projects").hidden && ticks % 2 === 0)) refreshProject();
   ticks++;

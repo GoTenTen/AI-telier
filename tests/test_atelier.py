@@ -312,6 +312,15 @@ class AtelierTests(unittest.TestCase):
             self.atelier._models.clear()
             self.assertEqual(self.call("/api/state")["terminals"][0]["live_model"], "Sonnet 5.5")
         self.assertIn("account", self.call("/api/state"))
+        # The plan's usage: shown once read, read again when the page asks.
+        limits = [{"name": "Session", "percent": 7, "resets": "31 oct. 22:30"}]
+        with mock.patch.object(claude_info, "usage", lambda claude, folder, env=None: limits):
+            self.atelier.check_usage()
+        self.assertEqual(self.call("/api/state")["usage"]["limits"], limits)
+        with mock.patch.object(claude_info, "usage", lambda claude, folder, env=None: None):
+            self.atelier.check_usage()
+        self.assertEqual(self.call("/api/state")["usage"]["limits"], limits, "a failed reading keeps the last one")
+        self.assertEqual(self.call("/api/usage", {}), {"ok": True})
         self.call(f"/api/terminal/{info['id']}/close", {})
         # ...and a new agent gets the step budget of its effort.
         agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
@@ -859,6 +868,45 @@ class ClaudeInfoTests(unittest.TestCase):
             handle.write('{"message":{"model":"claude-fable-5-1"}}\n')
         self.assertEqual(claude_info.session_model(self.folder, since, resumed=True, projects=self.dir),
                          "claude-fable-5-1")
+
+    def test_plan_usage(self):
+        # What /usage printed on this PC (31/10), plus a per-model week line.
+        text = ("You are currently using your subscription to power your Claude Code usage\n\n"
+                "Current session: 7% used \u00b7 resets Oct 31, 10:30pm (Europe/Paris)\n"
+                "Current week (all models): 24% used \u00b7 resets Nov 4, 8pm (Europe/Paris)\n"
+                "Current week (Opus): 100% used \u00b7 resets Dec 1, 12am (Europe/Paris)\n"
+                "Current week (Sonnet): 0% used\n\n"
+                "Last 24h \u00b7 293 requests \u00b7 7 sessions\n  75%  Start fresh when you switch tasks\n")
+        self.assertEqual(claude_info.parse_usage(text), [
+            {"name": "Session", "percent": 7, "resets": "31 oct. 22:30"},
+            {"name": "Semaine", "percent": 24, "resets": "4 nov. 20:00"},
+            {"name": "Semaine \u00b7 Opus", "percent": 100, "resets": "1 d\u00e9c. 0:00"},
+            {"name": "Semaine \u00b7 Sonnet", "percent": 0, "resets": ""}])
+        self.assertEqual(claude_info.parse_usage("Not logged in"), [])
+        self.assertEqual(claude_info.reset_time("Nov 4, 12pm (Europe/Paris)"), "4 nov. 12:00")
+        self.assertEqual(claude_info.reset_time("tomorrow"), "tomorrow")
+
+        from unittest import mock
+        claude = os.path.join(self.dir, "claude.exe")
+        self.assertIsNone(claude_info.usage(claude, self.dir), "not installed")
+        open(claude, "w").close()
+        seen = []
+
+        def run(argv, **options):
+            seen.append((argv, options))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"result": text, "total_cost_usd": 0}), "")
+        folder = os.path.join(self.dir, "usage")
+        with mock.patch.object(claude_info.subprocess, "run", run):
+            self.assertEqual(len(claude_info.usage(claude, folder, env={"A": "1"})), 4)
+        argv, options = seen[0]
+        self.assertEqual(argv, [claude, "-p", "/usage", "--output-format", "json"])
+        self.assertEqual((options["cwd"], options["env"], options["creationflags"], options["stdin"]),
+                         (folder, {"A": "1"}, claude_info.NO_WINDOW, subprocess.DEVNULL))
+        self.assertTrue(os.path.isdir(folder))
+        for output in ("not json", json.dumps({"result": "Not logged in"}), json.dumps([1])):
+            with mock.patch.object(claude_info.subprocess, "run",
+                                   lambda argv, **o: subprocess.CompletedProcess(argv, 0, output, "")):
+                self.assertIsNone(claude_info.usage(claude, folder), output)
 
     def test_account(self):
         from unittest import mock
