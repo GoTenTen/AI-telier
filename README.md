@@ -28,8 +28,8 @@ panneau, dans **sa propre copie** du projet et sur **sa propre branche**
 avancent en même temps sans se gêner (donne-leur des fichiers différents).
 Chaque session te pose ses questions dans son panneau.
 
-- **Images** : colle-les dans la fenêtre « Nouvelle tâche » (Ctrl+V),
-  glisse-les dedans, ou « Joindre une image » (10 au plus, PNG, JPEG, GIF,
+- **Images** : dans la case « Images » de « Nouvelle tâche », colle-les (Ctrl+V),
+  glisse-les, ou clique pour les choisir (10 au plus, PNG, JPEG, GIF,
   WebP). Claude les regarde ; elles restent hors de la copie du projet,
   donc jamais commitées, et partent avec la tâche quand tu la supprimes.
 - Les tâches réutilisent quelques dossiers fixes (`tache-1`, `tache-2`…) :

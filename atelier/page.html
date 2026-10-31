@@ -105,15 +105,19 @@
   dialog::backdrop { background: rgba(0,0,0,.55); }
   dialog h3 { margin: 0 0 6px; font-size: 15px; }
   dialog textarea { width: 100%; min-height: 160px; resize: vertical; margin-top: 10px; }
+  dialog .label-row + textarea { margin-top: 0; min-height: 130px; }
   dialog select { width: 100%; margin-top: 10px; }
   pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre;
              background: var(--screen); padding: 10px; border-radius: 8px; }
-  .shots { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-  .shots:empty { display: none; }
+  .label-row { margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
+  .drop { margin-top: 0; min-height: 96px; border: 1px dashed var(--line); border-radius: 8px; background: var(--bg);
+          padding: 10px; cursor: pointer; outline: none; }
+  .drop:hover, .drop:focus, .drop.dragging { border-color: var(--accent); }
+  .drop .hint { color: var(--faint); text-align: center; margin: 22px 0; pointer-events: none; }
+  .shots { display: flex; gap: 8px; flex-wrap: wrap; }
   .shot { position: relative; }
   .shot img { height: 72px; max-width: 160px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
   .shot button { position: absolute; top: 3px; right: 3px; padding: 0 6px; font-size: 12px; line-height: 18px; }
-  dialog.dragging { border-color: var(--accent); }
   .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 </style>
 </head>
@@ -183,12 +187,15 @@
   <div class="muted">Claude Code s'en charge dans sa propre copie du projet, sur sa propre branche : lance-en
     plusieurs, elles avancent en même temps sans se gêner. Donne-leur des fichiers différents.</div>
   <select id="taskProject"></select>
-  <textarea id="taskText" placeholder="Ce qu'il faut faire. Claude te posera ses questions dans son panneau.&#10;&#10;Des images ? Colle-les ici (Ctrl+V) ou glisse-les dans cette fenêtre."></textarea>
-  <div class="shots" id="taskShots"></div>
-  <div class="row"><button id="taskAttach">Joindre une image</button>
-    <input type="file" id="taskFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
-    <span class="grow"></span>
-    <button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
+  <div class="label-row">La tâche</div>
+  <textarea id="taskText" placeholder="Ce qu'il faut faire. Claude te posera ses questions dans son panneau."></textarea>
+  <div class="label-row">Images (facultatif)</div>
+  <div class="drop" id="taskDrop" tabindex="0" title="Clique pour choisir, ou colle / glisse une image">
+    <div class="hint" id="taskHint">Colle une image ici (Ctrl+V), glisse-la, ou clique pour la choisir</div>
+    <div class="shots" id="taskShots"></div>
+  </div>
+  <input type="file" id="taskFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+  <div class="row"><button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
 </dialog>
 <dialog id="diffDialog"><h3 id="diffTitle">Changements</h3><pre class="diff" id="diffText"></pre>
   <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
@@ -595,9 +602,10 @@ function drawShots() {
     item.className = "shot";
     item.innerHTML = `<img alt=""><button title="Retirer">×</button>`;
     item.querySelector("img").src = shot;
-    item.querySelector("button").onclick = () => { shots.splice(index, 1); drawShots(); };
+    item.querySelector("button").onclick = event => { event.stopPropagation(); shots.splice(index, 1); drawShots(); };
     box.appendChild(item);
   });
+  $("taskHint").hidden = shots.length > 0;
 }
 function addShots(files) {
   for (const file of files) {
@@ -613,14 +621,16 @@ $("taskDialog").addEventListener("paste", event => {
   const files = [...(event.clipboardData || {}).items || []].filter(i => i.kind === "file").map(i => i.getAsFile());
   if (files.some(f => f && f.type.startsWith("image/"))) { event.preventDefault(); addShots(files.filter(Boolean)); }
 });
-$("taskDialog").addEventListener("dragover", event => { event.preventDefault(); $("taskDialog").classList.add("dragging"); });
-$("taskDialog").addEventListener("dragleave", () => $("taskDialog").classList.remove("dragging"));
+// Dropping anywhere in the window works; the image box lights up.
+$("taskDialog").addEventListener("dragover", event => { event.preventDefault(); $("taskDrop").classList.add("dragging"); });
+$("taskDialog").addEventListener("dragleave", () => $("taskDrop").classList.remove("dragging"));
 $("taskDialog").addEventListener("drop", event => {
   event.preventDefault();
-  $("taskDialog").classList.remove("dragging");
+  $("taskDrop").classList.remove("dragging");
   addShots(event.dataTransfer.files);
 });
-$("taskAttach").onclick = () => $("taskFile").click();
+$("taskDrop").onclick = () => $("taskFile").click();
+$("taskDrop").onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); $("taskFile").click(); } };
 $("taskFile").onchange = () => { addShots($("taskFile").files); $("taskFile").value = ""; };
 $("taskCancel").onclick = () => $("taskDialog").close();
 $("taskGo").onclick = async () => {
