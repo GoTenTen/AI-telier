@@ -161,6 +161,8 @@ class Projects:
         changes = git_line("status", "--porcelain", cwd=path)
         return {
             "name": name,
+            "path": path,
+            "roblox": bool(settings.get("serve")),
             "branch": git_line("branch", "--show-current", cwd=path),
             "changes": len(changes.splitlines()) if changes else 0,
             "rojo": {"available": bool(settings.get("serve")), "running": self.rojo_running(name),

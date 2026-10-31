@@ -289,7 +289,8 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("xhigh", state["choices"]["claude_effort"])
         self.assertIn("gpu", state)
         changed = self.call("/api/settings", {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "low"})
-        self.assertEqual(changed, {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "low"})
+        self.assertEqual(changed, {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "low",
+                                   "project": ""})
         with open(os.path.join(app.DATA, "config.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["settings"], changed, "kept for the next start")
         self.assertIn("error", self.call("/api/settings", {"claude_model": "gpt"}))
@@ -457,6 +458,117 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(self.call("/api/state")["tasks"], [])
         self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
 
+    def test_projects_are_any_folder(self):
+        self.assertEqual(self.call("/api/projects"),
+                         {"current": "Demo", "projects": [{"name": "Demo", "path": self.repo, "roblox": False, "test": ""}]})
+        # A folder already under git: added as it is, and made the current project.
+        other = os.path.join(self.dir, "site")
+        make_repo(other)
+        os.makedirs(os.path.join(other, "src"))
+        added = self.call("/api/projects", {"name": "Mon site", "path": os.path.join(other, "src"),
+                                            "test": "npm test", "roblox": False})
+        self.assertEqual(added["current"], "Mon site")
+        site = added["projects"][1]
+        self.assertEqual((os.path.normcase(site["path"]), site["test"], site["roblox"]),
+                         (os.path.normcase(other.replace("\\", "/")), "npm test", False),
+                         "a folder inside it means the repository")
+        state = self.call("/api/state")
+        self.assertEqual((state["projects"], state["project"]), (["Demo", "Mon site"], "Mon site"))
+        with open(os.path.join(app.DATA, "config.json"), encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertIn("Mon site", stored["projects"], "kept for the next start")
+        self.assertEqual(stored["settings"]["project"], "Mon site")
+        view = self.call("/api/project/Mon%20site")
+        self.assertEqual((view["name"], view["roblox"]), ("Mon site", False))
+
+        # A plain folder: only made a repository once the page asked.
+        plain = os.path.join(self.dir, "plain")
+        os.makedirs(plain)
+        with open(os.path.join(plain, "notes.txt"), "w") as handle:
+            handle.write("mine")
+        refused = self.call("/api/projects", {"name": "Notes", "path": plain})
+        self.assertTrue(refused.get("needs_git"), refused)
+        self.assertFalse(os.path.exists(os.path.join(plain, ".git")), "nothing done without asking")
+        made = self.call("/api/projects", {"name": "Notes", "path": plain, "init": True, "roblox": True})
+        self.assertEqual(made["projects"][-1]["roblox"], True)
+        self.assertIn("notes.txt", git("show", "--stat", "HEAD", cwd=plain), "its files in a first commit")
+        with open(os.path.join(plain, "notes.txt")) as handle:
+            self.assertEqual(handle.read(), "mine")
+        # A new agent goes to the current project when none is named.
+        agent = self.call("/api/agents", {"task": "make a file"})
+        self.assertEqual(agent["project"], "Notes")
+        self.wait(agent["id"])
+        self.call(f"/api/agent/{agent['id']}/discard", {})
+
+        # Refused.
+        for body, message in [({"name": "Demo", "path": other}, "already"),
+                              ({"name": "Again", "path": other}, "already the project Mon site"),
+                              ({"name": "", "path": other}, "name"), ({"name": "a/b", "path": other}, "name"),
+                              ({"name": "X", "path": os.path.join(self.dir, "nowhere")}, "no such folder"),
+                              ({"name": "X", "path": ""}, "no such folder"),
+                              ({"name": "X", "path": "relative"}, "no such folder")]:
+            self.assertIn(message, self.call("/api/projects", body).get("error", ""), body)
+
+        # Removing forgets it, never its folder; not while a task still works on it.
+        self.atelier.tasks["t1"] = {"id": "t1", "project": "Mon site", "folder": other}
+        self.assertIn("first", self.call("/api/project/Mon%20site/remove", {}).get("error", ""))
+        del self.atelier.tasks["t1"]
+        left = self.call("/api/project/Mon%20site/remove", {})
+        self.assertEqual([p["name"] for p in left["projects"]], ["Demo", "Notes"])
+        self.assertTrue(os.path.isdir(os.path.join(other, ".git")))
+        self.call("/api/settings", {"project": "Demo"})
+        self.assertIn("error", self.call("/api/settings", {"project": "Mon site"}), "gone")
+        self.assertIn("error", self.call("/api/project/Nope/remove", {}))
+
+    def test_task_sessions_get_the_local_agents(self):
+        claude = os.path.join(self.dir, "claude.exe")
+        open(claude, "w").close()
+        self.atelier.config["claude"] = claude
+        fake = FakePty()
+        self.atelier.terminal_spawn = lambda argv, cwd, env, dimensions: fake.start(argv, env, dimensions)
+        task = self.call("/api/tasks", {"task": "Build the shop"})
+        self.assertEqual(task["project"], "Demo", "the current project when none is named")
+        argv = fake.argv
+        # Its copy is outside the Atelier and does not see .mcp.json: it gets
+        # the server by its own config, started for this task.
+        config = argv[argv.index("--mcp-config") + 1]
+        with open(config, encoding="utf-8") as handle:
+            server = json.load(handle)["mcpServers"]["atelier"]
+        self.assertEqual(server["args"], [app.MCP_SERVER, "--task", task["id"]])
+        self.assertTrue(os.path.isfile(server["command"]))
+        self.assertNotEqual(os.path.basename(server["command"]).lower(), "pythonw.exe")
+        self.assertTrue(os.path.isfile(app.MCP_SERVER))
+        allowed = argv[argv.index("--allowedTools") + 1].split(",")
+        self.assertEqual(allowed, ["mcp__atelier__" + n for n in app.AGENT_TOOLS], "these tools only")
+        self.assertEqual(set(app.AGENT_TOOLS), mcp_server.AGENT_TOOLS)
+        brief = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn("spawn_agent", brief)
+        self.assertIn("paid quota", brief)
+        self.assertEqual(argv[-2:], ["--", "Build the shop"], "the task is still its first message")
+
+        # Its agents start from its branch: what it committed, they have.
+        folder = os.path.join(app.TASK_WORK, "tache-1")
+        with open(os.path.join(folder, "shop.txt"), "w") as handle:
+            handle.write("shop")
+        git("add", "-A", cwd=folder)
+        git("commit", "-qm", "Start the shop", cwd=folder)
+        agent = self.call("/api/agents", {"task": "make a file", "parent": task["id"], "project": "Nope"})
+        self.assertEqual((agent["parent"], agent["project"]), (task["id"], "Demo"))
+        self.wait(agent["id"])
+        copy = self.atelier.agents[agent["id"]].workspace.root
+        self.assertTrue(os.path.exists(os.path.join(copy, "shop.txt")))
+        self.assertIn(agent["id"], [a["id"] for a in self.call("/api/state")["agents"] if a["parent"] == task["id"]])
+        # The task's session merges a good one into its own branch.
+        git("merge", "--no-edit", f"atelier/{agent['id']}", cwd=folder)
+        self.assertTrue(os.path.exists(os.path.join(folder, "made.txt")))
+        self.assertIn("error", self.call("/api/agents", {"task": "x", "parent": "nope"}))
+
+        # Deleting the task deletes its agents and its tools' config too.
+        self.call(f"/api/task/{task['id']}/discard", {})
+        self.assertEqual(self.atelier.agents, {})
+        self.assertFalse(os.path.exists(config))
+        self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
+
     def test_project_card(self):
         self.atelier.projects._rojo_answers = lambda: False
         self.atelier.projects._studio_open = lambda: True
@@ -480,6 +592,10 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("error", self.call("/api/agents", {"task": "x", "project": "Nope"}))
         self.assertIn("error", self.call("/api/agent/nope/stop", {}))
         self.assertIn("error", self.call("/api/nothing"))
+        broken = urllib.request.Request(self.url + "/api/settings", data=b"{not json", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(broken)
+        self.assertEqual(caught.exception.code, 400)
 
 
 class BackendTests(unittest.TestCase):
@@ -744,6 +860,27 @@ class McpTests(unittest.TestCase):
         self.assertIn("x1", reply["result"]["content"][0]["text"])
         unknown = mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"})
         self.assertEqual(unknown["error"]["code"], -32601)
+
+    def test_a_task_gets_the_local_agents_only(self):
+        calls = []
+        saved = (mcp_server.TASK, mcp_server.call_atelier)
+        mcp_server.TASK = "t1"
+        mcp_server.call_atelier = lambda path, body=None: calls.append((path, body)) or {
+            "agents": [{"id": "a1", "parent": "t1"}, {"id": "a2", "parent": None}]}
+        try:
+            tools = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+            self.assertEqual({t["name"] for t in tools}, mcp_server.AGENT_TOOLS)
+            spawn = [t for t in tools if t["name"] == "spawn_agent"][0]
+            self.assertNotIn("project", spawn["inputSchema"]["properties"], "the task's project")
+            self.assertIn("merge", spawn["description"])
+            self.assertIn("project", mcp_server.TOOLS[0]["inputSchema"]["properties"], "the full list is untouched")
+            mcp_server.run_tool("spawn_agent", {"task": "do it", "project": "Other"})
+            self.assertEqual(calls[-1], ("/api/agents", {"task": "do it", "parent": "t1"}))
+            self.assertEqual(mcp_server.run_tool("list_agents", {}), [{"id": "a1", "parent": "t1"}], "its own")
+            self.assertIn("error", mcp_server.run_tool("start_task", {"task": "x"}))
+            self.assertIn("error", mcp_server.run_tool("list_tasks", {}))
+        finally:
+            mcp_server.TASK, mcp_server.call_atelier = saved
 
     def test_atelier_down_is_reported(self):
         saved = mcp_server.ATELIER

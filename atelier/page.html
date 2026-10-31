@@ -37,18 +37,42 @@
   .dot.wait { background: var(--warn); box-shadow: 0 0 0 3px rgba(229,180,84,.25); }
 
   /* Side hub */
-  aside { flex: 0 0 284px; display: flex; flex-direction: column; background: var(--side);
-          border-right: 1px solid var(--line); min-height: 0; }
+  aside { flex: 0 0 300px; display: flex; flex-direction: column; min-height: 0;
+          background: linear-gradient(180deg, #181b23 0, var(--side) 160px); border-right: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; }
   .brand img { width: 22px; height: 22px; }
-  .brand b { font-size: 15px; }
-  .scroll { flex: 1; overflow-y: auto; padding: 0 12px 12px; display: flex; flex-direction: column; gap: var(--gap); }
+  .brand b { font-size: 15px; letter-spacing: .01em; }
+  .switcher { display: flex; align-items: center; gap: 10px; margin: 0 12px 10px; padding: 8px 10px; text-align: left;
+              background: var(--panel); border-radius: var(--radius); }
+  .switcher:hover { border-color: var(--accent); }
+  .who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+  .who b, .who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who small { color: var(--faint); font-size: 11px; }
+  .avatar { width: 30px; height: 30px; border-radius: 8px; flex: 0 0 auto; display: grid; place-items: center;
+            font-weight: 700; font-size: 13px; color: #fff; background: var(--accent); }
+  .chev { width: 14px; height: 14px; color: var(--faint); flex: 0 0 auto; }
+  .tabs { display: flex; gap: 2px; margin: 0 12px 12px; padding: 3px; background: var(--bg);
+          border: 1px solid var(--line); border-radius: 9px; }
+  .tabs button { flex: 1; border: 0; background: transparent; color: var(--muted); padding: 5px 0; border-radius: 6px; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.on { background: var(--raised); color: var(--text); }
+  .tabs .badge { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 4px; border-radius: 8px;
+                 font-size: 10px; line-height: 16px; background: var(--warn); color: #1b1e25; }
+  .tabs .badge[hidden] { display: none; }
+  .scroll { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
+  .pane { display: flex; flex-direction: column; gap: var(--gap); }
+  .pane[hidden] { display: none; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
   .card h2 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
              color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .card h2 svg { width: 14px; height: 14px; color: var(--faint); }
+  .card p.hint { margin: 0 0 10px; font-size: 12px; color: var(--faint); }
   .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   .field label { color: var(--muted); }
   .field select { width: 150px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+  .buttons button { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; }
+  .buttons button svg { width: 14px; height: 14px; }
   .card button.wide { width: 100%; margin-top: 4px; }
   .stat { display: flex; justify-content: space-between; margin-bottom: 6px; }
   .stat span:last-child { font-variant-numeric: tabular-nums; }
@@ -60,15 +84,32 @@
   .session { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
   .session:hover { background: var(--raised); }
   .session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session small { margin-left: auto; color: var(--faint); }
+  .session small { margin-left: auto; color: var(--faint); white-space: nowrap; }
   .line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+  .line[hidden] { display: none; }
+  .dot.blank { visibility: hidden; }
   .line .label { color: var(--muted); width: 58px; flex: 0 0 auto; }
   .line .value { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .line button { padding: 2px 9px; font-size: 12px; }
-  .card h2 select { margin-left: auto; padding: 2px 6px; font-size: 12px; text-transform: none; letter-spacing: 0; }
   .link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
-  .foot { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
-  .foot button { flex: 1; }
+  .projects { display: flex; flex-direction: column; gap: 4px; }
+  .proj { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+          border: 1px solid transparent; }
+  .proj:hover { background: var(--raised); }
+  .proj.on { border-color: rgba(110,140,255,.55); background: rgba(110,140,255,.08); }
+  .proj .avatar { width: 26px; height: 26px; font-size: 12px; border-radius: 7px; }
+  .proj .remove { visibility: hidden; padding: 1px 8px; font-size: 12px; }
+  .proj:hover .remove { visibility: visible; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--muted); }
+  .mini { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--line);
+          font-size: 12px; color: var(--muted); cursor: pointer; }
+  .mini:hover { color: var(--text); }
+  .mini[hidden] { display: none; }
+  .mini .bar { flex: 1; margin: 0; height: 4px; }
+  .mini span:last-child { font-variant-numeric: tabular-nums; }
+  .foot { display: flex; gap: 8px; padding: 0 12px 12px; }
+  .foot button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .foot svg { width: 14px; height: 14px; }
 
   /* Work area: every panel, terminal or agent, is the same card */
   main { flex: 1; display: flex; gap: var(--gap); padding: var(--gap); overflow-x: auto; min-width: 0; }
@@ -107,6 +148,11 @@
   dialog textarea { width: 100%; min-height: 160px; resize: vertical; margin-top: 10px; }
   dialog .label-row + textarea { margin-top: 0; min-height: 130px; }
   dialog select { width: 100%; margin-top: 10px; }
+  dialog input[type=text] { width: 100%; font: inherit; color: var(--text); background: var(--bg);
+                            border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+  dialog input[type=text]:focus { outline: none; border-color: var(--accent); }
+  dialog .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--muted); }
+  dialog .check input { accent-color: var(--accent); }
   pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre;
              background: var(--screen); padding: 10px; border-radius: 8px; }
   .label-row { margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
@@ -125,55 +171,84 @@
 <aside>
   <div class="brand"><img src="/favicon.ico" alt=""><b>Atelier</b><span class="grow"></span>
     <span class="dot" id="statusDot" title=""></span></div>
+  <button class="switcher" id="switcher" title="Changer de projet">
+    <span class="avatar" id="swAvatar">?</span>
+    <span class="who"><b id="swName">…</b><small id="swPath"></small></span>
+    <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 6.5 8 9.5l3-3"/></svg>
+  </button>
+  <nav class="tabs" id="tabs">
+    <button data-tab="work" class="on">Travail<span class="badge" id="waitBadge" hidden></span></button>
+    <button data-tab="projects">Projets</button>
+    <button data-tab="model">Modèle</button>
+  </nav>
   <div class="scroll">
-    <section class="card">
-      <h2>Modèle local</h2>
-      <div class="model-name" id="localModel">…</div>
-      <div class="note" id="backend">démarrage…</div>
-      <div class="stat"><span class="muted">Vitesse</span><span id="speed">0 tok/s</span></div>
-      <div id="gpuBox">
-        <div class="stat"><span class="muted">Mémoire carte</span><span id="vram">–</span></div>
-        <div class="bar"><i id="vramBar"></i></div>
-        <div class="stat"><span class="muted">Charge carte</span><span id="load">–</span></div>
-        <div class="bar"><i id="loadBar"></i></div>
-      </div>
-    </section>
-    <section class="card">
-      <h2>Projet <select id="projectPick"></select></h2>
-      <div class="line"><span class="label">Branche</span><span class="value" id="branch">…</span></div>
-      <div class="line"><span class="dot" id="rojoDot"></span><span class="label">Rojo</span>
-        <span class="value muted" id="rojoText"></span><button id="rojoButton" hidden></button></div>
-      <div class="line"><span class="dot" id="studioDot"></span><span class="label">Studio</span>
-        <span class="value muted" id="studioText"></span></div>
-      <div class="line"><span class="dot" id="testDot"></span><span class="label">Tests</span>
-        <span class="value muted" id="testText">pas encore lancés</span><button id="testButton">Tester</button></div>
-    </section>
-    <section class="card">
-      <h2>Claude Code</h2>
-      <div class="field"><label for="claude_model">Modèle</label><select id="claude_model" data-setting></select></div>
-      <div class="field"><label for="claude_effort">Effort</label><select id="claude_effort" data-setting></select></div>
-      <button class="primary wide" id="newTask">Nouvelle tâche</button>
-      <button class="wide" id="claude">Session libre</button>
-    </section>
-    <section class="card">
-      <h2>Agents locaux</h2>
-      <div class="field"><label for="agent_effort">Effort</label><select id="agent_effort" data-setting></select></div>
-      <button class="primary wide" id="new">Nouvel agent</button>
-    </section>
-    <section class="card">
-      <h2>Ouvert <span class="grow"></span><span id="count">0</span></h2>
-      <div class="sessions" id="sessions"><div class="muted">Rien pour l'instant.</div></div>
-    </section>
+    <div class="pane" id="pane-work">
+      <section class="card">
+        <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M3.4 3.4l2.1 2.1M10.5 10.5l2.1 2.1M3.4 12.6l2.1-2.1M10.5 5.5l2.1-2.1"/></svg>Claude Code</h2>
+        <div class="field"><label for="claude_model">Modèle</label><select id="claude_model" data-setting></select></div>
+        <div class="field"><label for="claude_effort">Effort</label><select id="claude_effort" data-setting></select></div>
+        <div class="buttons">
+          <button class="primary" id="newTask" title="Claude Code sur une tâche, dans sa copie et sa branche ; il confie les petits morceaux aux agents locaux">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10"/></svg>Nouvelle tâche</button>
+          <button id="claude" title="Claude Code chef d'orchestre, dans le dossier de l'Atelier">Session libre</button>
+        </div>
+      </section>
+      <section class="card">
+        <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 1.5v1.5M10 1.5v1.5M6 13v1.5M10 13v1.5M1.5 6h1.5M1.5 10h1.5M13 6h1.5M13 10h1.5"/></svg>Agents locaux</h2>
+        <p class="hint">Gratuits, sur ta carte graphique. Les tâches Claude s'en servent d'elles-mêmes.</p>
+        <div class="field"><label for="agent_effort">Effort</label><select id="agent_effort" data-setting></select></div>
+        <button class="wide" id="new">Nouvel agent</button>
+      </section>
+      <section class="card">
+        <h2>En cours <span class="grow"></span><span id="count">0</span></h2>
+        <div class="sessions" id="sessions"><div class="muted">Rien pour l'instant.</div></div>
+      </section>
+    </div>
+    <div class="pane" id="pane-projects" hidden>
+      <section class="card">
+        <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg><span id="activeName">Projet</span></h2>
+        <div class="line"><span class="dot blank"></span><span class="label">Dossier</span><span class="value muted" id="folder"></span></div>
+        <div class="line"><span class="dot blank"></span><span class="label">Branche</span><span class="value" id="branch">…</span></div>
+        <div class="line" id="testLine"><span class="dot" id="testDot"></span><span class="label">Tests</span>
+          <span class="value muted" id="testText">pas encore lancés</span><button id="testButton">Tester</button></div>
+        <div class="line" id="rojoLine"><span class="dot" id="rojoDot"></span><span class="label">Rojo</span>
+          <span class="value muted" id="rojoText"></span><button id="rojoButton" hidden></button></div>
+        <div class="line" id="studioLine"><span class="dot" id="studioDot"></span><span class="label">Studio</span>
+          <span class="value muted" id="studioText"></span></div>
+      </section>
+      <section class="card">
+        <h2>Tous les projets</h2>
+        <div class="projects" id="projectList"></div>
+        <button class="wide" id="addProject">Ajouter un dossier</button>
+      </section>
+    </div>
+    <div class="pane" id="pane-model" hidden>
+      <section class="card">
+        <h2>Modèle local</h2>
+        <div class="model-name" id="localModel">…</div>
+        <div class="note" id="backend">démarrage…</div>
+        <div class="stat"><span class="muted">Vitesse</span><span id="speed">0 tok/s</span></div>
+        <div id="gpuBox">
+          <div class="stat"><span class="muted">Mémoire carte</span><span id="vram">–</span></div>
+          <div class="bar"><i id="vramBar"></i></div>
+          <div class="stat"><span class="muted">Charge carte</span><span id="load">–</span></div>
+          <div class="bar"><i id="loadBar"></i></div>
+        </div>
+      </section>
+    </div>
   </div>
+  <div class="mini" id="mini" title="Le modèle local et la carte graphique">
+    <span>Carte</span><div class="bar"><i id="miniBar"></i></div><span id="miniText">–</span></div>
   <div class="foot">
-    <button id="shell">Terminal</button>
-    <button class="danger" id="quit">Arrêter</button>
+    <button id="shell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3 4.5 3 3-3 3M8 11.5h5"/></svg>Terminal</button>
+    <button class="danger" id="quit"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.8v6M4.4 4a5.5 5.5 0 1 0 7.2 0"/></svg>Arrêter</button>
   </div>
 </aside>
 
 <main id="cols"><div class="empty"><b>Rien d'ouvert pour l'instant.</b>
   « Nouvelle tâche » : Claude Code sur une tâche, dans sa copie et sa branche. Lances-en plusieurs, elles avancent
-  en même temps. « Session libre » : Claude Code chef d'orchestre. « Nouvel agent » : un agent local, gratuit, pour les petites tâches.</div></main>
+  en même temps, et chacune confie ses petits morceaux aux agents locaux. « Session libre » : Claude Code chef
+  d'orchestre. « Nouvel agent » : un agent local, gratuit, pour une petite tâche.</div></main>
 
 <dialog id="newDialog">
   <h3>Nouvel agent</h3>
@@ -197,6 +272,19 @@
   <input type="file" id="taskFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
   <div class="row"><button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
 </dialog>
+<dialog id="projectDialog">
+  <h3>Ajouter un dossier</h3>
+  <div class="muted">N'importe quel dossier de travail : un jeu, un site, des scripts… Les tâches y travaillent
+    chacune sur sa copie et sa branche ; ton dossier ne change que quand tu fusionnes.</div>
+  <div class="label-row">Dossier</div>
+  <input type="text" id="projectPath" placeholder="C:\Dev\MonProjet" spellcheck="false">
+  <div class="label-row">Nom</div>
+  <input type="text" id="projectName" placeholder="MonProjet" maxlength="40">
+  <div class="label-row">Commande de test (facultatif)</div>
+  <input type="text" id="projectTest" placeholder="bash ./tools/test.sh" spellcheck="false">
+  <label class="check"><input type="checkbox" id="projectRoblox"> Projet Roblox (Rojo et Studio)</label>
+  <div class="row"><button id="projectCancel">Annuler</button><button class="primary" id="projectGo">Ajouter</button></div>
+</dialog>
 <dialog id="diffDialog"><h3 id="diffTitle">Changements</h3><pre class="diff" id="diffText"></pre>
   <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
 
@@ -206,6 +294,8 @@ const dots = { queued: "", running: "run", done: "ok", failed: "bad", stopped: "
 const seen = {};       // agent id -> number of events drawn
 const terms = {};      // terminal id -> { term, socket, send }
 let tasksById = {};
+let current = "";      // the current project
+let projectList = [];
 const cols = document.getElementById("cols");
 const $ = id => document.getElementById(id);
 let choices = null;
@@ -238,6 +328,17 @@ function duration(seconds) {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
 }
 
+// The same colour for a name, every time.
+function hue(name) {
+  let h = 0;
+  for (const c of name || "") h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 50% 42%)`;
+}
+function avatar(element, name) {
+  element.textContent = (name || "?").trim().charAt(0).toUpperCase();
+  element.style.background = hue(name);
+}
+
 function shortModel(name) {
   // hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M -> Ornith-1.5-9B · Q5_K_M
   const [path, tag] = name.split(":");
@@ -268,13 +369,19 @@ function column(agent) {
   col.className = "panel agent";
   col.id = "a-" + agent.id;
   col.innerHTML = `<div class="head"><span class="dot"></span><b>Agent local</b><span class="grow"></span>
-      <span class="chip">${agent.id}</span></div>
+      <span class="chip owner" hidden></span><span class="chip">${agent.id}</span></div>
     <div class="task"></div><div class="meta"></div>
     <div class="log"></div>
     <div class="actions"><button class="small" data-act="diff">Changements</button>
       <button class="small" data-act="stop">Arrêter</button><span class="grow"></span>
       <button class="small danger" data-act="discard">Supprimer</button></div>`;
   col.querySelector(".task").textContent = agent.task;
+  if (agent.parent) {
+    const owner = col.querySelector(".chip.owner");
+    owner.hidden = false;
+    owner.textContent = "pour une tâche";
+    owner.title = "Lancé par la tâche « " + ((tasksById[agent.parent] || {}).title || agent.parent) + " », qui relit et fusionne son travail";
+  }
   col.querySelector('[data-act="diff"]').onclick = async () => {
     const result = await api(`/api/agent/${agent.id}/diff`);
     $("diffTitle").textContent = "Changements";
@@ -438,6 +545,8 @@ function drawWaiting(state) {
   waitingNow.clear();
   now.forEach(id => waitingNow.add(id));
   document.title = now.size ? `(${now.size}) Atelier` : "Atelier";
+  $("waitBadge").hidden = !now.size;
+  $("waitBadge").textContent = now.size;
 }
 
 async function showTaskDiff(id) {
@@ -466,8 +575,8 @@ function drawSessions(state) {
         : { dot: "", tag: "en pause" }) }, t.worked)),
     ...(state.terminals || []).filter(t => !t.task).map(t => timed({ id: "t-" + t.id, name: t.title,
       ...look(t, { dot: t.alive ? "ok" : "bad", tag: "" }) }, t.worked)),
-    ...state.agents.map(a => timed({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
-      tag: labels[a.status] || a.status }, a.elapsed)),
+    ...state.agents.map(a => timed({ id: "a-" + a.id, dot: dots[a.status],
+      name: (a.parent ? "↳ " : "") + a.task.split("\n")[0], tag: labels[a.status] || a.status }, a.elapsed)),
   ];
   $("count").textContent = items.length;
   list.innerHTML = items.length ? "" : `<div class="muted">Rien pour l'instant.</div>`;
@@ -493,7 +602,10 @@ function drawStatus(state) {
   $("speed").textContent = state.speed + " tok/s";
   const gpu = state.gpu;
   $("gpuBox").style.display = gpu ? "" : "none";
+  $("mini").hidden = !gpu;
   if (gpu) {
+    $("miniBar").style.width = (100 * gpu.used / gpu.total) + "%";
+    $("miniText").textContent = `${(gpu.used / 1024).toFixed(1)} / ${(gpu.total / 1024).toFixed(0)} Go`;
     $("vram").textContent = `${(gpu.used / 1024).toFixed(1)} / ${(gpu.total / 1024).toFixed(0)} Go`;
     $("vramBar").style.width = (100 * gpu.used / gpu.total) + "%";
     $("load").textContent = gpu.load + " %";
@@ -501,48 +613,137 @@ function drawStatus(state) {
   }
 }
 
-// The project card: branch, Rojo, Studio, tests.
+// The current project: the switcher, its card, and the list of all of them.
 let ticks = 0;
 function drawProject(view) {
   if (view.error) return;
+  $("folder").textContent = view.path; $("folder").title = view.path;
   $("branch").textContent = view.branch + (view.changes ? ` · ${view.changes} modif.` : "");
   $("branch").title = view.branch;
   const rojo = view.rojo;
+  $("rojoLine").hidden = $("studioLine").hidden = !view.roblox;
   $("rojoDot").className = "dot " + (rojo.running ? "ok" : "");
-  $("rojoText").textContent = !rojo.available ? "pas pour ce projet" : rojo.running
-    ? (rojo.ours ? "en marche" : "lancé ailleurs") : "arrêté";
+  $("rojoText").textContent = rojo.running ? (rojo.ours ? "en marche" : "lancé ailleurs") : "arrêté";
   const button = $("rojoButton");
-  button.hidden = !rojo.available || (rojo.running && !rojo.ours);
+  button.hidden = rojo.running && !rojo.ours;
   button.textContent = rojo.running ? "Arrêter" : "Lancer";
   button.dataset.action = rojo.running ? "rojo-stop" : "rojo-start";
   $("studioDot").className = "dot " + (view.studio ? "ok" : "");
   $("studioText").textContent = view.studio ? "ouvert" : "fermé";
+  const info = projectList.find(p => p.name === view.name) || {};
   const tests = view.tests;
+  $("testButton").hidden = !info.test;
   $("testDot").className = "dot " + (!tests ? "" : tests.state === "running" ? "run" : tests.state === "passed" ? "ok" : "bad");
-  $("testText").textContent = !tests ? "pas encore lancés" : tests.state === "running" ? "en cours…"
-    : `${tests.summary || (tests.state === "passed" ? "ok" : "échec")} · ${tests.seconds} s`;
+  $("testText").textContent = !info.test ? "pas de commande de test" : !tests ? "pas encore lancés"
+    : tests.state === "running" ? "en cours…" : `${tests.summary || (tests.state === "passed" ? "ok" : "échec")} · ${tests.seconds} s`;
   $("testText").className = "value " + (tests && tests.state !== "running" ? "link" : "muted");
   $("testButton").disabled = !!tests && tests.state === "running";
 }
 async function refreshProject() {
-  const name = $("projectPick").value;
-  if (name) drawProject(await api(`/api/project/${encodeURIComponent(name)}`));
+  if (current) drawProject(await api(`/api/project/${encodeURIComponent(current)}`));
 }
 async function projectAction(action) {
-  const view = await api(`/api/project/${encodeURIComponent($("projectPick").value)}/${action}`, {});
+  const view = await api(`/api/project/${encodeURIComponent(current)}/${action}`, {});
   if (view.error) { alert(view.error); return; }
   drawProject(view);
 }
 $("rojoButton").onclick = () => projectAction($("rojoButton").dataset.action);
 $("testButton").onclick = () => projectAction("tests");
-$("projectPick").onchange = refreshProject;
 $("testText").onclick = async () => {
   if (!$("testText").classList.contains("link")) return;
-  const result = await api(`/api/project/${encodeURIComponent($("projectPick").value)}/tests`);
+  const result = await api(`/api/project/${encodeURIComponent(current)}/tests`);
   $("diffTitle").textContent = "Tests";
   $("diffText").textContent = result.output || result.error || "(rien)";
   $("diffDialog").showModal();
   $("diffText").scrollTop = $("diffText").scrollHeight;
+};
+
+let drawnProjects = "";
+function drawProjects(state) {
+  const changed = state.project !== current;
+  current = state.project || "";
+  projectList = state.project_list || [];
+  const info = projectList.find(p => p.name === current);
+  $("swName").textContent = current || "Aucun projet";
+  $("swPath").textContent = info ? info.path : "Ajoute un dossier dans Projets";
+  avatar($("swAvatar"), current);
+  $("activeName").textContent = current || "Projet";
+  const key = JSON.stringify([current, projectList]);
+  if (key === drawnProjects) return changed;
+  drawnProjects = key;
+  for (const select of [$("project"), $("taskProject")]) {
+    select.innerHTML = "";
+    projectList.forEach(p => select.add(new Option(p.name, p.name)));
+    select.value = current;
+  }
+  const list = $("projectList");
+  list.innerHTML = projectList.length ? "" : `<div class="muted">Aucun projet pour l'instant.</div>`;
+  for (const p of projectList) {
+    const row = document.createElement("div");
+    row.className = "proj" + (p.name === current ? " on" : "");
+    row.innerHTML = `<span class="avatar"></span><span class="who"><b></b><small></small></span>
+      ${p.roblox ? '<span class="tag">Roblox</span>' : ""}<button class="small danger remove" title="Retirer de l'Atelier">Retirer</button>`;
+    avatar(row.querySelector(".avatar"), p.name);
+    row.querySelector("b").textContent = p.name;
+    row.querySelector("small").textContent = p.path;
+    row.title = p.path;
+    row.onclick = () => chooseProject(p.name);
+    row.querySelector(".remove").onclick = async event => {
+      event.stopPropagation();
+      if (!confirm(`Retirer « ${p.name} » de l'Atelier ? Son dossier n'est pas touché.`)) return;
+      const result = await api(`/api/project/${encodeURIComponent(p.name)}/remove`, {});
+      if (result.error) { alert(result.error === "delete its tasks and agents first"
+        ? "Supprime d'abord ses tâches et ses agents." : result.error); return; }
+      refresh();
+    };
+    list.appendChild(row);
+  }
+  return changed;
+}
+async function chooseProject(name) {
+  if (name === current) return;
+  const result = await api("/api/settings", { project: name });
+  if (result.error) { alert(result.error); return; }
+  await refresh();
+}
+
+// The side hub's tabs; the one last open comes back.
+function showTab(name) {
+  for (const button of $("tabs").children) button.classList.toggle("on", button.dataset.tab === name);
+  for (const pane of document.querySelectorAll(".pane")) pane.hidden = pane.id !== "pane-" + name;
+  try { localStorage.setItem("atelier-tab", name); } catch { /* not kept: fine */ }
+  if (name === "projects") refreshProject();
+}
+for (const button of $("tabs").children) button.onclick = () => showTab(button.dataset.tab);
+$("switcher").onclick = () => showTab("projects");
+$("mini").onclick = () => showTab("model");
+try { const tab = localStorage.getItem("atelier-tab"); if (tab && $("pane-" + tab)) showTab(tab); } catch { }
+
+// Adding a folder. One without git is only made a repository once the player says yes.
+$("addProject").onclick = () => {
+  for (const id of ["projectPath", "projectName", "projectTest"]) $(id).value = "";
+  $("projectRoblox").checked = false;
+  $("projectDialog").showModal();
+  $("projectPath").focus();
+};
+$("projectPath").oninput = () => {
+  const base = $("projectPath").value.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  if (!$("projectName").dataset.typed) $("projectName").value = base || "";
+};
+$("projectName").oninput = () => { $("projectName").dataset.typed = $("projectName").value ? "1" : ""; };
+$("projectCancel").onclick = () => $("projectDialog").close();
+$("projectGo").onclick = async () => {
+  const body = { path: $("projectPath").value, name: $("projectName").value, test: $("projectTest").value,
+                 roblox: $("projectRoblox").checked };
+  let result = await api("/api/projects", body);
+  if (result.needs_git && confirm("Ce dossier n'est pas encore suivi par git, dont les tâches ont besoin pour travailler "
+      + "chacune sur sa copie.\n\nLe préparer ? (git init, puis un premier commit de ce qu'il contient ; rien n'est supprimé)"))
+    result = await api("/api/projects", { ...body, init: true });
+  else if (result.needs_git) return;
+  if (result.error) { alert(result.error); return; }
+  $("projectName").dataset.typed = "";
+  $("projectDialog").close();
+  await refresh();
 };
 
 async function refresh() {
@@ -556,12 +757,10 @@ async function refresh() {
       fill(select, choices[select.id], state.settings[select.id]);
   }
   drawStatus(state);
-  const projects = $("project");
-  if (!projects.options.length) state.projects.forEach(p => projects.add(new Option(p, p)));
-  if (!$("projectPick").options.length) state.projects.forEach(p => $("projectPick").add(new Option(p, p)));
-  if (ticks++ % 2 === 0) refreshProject();
+  const switched = drawProjects(state);
+  if (switched || (!$("pane-projects").hidden && ticks % 2 === 0)) refreshProject();
+  ticks++;
   tasksById = Object.fromEntries((state.tasks || []).map(t => [t.id, t]));
-  if (!$("taskProject").options.length) state.projects.forEach(p => $("taskProject").add(new Option(p, p)));
   for (const info of state.terminals || []) terminalPanel(info);
   for (const agent of state.agents) {
     const col = column(agent);
@@ -607,8 +806,8 @@ $("quit").onclick = async () => {
   await api("/api/quit", {});
   $("statusDot").className = "dot bad"; $("backend").textContent = "Atelier arrêté";
 };
-$("new").onclick = () => $("newDialog").showModal();
-$("newTask").onclick = () => { $("taskDialog").showModal(); $("taskText").focus(); };
+$("new").onclick = () => { $("project").value = current; $("newDialog").showModal(); $("task").focus(); };
+$("newTask").onclick = () => { $("taskProject").value = current; $("taskDialog").showModal(); $("taskText").focus(); };
 // Images for a new task: pasted, dropped or picked, shown as thumbnails,
 // sent with the task. Claude gets them as files to look at.
 let shots = [];

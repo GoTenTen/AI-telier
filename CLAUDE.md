@@ -16,7 +16,10 @@ aucune expérience de Lua.
 - `spawn_agent(task, project)` : un agent **local** (Ornith, gratuit) sur
   UNE toute petite tâche, dans sa copie de travail `data/work/<id>` et sa
   branche `atelier/<id>`. Les essais montrent qu'il échoue dès que la tâche
-  demande plusieurs fichiers : réserve-le au très simple.
+  demande plusieurs fichiers : réserve-le au très simple. Chaque tâche
+  lancée par `start_task` a déjà ses propres agents locaux et s'en sert
+  d'elle-même : inutile de le lui dire.
+- Sans `project`, ces outils prennent le projet choisi dans l'Atelier.
 - `list_agents`, `agent_log(id)`, `agent_diff(id)`, `stop_agent(id)`,
   `discard_agent(id)`.
 

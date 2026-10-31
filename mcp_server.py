@@ -3,6 +3,9 @@
 Claude Code starts it by itself when launched from the Atelier folder
 (.mcp.json there names it). It only talks to the Atelier running on this
 PC, at 127.0.0.1.
+
+A task's session starts it with --task <id>: then it offers the local
+agents only, and they work from that task's branch, for it.
 """
 
 import json
@@ -11,6 +14,8 @@ import urllib.error
 import urllib.request
 
 ATELIER = "http://127.0.0.1:7878"
+TASK = None  # the task this server works for, with --task
+AGENT_TOOLS = {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"}
 
 TOOLS = [
     {"name": "spawn_agent",
@@ -18,7 +23,8 @@ TOOLS = [
                     "and branch (atelier/<id>). Returns its id. The task should name the files, the "
                     "expected result and how to check it.",
      "inputSchema": {"type": "object", "properties": {
-         "task": {"type": "string"}, "project": {"type": "string", "default": "LaMenace"}},
+         "task": {"type": "string"},
+         "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},
          "required": ["task"]}},
     {"name": "start_task",
      "description": "Start a Claude Code session on one task, in its own git working copy and branch "
@@ -26,14 +32,15 @@ TOOLS = [
                     "several sizeable tasks in parallel; give each task different files. The user follows "
                     "and answers each session in its panel. Returns its id and branch.",
      "inputSchema": {"type": "object", "properties": {
-         "task": {"type": "string"}, "project": {"type": "string", "default": "LaMenace"}},
+         "task": {"type": "string"},
+         "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},
          "required": ["task"]}},
     {"name": "list_tasks", "description": "Every Claude Code task: id, task, branch, running or paused, "
                                           "commits and uncommitted changes.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "task_diff", "description": "A task's commits and changes since it started.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
-    {"name": "list_agents", "description": "Every agent: id, task, status, steps, speed.",
+    {"name": "list_agents", "description": "Every agent: id, task, status, steps, speed, how long it took.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "agent_log", "description": "An agent's log: its reasoning, tool calls and their results.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
@@ -44,6 +51,22 @@ TOOLS = [
     {"name": "discard_agent", "description": "Remove an agent with its working copy and branch.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
 ]
+
+
+def tools():
+    if TASK is None:
+        return TOOLS
+    shown = []
+    for spec in TOOLS:
+        if spec["name"] not in AGENT_TOOLS:
+            continue
+        if spec["name"] == "spawn_agent":  # the project is the task's
+            spec = {**spec, "description": spec["description"] + " It starts from your branch's last commit; "
+                    "merge its branch (atelier/<id>) into yours once you have checked its diff.",
+                    "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}},
+                                    "required": ["task"]}}
+        shown.append(spec)
+    return shown
 
 
 def call_atelier(path, body=None):
@@ -59,17 +82,25 @@ def call_atelier(path, body=None):
 
 
 def run_tool(name, args):
+    if TASK is not None and name not in AGENT_TOOLS:
+        return {"error": "unknown tool: " + name}
     if name == "spawn_agent":
-        return call_atelier("/api/agents", {"task": args.get("task", ""), "project": args.get("project", "LaMenace")})
+        if TASK is not None:  # from this task's branch, for it
+            return call_atelier("/api/agents", {"task": args.get("task", ""), "parent": TASK})
+        return call_atelier("/api/agents", {"task": args.get("task", ""), "project": args.get("project")})
     if name == "start_task":
-        return call_atelier("/api/tasks", {"task": args.get("task", ""), "project": args.get("project", "LaMenace")})
+        return call_atelier("/api/tasks", {"task": args.get("task", ""), "project": args.get("project")})
     if name == "list_tasks":
         state = call_atelier("/api/state")
         return state.get("tasks", state)
     if name == "task_diff":
         return call_atelier(f"/api/task/{args['id']}/diff")
     if name == "list_agents":
-        return call_atelier("/api/state")
+        state = call_atelier("/api/state")
+        agents = state.get("agents", state) if isinstance(state, dict) else state
+        if TASK is not None and isinstance(agents, list):
+            agents = [a for a in agents if a.get("parent") == TASK]
+        return agents
     if name == "agent_log":
         return call_atelier(f"/api/agent/{args['id']}")
     if name == "agent_diff":
@@ -90,7 +121,7 @@ def handle(message, tool=run_tool):
         result = {"protocolVersion": message.get("params", {}).get("protocolVersion", "2025-06-18"),
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "atelier", "version": "1.0"}}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": tools()}
     elif method == "tools/call":
         params = message.get("params", {})
         output = tool(params.get("name", ""), params.get("arguments") or {})
@@ -104,6 +135,9 @@ def handle(message, tool=run_tool):
 
 
 def main():
+    global TASK
+    if "--task" in sys.argv[1:-1]:
+        TASK = sys.argv[sys.argv.index("--task") + 1]
     for line in sys.stdin:
         line = line.strip()
         if not line:

@@ -10,13 +10,16 @@ import base64
 import binascii
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 from . import terminals
 from .project import Projects
@@ -42,9 +45,31 @@ DEFAULTS = {
     "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
     # Claude Code, the conductor: its own installer puts it here.
     "claude": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
-    # Chosen from the page's side panel; "" means Claude Code's own default.
-    "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium"},
+    # Chosen from the page's side panel; "" means Claude Code's own default,
+    # and the first project for "project".
+    "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": ""},
 }
+
+# A task's Claude Code session gets the local agents through the Atelier's
+# MCP server, started with --task: these tools only, allowed without asking.
+MCP_SERVER = os.path.join(ROOT, "mcp_server.py")
+AGENT_TOOLS = ["spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"]
+DELEGATE = (
+    "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, "
+    "discard_agent) run a small local model (Ornith 9B) on the user's graphics card, for free, up to 4 at "
+    "once. Claude subagents (the Agent tool) spend the user's paid quota: delegate to local agents first. "
+    "Give each one ONE small, precise piece of work: the one or two files to read and change, the expected "
+    "result, and how to check it (it can run the project's tests). Write its instructions in English. Run "
+    "several at once on different files. Commit your own work before spawning one: it starts from your "
+    "branch's last commit. When one is done, read agent_diff; if it is right, bring it in with "
+    "`git merge --no-edit atelier/<its id>`, then discard_agent; if it is wrong, discard it and do that "
+    "piece yourself. Use a Claude subagent only for a piece a local agent failed at, or one too big or too "
+    "subtle for a small model. In your final report, say which pieces the local agents did.")
+PROJECT_NAME = re.compile(r"^[\w][\w .'-]{0,39}$")
+
+
+class NeedsGit(ValueError):
+    """The folder is not a git repository with a commit yet: the page offers to make it one."""
 
 # What the side panel offers. Claude Code takes these as --model / --effort.
 CLAUDE_MODELS = {"": "par défaut", "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku",
@@ -65,7 +90,7 @@ def load_config():
     with open(path, encoding="utf-8") as handle:
         config = json.load(handle)
     for key, value in DEFAULTS.items():
-        config.setdefault(key, value)
+        config.setdefault(key, json.loads(json.dumps(value)))  # a copy: the defaults stay as they are
     config["settings"] = {**DEFAULTS["settings"], **config["settings"]}
     for name, project in DEFAULTS["projects"].items():  # keys added since the config was written
         if name in config["projects"]:
@@ -73,15 +98,15 @@ def load_config():
     return config
 
 
-def save_settings(settings):
-    """Keeps the side panel's choices in data/config.json for the next start."""
+def save_config(**changes):
+    """Keeps the side panel's choices and projects in data/config.json for the next start."""
     path = os.path.join(DATA, "config.json")
     try:
         with open(path, encoding="utf-8") as handle:
             stored = json.load(handle)
     except (OSError, ValueError):
         stored = dict(DEFAULTS)
-    stored["settings"] = settings
+    stored.update(changes)
     os.makedirs(DATA, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(stored, handle, indent=2)
@@ -110,6 +135,14 @@ def git(*args, cwd):
     if done.returncode != 0:
         raise RuntimeError(done.stderr.strip() or done.stdout.strip())
     return done.stdout
+
+
+def git_value(*args, cwd):
+    """git's answer, or "" when it has none (an unset config key)."""
+    try:
+        return git(*args, cwd=cwd).strip()
+    except RuntimeError:
+        return ""
 
 
 class Backend:
@@ -230,26 +263,41 @@ class Atelier:
             return self.model_factory()
         return OpenAIModel(self.backend.url, self.backend.model)
 
-    def worktree(self, project, ident, where=None, name=None):
-        repo = self.config["projects"][project]["path"]
+    def worktree(self, project, ident, where=None, name=None, source=None):
+        """A new copy on branch atelier/<ident>, from the project's current
+        commit, or from a task's (source: its copy)."""
+        repo = source or self.config["projects"][project]["path"]
         where = where or WORK
         folder = os.path.join(where, name or ident)
         os.makedirs(where, exist_ok=True)
         git("worktree", "add", "-b", f"atelier/{ident}", folder, "HEAD", cwd=repo)
         return folder
 
-    def spawn(self, task, project="LaMenace"):
+    def active_project(self):
+        projects = self.config["projects"]
+        chosen = self.config["settings"].get("project", "")
+        return chosen if chosen in projects else next(iter(projects), None)
+
+    def spawn(self, task, project=None, parent=None):
+        """A local agent. With a parent (a task's id) it works for that task:
+        from its branch, and that task's session reviews and merges it."""
+        source = None
+        if parent:
+            if parent not in self.tasks:
+                raise ValueError("unknown task: " + str(parent))
+            project, source = self.tasks[parent]["project"], self.tasks[parent]["folder"]
+        project = project or self.active_project()
         if project not in self.config["projects"]:
-            raise ValueError("unknown project: " + project)
+            raise ValueError("unknown project: " + str(project))
         if not task or not task.strip():
             raise ValueError("a task is needed")
         ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
-        folder = self.worktree(project, ident)
+        folder = self.worktree(project, ident, source=source)
         settings = self.config["projects"][project]
         workspace = Workspace(folder, settings.get("test"))
         steps = AGENT_EFFORTS[self.config["settings"]["agent_effort"]]
         agent = Agent(ident, task.strip(), workspace, self.model(), on_change=self.save, max_steps=steps)
-        agent.project = project
+        agent.project, agent.parent = project, parent
         with self.lock:
             self.agents[ident] = agent
         threading.Thread(target=self._run, args=(agent,), daemon=True).start()
@@ -270,8 +318,12 @@ class Atelier:
         folder = os.path.join(DATA, "agents")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, agent.id + ".json"), "w", encoding="utf-8") as handle:
-            json.dump({**agent.summary_view(), "project": getattr(agent, "project", ""),
-                       "events": agent.events}, handle, ensure_ascii=False)
+            json.dump({**self.agent_view(agent), "events": agent.events}, handle, ensure_ascii=False)
+
+    @staticmethod
+    def agent_view(agent):
+        return {**agent.summary_view(), "project": getattr(agent, "project", ""),
+                "parent": getattr(agent, "parent", None)}
 
     def diff(self, ident):
         agent = self.agents[ident]
@@ -390,11 +442,13 @@ class Atelier:
                  f"started from {task['base_branch'] or task['base']}. Other sessions work on other tasks "
                  "in parallel, each on its own branch. Stay on your branch and commit your work there, "
                  "following the project's rules. Never merge into another branch and never push: the "
-                 "user decides that. Speak French to the user.")
+                 "user decides that. Speak French to the user.\n\n" + DELEGATE)
         extra = ["--continue"] if resume else []
         if task.get("images"):  # readable without asking: they belong to the task
             extra = ["--add-dir", self.images_folder(task["id"]), *extra]
-        argv = self.claude_argv("--append-system-prompt", brief, "-n", task["title"], *extra)
+        tools = ["--mcp-config", self._task_tools(task),
+                 "--allowedTools", ",".join("mcp__atelier__" + name for name in AGENT_TOOLS)]
+        argv = self.claude_argv("--append-system-prompt", brief, "-n", task["title"], *tools, *extra)
         if not resume:
             message = task["task"]
             if task.get("images"):
@@ -404,6 +458,23 @@ class Atelier:
         terminal.task = task["id"]
         task["terminal"] = terminal.id
         return terminal
+
+    @staticmethod
+    def _task_tools_file(ident):
+        return os.path.join(DATA, "mcp", ident + ".json")
+
+    def _task_tools(self, task):
+        """The MCP config that gives a task's session its local agents. The
+        task's copy is outside the Atelier: it does not see .mcp.json there."""
+        path = self._task_tools_file(task["id"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        python = sys.executable
+        if os.path.basename(python).lower() == "pythonw.exe":  # the server speaks over its console streams
+            python = os.path.join(os.path.dirname(python), "python.exe")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mcpServers": {"atelier": {"command": python, "args": [MCP_SERVER, "--task", task["id"]]}}},
+                      handle, indent=1)
+        return path
 
     def _free_slot(self):
         """The first of tache-1, tache-2… no task holds. Claude Code asks once
@@ -425,9 +496,10 @@ class Atelier:
             raise ValueError("no tests for " + task["project"])
         return self.projects.run_tests_at("task:" + ident, task["folder"], command)
 
-    def start_task(self, task, project="LaMenace", images=None):
+    def start_task(self, task, project=None, images=None):
+        project = project or self.active_project()
         if project not in self.config["projects"]:
-            raise ValueError("unknown project: " + project)
+            raise ValueError("unknown project: " + str(project))
         if not task or not task.strip():
             raise ValueError("a task is needed")
         pictures = self.decode_images(images)
@@ -476,6 +548,10 @@ class Atelier:
         terminal = self.terminals.pop(task.get("terminal") or "", None)
         if terminal is not None:
             terminal.close()
+        for agent in [a for a in list(self.agents.values()) if getattr(a, "parent", None) == ident]:
+            self.discard(agent.id)
+        if os.path.exists(self._task_tools_file(ident)):
+            os.remove(self._task_tools_file(ident))
         repo = self.config["projects"][task["project"]]["path"]
         for _ in range(10):  # the session just closed may still hold its folder for a moment
             try:
@@ -531,13 +607,75 @@ class Atelier:
         settings = dict(self.config["settings"])
         for key, value in changes.items():
             allowed = {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
-                       "agent_effort": AGENT_EFFORTS}.get(key)
+                       "agent_effort": AGENT_EFFORTS, "project": self.config["projects"]}.get(key)
             if allowed is None or value not in allowed:
                 raise ValueError(f"bad setting: {key} = {value}")
             settings[key] = value
         self.config["settings"] = settings
-        save_settings(settings)
+        save_config(settings=settings)
         return settings
+
+    # --- Projects: any folder under git --------------------------------------
+
+    def add_project(self, name, path, test="", roblox=False, init=False):
+        """Adds a folder as a project and makes it the current one. Tasks and
+        agents need git (each gets its own copy and branch): a folder without
+        it is only made a repository when the page asks (init), after asking."""
+        name = (name or "").strip()
+        if not PROJECT_NAME.match(name):
+            raise ValueError("a name of 1 to 40 letters, digits, spaces, - or _")
+        if name in self.config["projects"]:
+            raise ValueError("there is already a project called " + name)
+        raw = (path or "").strip().strip('"')
+        path = os.path.normpath(os.path.expanduser(raw))
+        if not raw or not os.path.isabs(path) or not os.path.isdir(path):
+            raise ValueError("no such folder: " + raw)
+        top = git_value("rev-parse", "--show-toplevel", cwd=path)
+        path = os.path.normpath(top) if top else path  # a folder inside a repository: the repository
+        for other, settings in self.config["projects"].items():
+            if os.path.normcase(os.path.normpath(settings["path"])) == os.path.normcase(path):
+                raise ValueError(f"this folder is already the project {other}")
+        if not top:
+            if not init:
+                raise NeedsGit("this folder is not under git yet")
+            git("init", "-q", cwd=path)
+        try:
+            git("rev-parse", "--verify", "HEAD", cwd=path)
+        except RuntimeError:
+            if not init:
+                raise NeedsGit("this repository has no commit yet")
+            git("add", "-A", cwd=path)
+            who = [] if git_value("config", "user.name", cwd=path) else \
+                ["-c", "user.name=Atelier", "-c", "user.email=atelier@localhost"]
+            git(*who, "commit", "-q", "--allow-empty", "-m", "Start with the Atelier", cwd=path)
+        entry = {"path": path.replace("\\", "/"), "test": (test or "").strip() or None}
+        if roblox:
+            entry["serve"] = ["rojo", "serve"]
+        self.config["projects"][name] = entry
+        self.config["settings"] = {**self.config["settings"], "project": name}
+        save_config(projects=self.config["projects"], settings=self.config["settings"])
+        return self.project_list()
+
+    def remove_project(self, name):
+        """Forgets a project; its folder is left as it is."""
+        self.projects.settings(name)
+        busy = [t for t in self.tasks.values() if t["project"] == name] + \
+               [a for a in self.agents.values() if getattr(a, "project", "") == name]
+        if busy:
+            raise ValueError("delete its tasks and agents first")
+        self.projects.stop_rojo(name)
+        del self.config["projects"][name]
+        if self.config["settings"].get("project") == name:
+            self.config["settings"] = {**self.config["settings"], "project": ""}
+        save_config(projects=self.config["projects"], settings=self.config["settings"])
+        return self.project_list()
+
+    def project_list(self):
+        return {"current": self.active_project(),
+                "projects": [{"name": name, "path": settings["path"], "roblox": bool(settings.get("serve")),
+                              "test": " ".join(settings["test"]) if isinstance(settings.get("test"), list)
+                              else settings.get("test") or ""}
+                             for name, settings in self.config["projects"].items()]}
 
     def gpu(self):
         when, reading = self._gpu
@@ -548,9 +686,10 @@ class Atelier:
 
     def state(self):
         with self.lock:
-            agents = [a.summary_view() for a in self.agents.values()]
+            agents = [self.agent_view(a) for a in self.agents.values()]
         running = [a for a in self.agents.values() if a.status == "running"]
         return {"model": self.backend.view(), "agents": agents, "projects": list(self.config["projects"]),
+                "project": self.active_project(), "project_list": self.project_list()["projects"],
                 "terminals": [t.view() for t in list(self.terminals.values())],
                 "tasks": [self.task_view(t) for t in list(self.tasks.values())],
                 "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
@@ -579,11 +718,13 @@ def handler_for(atelier):
             self.wfile.write(data)
 
         def body(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            return json.loads(self.rfile.read(length) or b"{}")
+            if not hasattr(self, "payload"):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.payload = self.rfile.read(length)
+            return json.loads(self.payload or b"{}")
 
         def do_GET(self):
-            parts = [p for p in self.path.split("?")[0].split("/") if p]
+            parts = [unquote(p) for p in self.path.split("?")[0].split("/") if p]
             try:
                 if not parts:
                     with open(page, "rb") as handle:
@@ -597,6 +738,8 @@ def handler_for(atelier):
                 if parts == ["favicon.ico"]:
                     with open(os.path.join(ROOT, "atelier.ico"), "rb") as handle:
                         return self.send(200, handle.read(), "image/x-icon")
+                if parts == ["api", "projects"]:
+                    return self.send(200, atelier.project_list())
                 if len(parts) == 3 and parts[:2] == ["api", "project"]:
                     return self.send(200, atelier.projects.view(parts[2]))
                 if len(parts) == 4 and parts[:2] == ["api", "project"] and parts[3] == "tests":
@@ -621,12 +764,22 @@ def handler_for(atelier):
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
-            parts = [p for p in self.path.split("?")[0].split("/") if p]
+            parts = [unquote(p) for p in self.path.split("?")[0].split("/") if p]
+            # Read what was sent even when the route needs none of it: on
+            # Windows, closing with it unread resets the connection, and the
+            # page sometimes got no answer (10053).
             try:
+                self.body()
                 if parts == ["api", "tasks"]:
                     body = self.body()
-                    return self.send(200, atelier.start_task(body.get("task", ""), body.get("project", "LaMenace"),
+                    return self.send(200, atelier.start_task(body.get("task", ""), body.get("project"),
                                                              body.get("images")))
+                if parts == ["api", "projects"]:
+                    body = self.body()
+                    return self.send(200, atelier.add_project(body.get("name"), body.get("path"), body.get("test"),
+                                                              bool(body.get("roblox")), bool(body.get("init"))))
+                if len(parts) == 4 and parts[:2] == ["api", "project"] and parts[3] == "remove":
+                    return self.send(200, atelier.remove_project(parts[2]))
                 if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] in ("resume", "discard", "tests"):
                     if parts[3] == "resume":
                         return self.send(200, atelier.resume_task(parts[2]))
@@ -661,8 +814,8 @@ def handler_for(atelier):
                     return self.send(200, {"ok": True})
                 if parts == ["api", "agents"]:
                     body = self.body()
-                    agent = atelier.spawn(body.get("task", ""), body.get("project", "LaMenace"))
-                    return self.send(200, agent.summary_view())
+                    agent = atelier.spawn(body.get("task", ""), body.get("project"), body.get("parent"))
+                    return self.send(200, atelier.agent_view(agent))
                 if len(parts) == 4 and parts[:2] == ["api", "agent"]:
                     if parts[3] == "stop":
                         atelier.agents[parts[2]].stop()
@@ -672,6 +825,8 @@ def handler_for(atelier):
                         return self.send(200, {"ok": True})
             except KeyError:
                 return self.send(404, {"error": "no such agent"})
+            except NeedsGit as error:
+                return self.send(400, {"error": str(error), "needs_git": True})
             except (ValueError, RuntimeError) as error:
                 return self.send(400, {"error": str(error)})
             self.send(404, {"error": "not found"})

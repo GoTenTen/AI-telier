@@ -28,6 +28,13 @@ panneau, dans **sa propre copie** du projet et sur **sa propre branche**
 avancent en même temps sans se gêner (donne-leur des fichiers différents).
 Chaque session te pose ses questions dans son panneau.
 
+- **Agents locaux** : chaque tâche confie d'elle-même les petits morceaux
+  de code aux agents Ornith (gratuits, sur ta carte graphique) plutôt qu'à
+  des assistants Claude, qui comptent sur ton abonnement. Ils partent de sa
+  branche ; elle relit leur travail, garde le bon (elle le fusionne dans sa
+  branche) et refait elle-même ce qui est raté. Leurs colonnes portent
+  « pour une tâche » ; supprimer la tâche les supprime aussi.
+
 - **Images** : dans la case « Images » de « Nouvelle tâche », colle-les (Ctrl+V),
   glisse-les, ou clique pour les choisir (10 au plus, PNG, JPEG, GIF,
   WebP). Claude les regarde ; elles restent hors de la copie du projet,
@@ -55,20 +62,35 @@ Chaque session te pose ses questions dans son panneau.
 
 ## La barre de gauche
 
-- **Modèle local** : le modèle, sa vitesse, la mémoire et la charge de la
-  carte graphique.
-- **Projet** : la branche du projet, **Rojo** (bouton Lancer / Arrêter ; un
-  Rojo lancé ailleurs est juste signalé), si **Studio** est ouvert, et les
-  **tests** (bouton Tester ; clic sur le résultat pour tout lire). Le Rojo
-  lancé d'ici s'arrête avec l'Atelier ; son journal : `data/rojo.log`.
-- **Claude Code** : le modèle (Opus, Sonnet, Haiku, Fable) et l'effort des
-  prochaines sessions, puis **Nouvelle session**. Dans une session déjà
-  ouverte, les deux menus en haut de son panneau changent son modèle et son
-  effort sur le moment.
-- **Agents locaux** : l'effort, c'est le nombre d'étapes qu'un agent a
-  avant d'abandonner (bas 15, moyen 40, haut 80), puis **Nouvel agent**.
-- **Ouvert** : tout ce qui tourne ; un clic amène le panneau à l'écran.
-- En bas : **Terminal** (un Git Bash) et **Arrêter** l'Atelier.
+En haut, le **projet en cours** (clic : l'onglet Projets). Les nouvelles
+tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
+
+- **Travail** :
+  - **Claude Code** : le modèle (Opus, Sonnet, Haiku, Fable) et l'effort des
+    prochaines sessions, **Nouvelle tâche** et **Session libre**. Dans une
+    session déjà ouverte, les deux menus en haut de son panneau changent son
+    modèle et son effort sur le moment.
+  - **Agents locaux** : l'effort, c'est le nombre d'étapes qu'un agent a
+    avant d'abandonner (bas 15, moyen 40, haut 80), puis **Nouvel agent**.
+  - **En cours** : tout ce qui tourne ; un clic amène le panneau à l'écran.
+    Le nombre de sessions qui t'attendent s'affiche sur l'onglet.
+- **Projets** :
+  - le projet en cours : son dossier, sa branche, ses **tests** (bouton
+    Tester ; clic sur le résultat pour tout lire). Pour un projet Roblox,
+    **Rojo** (bouton Lancer / Arrêter ; un Rojo lancé ailleurs est juste
+    signalé ; celui lancé d'ici s'arrête avec l'Atelier, journal
+    `data/rojo.log`) et si **Studio** est ouvert ;
+  - tous les projets : un clic en fait le projet en cours ; **Retirer**
+    l'enlève de l'Atelier sans toucher à son dossier ;
+  - **Ajouter un dossier** : n'importe quel dossier de travail (un jeu, un
+    site, des scripts…), avec sa commande de test si tu en as une. Les
+    tâches ont besoin de git : pour un dossier qui n'y est pas encore,
+    l'Atelier propose de le préparer (`git init` et un premier commit, rien
+    n'est supprimé).
+- **Modèle** : le modèle local, sa vitesse, la mémoire et la charge de la
+  carte graphique (la mémoire est aussi en bas de la barre).
+
+En bas : **Terminal** (un Git Bash) et **Arrêter** l'Atelier.
 
 Les choix sont gardés pour la prochaine fois (`data/config.json`).
 
@@ -91,7 +113,9 @@ dossier et à l'outil `atelier` : réponds oui.
 
 Il ne peut lire et écrire que dans sa copie de travail, et ne lance qu'une
 commande : les tests du projet. Quand il a fini, ses changements sont
-enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`.
+enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`. Lancé par
+une tâche, il part de la branche de cette tâche, qui fusionne son travail
+si elle le garde.
 
 ## Désinstaller
 
