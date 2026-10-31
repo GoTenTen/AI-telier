@@ -90,7 +90,11 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
 - **Modèle** : le modèle local, sa vitesse, la mémoire et la charge de la
   carte graphique (la mémoire est aussi en bas de la barre).
 
-En bas : **Terminal** (un Git Bash) et **Arrêter** l'Atelier.
+Tout en bas : ton **compte Claude** (Claude Pro…) avec le modèle et
+l'effort des prochaines sessions, puis **Terminal** (un Git Bash) et
+**Arrêter** l'Atelier. Chaque panneau Claude affiche aussi le modèle
+qu'il utilise **vraiment** (par exemple Opus 5.5), lu dans sa
+conversation, même après un `/model`.
 
 Les choix sont gardés pour la prochaine fois (`data/config.json`).
 

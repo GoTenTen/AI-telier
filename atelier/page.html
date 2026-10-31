@@ -101,6 +101,11 @@
   .proj .remove { visibility: hidden; padding: 1px 8px; font-size: 12px; }
   .proj:hover .remove { visibility: visible; }
   .tag { font-size: 10px; padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--muted); }
+  .account { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .account[hidden] { display: none; }
+  .account .avatar { width: 28px; height: 28px; border-radius: 50%; font-size: 12px; }
+  .chip.model { color: var(--text); }
+  .chip.model[hidden] { display: none; }
   .mini { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--line);
           font-size: 12px; color: var(--muted); cursor: pointer; }
   .mini:hover { color: var(--text); }
@@ -237,6 +242,9 @@
       </section>
     </div>
   </div>
+  <div class="account" id="account" hidden>
+    <span class="avatar" id="accountAvatar"></span>
+    <span class="who"><b id="accountPlan"></b><small id="accountModel"></small></span></div>
   <div class="mini" id="mini" title="Le modèle local et la carte graphique">
     <span>Carte</span><div class="bar"><i id="miniBar"></i></div><span id="miniText">–</span></div>
   <div class="foot">
@@ -406,6 +414,7 @@ function terminalPanel(info) {
   panel.className = "panel term";
   panel.id = "t-" + info.id;
   panel.innerHTML = `<div class="head"><span class="dot ok"></span><b></b><span class="grow"></span>
+    <span class="chip model" hidden title="Le modèle que cette session utilise vraiment"></span>
     <span class="chip time" title="Temps de travail"></span>
     <span class="live"></span><button class="small danger">Fermer</button></div><div class="screen"></div>`;
   panel.querySelector("b").textContent = info.title;
@@ -532,6 +541,9 @@ function drawWaiting(state) {
     if (entry) {
       entry.panel.classList.toggle("waiting", t.waiting);
       const task = t.task ? tasksById[t.task] : null;
+      const model = entry.panel.querySelector(".chip.model");
+      model.hidden = !t.live_model;
+      model.textContent = t.live_model || "";
       const time = entry.panel.querySelector(".chip.time");
       time.textContent = duration(task ? task.worked : t.worked);
       time.title = task ? `Temps de travail de Claude sur cette tâche ; lancée il y a ${duration(task.elapsed)}`
@@ -591,6 +603,20 @@ function drawSessions(state) {
     row.onclick = item.open || (() => reveal(item.id));
     list.appendChild(row);
   }
+}
+
+// Who Claude Code is signed in as, and what new sessions will run.
+function drawAccount(state) {
+  const account = state.account;
+  $("account").hidden = !account;
+  if (!account) return;
+  avatar($("accountAvatar"), account.email || account.plan);
+  $("accountPlan").textContent = "Claude " + account.plan;
+  $("account").title = account.email ? "Connecté : " + account.email : "";
+  const settings = state.settings, choices = state.choices;
+  const model = settings.claude_model ? choices.claude_model[settings.claude_model] : "modèle par défaut";
+  const effort = settings.claude_effort ? "effort " + choices.claude_effort[settings.claude_effort] : "";
+  $("accountModel").textContent = [model, effort].filter(Boolean).join(" · ");
 }
 
 function drawStatus(state) {
@@ -757,6 +783,7 @@ async function refresh() {
       fill(select, choices[select.id], state.settings[select.id]);
   }
   drawStatus(state);
+  drawAccount(state);
   const switched = drawProjects(state);
   if (switched || (!$("pane-projects").hidden && ticks % 2 === 0)) refreshProject();
   ticks++;

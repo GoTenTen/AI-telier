@@ -18,7 +18,7 @@ import socket
 import mcp_server
 import sys
 
-from atelier import app, project, terminals
+from atelier import app, claude_info, project, terminals
 from atelier.agent import Agent, ToolError, Workspace, parse_tool
 
 
@@ -305,6 +305,13 @@ class AtelierTests(unittest.TestCase):
         info = self.call("/api/terminals", {"kind": "claude"})
         self.assertEqual(fake.argv, [claude, "--model", "sonnet", "--effort", "high"])
         self.assertEqual((info["kind"], info["model"], info["effort"]), ("claude", "sonnet", "high"))
+        # The model it really runs, once its conversation says so.
+        self.assertEqual(info["live_model"], "")
+        from unittest import mock
+        with mock.patch.object(claude_info, "session_model", lambda folder, since, resumed=False: "claude-sonnet-5-5"):
+            self.atelier._models.clear()
+            self.assertEqual(self.call("/api/state")["terminals"][0]["live_model"], "Sonnet 5.5")
+        self.assertIn("account", self.call("/api/state"))
         self.call(f"/api/terminal/{info['id']}/close", {})
         # ...and a new agent gets the step budget of its effort.
         agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
@@ -804,6 +811,71 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(len(past), terminals.REPLAY_LIMIT)
         self.assertTrue(past.endswith("b"))
         term.close()
+
+
+class ClaudeInfoTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.folder = os.path.join(self.dir, "work", "tache-1")
+        self.store = claude_info.conversations(self.folder, self.dir)
+        os.makedirs(self.store)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self, name, *models):
+        with open(os.path.join(self.store, name), "w", encoding="utf-8") as handle:
+            for model in models:
+                handle.write(json.dumps({"message": {"model": model, "content": "x"}}, separators=(",", ":")) + "\n")
+
+    def test_model_names(self):
+        for ident, label in [("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-1", "Fable 5.1"),
+                             ("claude-sonnet-5-5-20260901", "Sonnet 5.5"), ("claude-haiku-6", "Haiku 6"),
+                             ("gpt-x", "gpt-x"), ("", "")]:
+            self.assertEqual(claude_info.model_label(ident), label)
+
+    def test_where_conversations_live(self):
+        # The same name Claude Code gives the folder (seen on this PC, 31/10).
+        self.assertEqual(os.path.basename(claude_info.conversations(r"C:\Users\LEJ\.atelier\work\tache-2", self.dir)),
+                         "C--Users-LEJ--atelier-work-tache-2")
+
+    def test_the_session_s_own_conversation(self):
+        self.write("older.jsonl", "claude-haiku-5-5")  # another session in the same folder
+        time.sleep(2.5)
+        since = time.time()
+        self.assertEqual(claude_info.session_model(self.folder, since, projects=self.dir), "",
+                         "nothing until it answers, and never another session's")
+        self.write("mine.jsonl", "claude-opus-5-5", "<synthetic>", "claude-sonnet-5-5")
+        self.assertEqual(claude_info.session_model(self.folder, since, projects=self.dir), "claude-sonnet-5-5",
+                         "its last answer: /model may have changed it")
+        self.assertEqual(claude_info.session_model(os.path.join(self.dir, "elsewhere"), since, projects=self.dir), "")
+
+    def test_a_resumed_task_continues_an_older_conversation(self):
+        self.write("task.jsonl", "claude-opus-5-5")
+        time.sleep(2.5)
+        since = time.time()
+        self.assertEqual(claude_info.session_model(self.folder, since, projects=self.dir), "")
+        with open(os.path.join(self.store, "task.jsonl"), "a", encoding="utf-8") as handle:
+            handle.write('{"message":{"model":"claude-fable-5-1"}}\n')
+        self.assertEqual(claude_info.session_model(self.folder, since, resumed=True, projects=self.dir),
+                         "claude-fable-5-1")
+
+    def test_account(self):
+        from unittest import mock
+        claude = os.path.join(self.dir, "claude.exe")
+        self.assertIsNone(claude_info.account(claude), "not installed")
+        open(claude, "w").close()
+        answers = {"signed in": json.dumps({"loggedIn": True, "subscriptionType": "pro", "email": "a@b.c"}),
+                   "signed out": json.dumps({"loggedIn": False}), "broken": "not json"}
+        seen = []
+        for case, output in answers.items():
+            def run(argv, **options):
+                seen.append((argv, options.get("creationflags")))
+                return subprocess.CompletedProcess(argv, 0, output, "")
+            with mock.patch.object(claude_info.subprocess, "run", run):
+                result = claude_info.account(claude)
+            self.assertEqual(result, {"plan": "Pro", "email": "a@b.c"} if case == "signed in" else None, case)
+        self.assertEqual(seen[0], ([claude, "auth", "status", "--json"], claude_info.NO_WINDOW))
 
 
 class LauncherTests(unittest.TestCase):

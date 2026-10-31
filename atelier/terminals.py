@@ -59,6 +59,8 @@ class Terminal:
         self.last_output = self.last_input = self.seen = self.ended = 0.0
         self.burst = None  # when output started again after your last keystroke
         self.worked = 0.0  # seconds spent working, all bursts together
+        self.started = time.time()
+        self.live_model = ""  # the model Claude Code really runs, from its conversation
         if spawn is None:
             from winpty import PtyProcess
             spawn = PtyProcess.spawn
@@ -141,7 +143,8 @@ class Terminal:
         working, waiting = self.activity()
         return {"id": self.id, "title": self.title, "alive": self.alive, "kind": self.kind,
                 "model": self.model, "effort": self.effort, "task": self.task,
-                "working": working, "waiting": waiting, "worked": round(self.worked)}
+                "working": working, "waiting": waiting, "worked": round(self.worked),
+                "live_model": self.live_model}
 
 
 # --- WebSocket, the bare minimum of RFC 6455 the page needs ---------------

@@ -21,7 +21,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-from . import terminals
+from . import claude_info, terminals
 from .project import Projects
 from .agent import Agent, OpenAIModel, Workspace
 
@@ -72,8 +72,8 @@ class NeedsGit(ValueError):
     """The folder is not a git repository with a commit yet: the page offers to make it one."""
 
 # What the side panel offers. Claude Code takes these as --model / --effort.
-CLAUDE_MODELS = {"": "par défaut", "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku",
-                 "claude-fable-5-1": "Fable"}
+CLAUDE_MODELS = {"": "par défaut", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5",
+                 "claude-fable-5-1": "Fable 5.1"}
 CLAUDE_EFFORTS = {"": "par défaut", "low": "bas", "medium": "moyen", "high": "haut", "xhigh": "très haut",
                   "max": "max"}
 # A local agent's effort is how many steps it may take before giving up.
@@ -257,6 +257,12 @@ class Atelier:
         # while its window is open, so a long silence means it was closed.
         self.last_seen = None
         self._gpu = (0.0, None)  # (when, reading): nvidia-smi is slow to ask every second
+        self._models = {}  # terminal id -> when its conversation was last read
+        self.account = None  # the Claude account, asked once in the background (it takes a second)
+        threading.Thread(target=self._ask_account, daemon=True).start()
+
+    def _ask_account(self):
+        self.account = claude_info.account(self.config.get("claude", ""))
 
     def model(self):
         if self.model_factory is not None:
@@ -684,7 +690,20 @@ class Atelier:
             self._gpu = (time.time(), reading)
         return reading
 
+    def _read_models(self):
+        """Each Claude Code panel's real model, read from its conversation
+        every 10 seconds (it may change with /model)."""
+        now = time.time()
+        for terminal in list(self.terminals.values()):
+            if terminal.kind != "claude" or now - self._models.get(terminal.id, 0) < 10:
+                continue
+            self._models[terminal.id] = now
+            found = claude_info.session_model(terminal.cwd, terminal.started, resumed=bool(terminal.task))
+            if found:
+                terminal.live_model = claude_info.model_label(found)
+
     def state(self):
+        self._read_models()
         with self.lock:
             agents = [self.agent_view(a) for a in self.agents.values()]
         running = [a for a in self.agents.values() if a.status == "running"]
@@ -693,7 +712,7 @@ class Atelier:
                 "terminals": [t.view() for t in list(self.terminals.values())],
                 "tasks": [self.task_view(t) for t in list(self.tasks.values())],
                 "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
-                "gpu": self.gpu(),
+                "gpu": self.gpu(), "account": self.account,
                 "choices": {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
                             "agent_effort": {k: f"{AGENT_LABELS[k]} ({v} étapes)" for k, v in AGENT_EFFORTS.items()}}}
 
