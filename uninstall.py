@@ -20,7 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(ROOT, "data")
 # The Claude Code tasks' copies, kept out of the Atelier folder (see app.py).
-TASK_WORK = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Atelier")
+TASK_WORK = os.path.join(os.path.expanduser("~"), ".atelier")
 
 
 def git(*args, cwd):

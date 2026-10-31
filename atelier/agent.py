@@ -138,7 +138,8 @@ class Workspace:
             return "no test command for this project"
         try:
             done = subprocess.run(self.test_command, cwd=self.root, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=self.test_timeout)
+                                  encoding="utf-8", errors="replace", timeout=self.test_timeout,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             return "the tests took too long and were stopped"
         output = (done.stdout or "") + (done.stderr or "")

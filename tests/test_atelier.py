@@ -265,6 +265,8 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(fake.written, ["ls\r"])
         self.assertEqual(fake.size, (30, 100))
         sock.close()
+        self.assertEqual(self.call(f"/api/terminal/{info['id']}/seen", {}), {"ok": True})
+        self.assertIn("error", self.call("/api/terminal/nope/seen", {}))
         self.assertEqual(self.call(f"/api/terminal/{info['id']}/close", {}), {"ok": True})
         self.assertTrue(fake.killed)
         self.assertEqual(self.call("/api/state")["terminals"], [])
@@ -321,7 +323,8 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(first["title"], "Add a shop basket")
         self.assertTrue(first["running"])
         for task, fake in zip((first, second), ptys):
-            self.assertEqual(os.path.normcase(fake.cwd), os.path.normcase(os.path.join(app.TASK_WORK, task["id"])))
+            self.assertEqual(os.path.normcase(fake.cwd),
+                             os.path.normcase(os.path.join(app.TASK_WORK, "tache-%d" % (ptys.index(fake) + 1))))
             self.assertEqual(git("branch", "--show-current", cwd=fake.cwd).strip(), task["branch"])
             self.assertIn("--append-system-prompt", fake.argv)
             self.assertIn(task["branch"], fake.argv[fake.argv.index("--append-system-prompt") + 1])
@@ -361,12 +364,31 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(set(again.tasks), {first["id"], second["id"]})
         self.assertFalse(again.task_view(again.tasks[first["id"]])["running"])
 
-        # Deleting leaves nothing behind.
+        # Its own tests run in its own copy.
+        self.assertIn("error", self.call(f"/api/task/{first['id']}/tests", {}), "Demo has no tests yet")
+        self.atelier.config["projects"]["Demo"]["test"] = [
+            sys.executable, "-c", "import os; print(os.getcwd()); print('headless: 7 passed, 0 failed')"]
+        self.call(f"/api/task/{first['id']}/tests", {})
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            view = [t for t in self.call("/api/state")["tasks"] if t["id"] == first["id"]][0]
+            if view["tests"]["state"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual((view["tests"]["state"], view["tests"]["summary"]), ("passed", "7 ok, 0 en échec"))
+        self.assertIn("tache-1", self.call(f"/api/task/{first['id']}/tests")["output"])
+        self.assertIsNone([t for t in self.call("/api/state")["tasks"] if t["id"] == second["id"]][0]["tests"])
+
+        # Deleting leaves nothing behind, and frees the folder for the next task.
         for task in (first, second):
             self.assertEqual(self.call(f"/api/task/{task['id']}/discard", {}), {"ok": True})
         self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
-        self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
+        self.assertEqual(len(git("worktree", "list", cwd=self.repo).splitlines()), 1)
         self.assertEqual(self.call("/api/state")["tasks"], [])
+        third = self.call("/api/tasks", {"task": "Another one", "project": "Demo"})
+        self.assertTrue(ptys[-1].cwd.endswith("tache-1"), "the same folder: Claude Code trusts it already")
+        self.assertNotEqual(third["branch"], first["branch"], "but a branch of its own")
+        self.call(f"/api/task/{third['id']}/discard", {})
         self.assertIn("error", self.call("/api/task/nope/resume", {}))
         self.assertIn("error", self.call("/api/tasks", {"task": " ", "project": "Demo"}))
 
@@ -419,6 +441,51 @@ class BackendTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class WaitingTests(unittest.TestCase):
+    """When a session is flagged as waiting for you."""
+
+    def setUp(self):
+        self.fake = FakePty()
+        self.terminal = terminals.Terminal("x", ["x"], ".",
+                                           spawn=lambda argv, cwd, env, dimensions: self.fake.start(argv, env, dimensions))
+        time.sleep(0.1)
+        self.terminal.burst, self.terminal.last_output, self.terminal.seen = None, 0.0, 0.0
+
+    def tearDown(self):
+        self.terminal.close()
+
+    def test_quiet_from_the_start(self):
+        self.assertEqual(self.terminal.activity(now=1000), (False, False))
+
+    def test_working_then_quiet_is_waiting_until_seen(self):
+        t = self.terminal
+        t.burst, t.last_output = 100.0, 106.0
+        self.assertEqual(t.activity(now=107), (True, False), "still animating: working")
+        self.assertEqual(t.activity(now=110), (False, True), "quiet after real work: it waits for you")
+        t.seen = 111.0
+        self.assertEqual(t.activity(now=112), (False, False), "seen: no longer flagged")
+        t.last_output = 120.0
+        self.assertEqual(t.activity(now=125), (False, True), "new work since: flagged again")
+
+    def test_your_own_typing_is_not_work(self):
+        t = self.terminal
+        t.write("hello")
+        self.assertIsNone(t.burst)
+        typed = t.last_input
+        t.burst, t.last_output = typed + 0.1, typed + 0.6  # the echo of the keys
+        self.assertEqual(t.activity(now=typed + 10), (False, False))
+
+    def test_a_session_that_ends_waits_for_you(self):
+        t = self.terminal
+        t.alive, t.ended, t.last_output, t.burst = False, 200.0, 200.0, 199.9
+        self.assertEqual(t.activity(now=201), (False, True))
+
+    def test_the_page_sees_it(self):
+        view = self.terminal.view()
+        self.assertIn("working", view)
+        self.assertIn("waiting", view)
 
 
 class ProjectTests(unittest.TestCase):
@@ -549,6 +616,25 @@ class TerminalTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
+    def test_no_program_opens_a_window(self):
+        # Started without a console, each program run without this flag opened
+        # a terminal window of its own: dozens on the player's screen (31/10).
+        import ast
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "atelier")
+        missing = []
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".py"):
+                continue
+            tree = ast.parse(open(os.path.join(folder, name), encoding="utf-8").read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                        and node.func.attr in ("run", "Popen") and getattr(node.func.value, "id", "") == "subprocess":
+                    flagged = any(k.arg == "creationflags" for k in node.keywords)
+                    browser = name == "launcher.py"  # the Atelier's own window is meant to show
+                    if not flagged and not browser:
+                        missing.append(f"{name}:{node.lineno}")
+        self.assertEqual(missing, [])
+
     def test_every_module_loads(self):
         # The launcher runs without a console: an error in it only shows as
         # an app that never opens.

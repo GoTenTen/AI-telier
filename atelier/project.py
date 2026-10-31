@@ -124,17 +124,22 @@ class Projects:
         settings = self.settings(name)
         if not settings.get("test"):
             raise ValueError("no tests for " + name)
+        return self.run_tests_at(name, settings["path"], settings["test"])
+
+    def run_tests_at(self, key, path, command):
+        """Runs a test command in the background, once at a time per key (a
+        project, or a task's copy)."""
         with self.lock:
-            if self.tests.get(name, {}).get("state") == "running":
-                return self.tests[name]
+            if self.tests.get(key, {}).get("state") == "running":
+                return self.tests[key]
             run = {"state": "running", "started": time.time(), "seconds": 0, "summary": "", "output": ""}
-            self.tests[name] = run
-        threading.Thread(target=self._test, args=(settings, run), daemon=True).start()
+            self.tests[key] = run
+        threading.Thread(target=self._test, args=(path, command, run), daemon=True).start()
         return run
 
-    def _test(self, settings, run):
+    def _test(self, path, command, run):
         try:
-            done = subprocess.run(settings["test"], cwd=settings["path"], capture_output=True, text=True,
+            done = subprocess.run(command, cwd=path, capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=1800, creationflags=NO_WINDOW)
             output, ok = done.stdout + done.stderr, done.returncode == 0
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -142,10 +147,17 @@ class Projects:
         run.update(state="passed" if ok else "failed", seconds=round(time.time() - run["started"], 1),
                    summary=summarise(output), output=output[-OUTPUT_LIMIT:])
 
+    def run_view(self, key):
+        run = self.tests.get(key)
+        return None if run is None else {k: v for k, v in run.items() if k != "output"}
+
+    def output_of(self, key):
+        run = self.tests.get(key)
+        return "" if run is None else run["output"]
+
     def view(self, name):
         settings = self.settings(name)
         path = settings["path"]
-        run = self.tests.get(name)
         changes = git_line("status", "--porcelain", cwd=path)
         return {
             "name": name,
@@ -154,10 +166,9 @@ class Projects:
             "rojo": {"available": bool(settings.get("serve")), "running": self.rojo_running(name),
                      "ours": name in self.rojo and self.rojo[name].poll() is None},
             "studio": self.studio(),
-            "tests": None if run is None else {k: v for k, v in run.items() if k != "output"},
+            "tests": self.run_view(name),
         }
 
     def test_output(self, name):
         self.settings(name)
-        run = self.tests.get(name)
-        return "" if run is None else run["output"]
+        return self.output_of(name)

@@ -34,6 +34,7 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
   .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
   .dot.run { background: var(--accent); box-shadow: 0 0 0 3px rgba(110,140,255,.18); }
+  .dot.wait { background: var(--warn); box-shadow: 0 0 0 3px rgba(229,180,84,.25); }
 
   /* Side hub */
   aside { flex: 0 0 284px; display: flex; flex-direction: column; background: var(--side);
@@ -76,6 +77,10 @@
   .panel { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
            border-radius: var(--radius); min-height: 0; overflow: hidden; }
   .panel.flash { border-color: var(--accent); }
+  .panel.waiting { border-color: var(--warn); }
+  .session small.wait { color: var(--warn); }
+  .chip.passed { color: var(--ok); } .chip.failed { color: var(--bad); }
+  .chip.click { cursor: pointer; }
   .panel.term { flex: 0 0 720px; resize: horizontal; }
   .panel.agent { flex: 0 0 380px; }
   .panel .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line);
@@ -213,9 +218,15 @@ function shortModel(name) {
   return tag ? `${base} · ${tag}` : base;
 }
 
+// Tell the Atelier a session that waited for you has been looked at.
+function markSeen(terminalId) {
+  if (waitingNow.has(terminalId)) { waitingNow.delete(terminalId); api(`/api/terminal/${terminalId}/seen`, {}); }
+}
+
 function reveal(id) {
   const panel = $(id);
   if (!panel) return;
+  if (id.startsWith("t-")) markSeen(id.slice(2));
   panel.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
   panel.classList.add("flash");
   setTimeout(() => panel.classList.remove("flash"), 900);
@@ -280,7 +291,24 @@ function terminalPanel(info) {
       await api(`/api/task/${info.task}/discard`, {});
       socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
     };
-    close.before(chip, changes);
+    const testButton = document.createElement("button");
+    testButton.className = "small"; testButton.textContent = "Tester";
+    testButton.title = "Lancer les tests du projet dans la copie de cette tâche";
+    const testChip = document.createElement("span");
+    testChip.className = "chip click"; testChip.hidden = true;
+    testButton.onclick = async () => {
+      const result = await api(`/api/task/${info.task}/tests`, {});
+      if (result.error) { alert(result.error); return; }
+      drawTaskTests(info.id, result.tests);
+    };
+    testChip.onclick = async () => {
+      const result = await api(`/api/task/${info.task}/tests`);
+      $("diffTitle").textContent = "Tests de la tâche";
+      $("diffText").textContent = result.output || result.error || "(rien)";
+      $("diffDialog").showModal();
+      $("diffText").scrollTop = $("diffText").scrollHeight;
+    };
+    close.before(chip, changes, testButton, testChip);
     close.after(remove);
   }
   place(panel, true);
@@ -314,8 +342,69 @@ function terminalPanel(info) {
     await api(`/api/terminal/${info.id}/close`, {});
     socket.close(); term.dispose(); panel.remove(); delete terms[info.id];
   };
-  terms[info.id] = { term, socket, send };
+  panel.addEventListener("mousedown", () => markSeen(info.id));
+  terms[info.id] = { term, socket, send, panel };
+  if (info.task) drawTaskTests(info.id, (tasksById[info.task] || {}).tests);
   term.focus();
+}
+
+function drawTaskTests(terminalId, tests) {
+  const entry = terms[terminalId];
+  if (!entry) return;
+  const chip = entry.panel.querySelector(".chip.click");
+  const button = [...entry.panel.querySelectorAll(".head button")].find(b => b.textContent === "Tester");
+  chip.hidden = !tests;
+  if (button) button.disabled = !!tests && tests.state === "running";
+  if (!tests) return;
+  chip.className = "chip click " + (tests.state === "running" ? "" : tests.state);
+  chip.textContent = tests.state === "running" ? "tests en cours…" : (tests.summary || (tests.state === "passed" ? "tests ok" : "tests en échec"));
+  chip.title = "Clic : tout le détail";
+}
+
+// Sessions that worked and went quiet are waiting for you: say so in the
+// list, on the panel, in the window title, and with a chime and a Windows
+// notification when it just happened.
+const waitingNow = new Set();
+let audio = null;
+function chime() {
+  try {
+    audio = audio || new AudioContext();
+    for (const [delay, pitch] of [[0, 660], [0.14, 880]]) {
+      const tone = audio.createOscillator(), gain = audio.createGain();
+      tone.frequency.value = pitch;
+      gain.gain.setValueAtTime(0.0001, audio.currentTime + delay);
+      gain.gain.exponentialRampToValueAtTime(0.12, audio.currentTime + delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + delay + 0.35);
+      tone.connect(gain).connect(audio.destination);
+      tone.start(audio.currentTime + delay);
+      tone.stop(audio.currentTime + delay + 0.4);
+    }
+  } catch { /* no sound: the list and the title still say it */ }
+}
+document.addEventListener("click", () => {
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+}, { once: true });
+function announce(title) {
+  chime();
+  if (document.hasFocus() || !("Notification" in window) || Notification.permission !== "granted") return;
+  const note = new Notification("Atelier", { body: `${title} t'attend`, icon: "/favicon.ico", silent: true });
+  note.onclick = () => { window.focus(); note.close(); };
+}
+function drawWaiting(state) {
+  const now = new Set();
+  for (const t of state.terminals || []) {
+    const entry = terms[t.id];
+    if (entry) {
+      entry.panel.classList.toggle("waiting", t.waiting);
+      entry.panel.querySelector(".head .dot").className = "dot " + (t.waiting ? "wait" : t.working ? "run" : t.alive ? "ok" : "bad");
+    }
+    if (!t.waiting) continue;
+    now.add(t.id);
+    if (!waitingNow.has(t.id)) announce(t.title);
+  }
+  waitingNow.clear();
+  now.forEach(id => waitingNow.add(id));
+  document.title = now.size ? `(${now.size}) Atelier` : "Atelier";
 }
 
 async function showTaskDiff(id) {
@@ -333,11 +422,16 @@ async function openTask(task) {
 }
 function drawSessions(state) {
   const list = $("sessions");
+  const byTerminal = Object.fromEntries((state.terminals || []).map(t => [t.id, t]));
+  const look = (t, idle) => t && t.waiting ? { dot: "wait", tag: "t'attend", wait: true }
+    : t && t.working ? { dot: "run", tag: "travaille" } : idle;
   const items = [
-    ...(state.tasks || []).map(t => ({ dot: t.running ? "run" : "", name: t.title, open: () => openTask(t),
-      tag: t.running ? (t.commits ? `${t.commits} commit${t.commits > 1 ? "s" : ""}` : "en cours") : "en pause" })),
-    ...(state.terminals || []).filter(t => !t.task).map(t => ({ id: "t-" + t.id, dot: t.alive ? "ok" : "bad", name: t.title,
-      tag: t.kind === "claude" ? (choices.claude_model[t.model] || "") : "" })),
+    ...(state.tasks || []).map(t => ({ name: t.title, open: () => openTask(t),
+      ...look(byTerminal[t.terminal], t.running
+        ? { dot: "ok", tag: t.commits ? `${t.commits} commit${t.commits > 1 ? "s" : ""}` : "ouverte" }
+        : { dot: "", tag: "en pause" }) })),
+    ...(state.terminals || []).filter(t => !t.task).map(t => ({ id: "t-" + t.id, name: t.title,
+      ...look(t, { dot: t.alive ? "ok" : "bad", tag: t.kind === "claude" ? (choices.claude_model[t.model] || "") : "" }) })),
     ...state.agents.map(a => ({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
       tag: labels[a.status] || a.status })),
   ];
@@ -349,6 +443,7 @@ function drawSessions(state) {
     row.innerHTML = `<span class="dot ${item.dot}"></span><span></span><small></small>`;
     row.children[1].textContent = item.name;
     row.children[2].textContent = item.tag === "par défaut" ? "" : item.tag;
+    if (item.wait) row.children[2].className = "wait";
     row.title = item.name;
     row.onclick = item.open || (() => reveal(item.id));
     list.appendChild(row);
@@ -454,6 +549,8 @@ async function refresh() {
     }
   }
   drawSessions(state);
+  drawWaiting(state);
+  for (const t of state.terminals || []) if (t.task) drawTaskTests(t.id, (tasksById[t.task] || {}).tests);
 }
 
 for (const select of document.querySelectorAll("[data-setting]")) {

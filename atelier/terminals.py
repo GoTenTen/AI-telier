@@ -22,6 +22,11 @@ sys.path.insert(0, os.path.join(ROOT, "vendor"))
 
 REPLAY_LIMIT = 400_000  # characters of past output a new viewer gets
 
+# A session "waits for you" when it worked for a while and then went quiet:
+# Claude Code animates while it works and stops when it asks or has finished.
+QUIET = 3.0       # seconds without output: no longer working
+WORKED = 4.0      # seconds of output since your last keystroke, to count as work
+
 
 def clean_env():
     """The environment for a terminal, without the markers a Claude Code
@@ -51,6 +56,8 @@ class Terminal:
         self.kind = "shell"
         self.model = self.effort = ""  # Claude Code's, as it was started
         self.task = None  # the task it works on, if any
+        self.last_output = self.last_input = self.seen = self.ended = 0.0
+        self.burst = None  # when output started again after your last keystroke
         if spawn is None:
             from winpty import PtyProcess
             spawn = PtyProcess.spawn
@@ -70,9 +77,14 @@ class Terminal:
                 continue
             self._emit(data)
         self.alive = False
+        self.ended = time.time()
         self._emit("\r\n\x1b[2m[terminal closed]\x1b[0m\r\n")
 
     def _emit(self, data):
+        now = time.time()
+        if self.burst is None:
+            self.burst = now
+        self.last_output = now
         with self.lock:
             self.buffer = (self.buffer + data)[-REPLAY_LIMIT:]
             listeners = list(self.listeners)
@@ -91,6 +103,8 @@ class Terminal:
                 self.listeners.remove(listener)
 
     def write(self, data):
+        self.last_input = self.seen = time.time()
+        self.burst = None
         if self.alive:
             self.process.write(data)
 
@@ -106,9 +120,22 @@ class Terminal:
                 pass
         self.alive = False
 
+    def acknowledge(self):
+        self.seen = time.time()
+
+    def activity(self, now=None):
+        """(working, waiting for you)."""
+        now = time.time() if now is None else now
+        working = self.alive and now - self.last_output < QUIET
+        worked = self.burst is not None and self.last_output - self.burst >= WORKED
+        waiting = not working and self.seen < self.last_output and (worked or self.ended > self.seen)
+        return working, waiting
+
     def view(self):
+        working, waiting = self.activity()
         return {"id": self.id, "title": self.title, "alive": self.alive, "kind": self.kind,
-                "model": self.model, "effort": self.effort, "task": self.task}
+                "model": self.model, "effort": self.effort, "task": self.task,
+                "working": working, "waiting": waiting}
 
 
 # --- WebSocket, the bare minimum of RFC 6455 the page needs ---------------

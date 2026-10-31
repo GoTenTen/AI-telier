@@ -27,7 +27,9 @@ WORK = os.path.join(DATA, "work")
 # Claude Code reads the instructions (CLAUDE.md) and tools (.mcp.json) of
 # every folder above the one it starts in: a task's copy under the Atelier
 # would make it the conductor. Tasks get their copies away from it.
-TASK_WORK = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Atelier", "work")
+# Not under AppData: started from inside the Claude app, the Atelier would see
+# a private copy of AppData that the PC's other programs do not.
+TASK_WORK = os.path.join(os.path.expanduser("~"), ".atelier", "work")
 
 DEFAULTS = {
     "port": 7878,
@@ -95,9 +97,14 @@ def gpu():
         return None
 
 
+# Started without a console (Atelier.pyw), every command-line program run
+# from here would open a terminal window of its own on Windows 11.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def git(*args, cwd):
     done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace")
+                          errors="replace", creationflags=NO_WINDOW)
     if done.returncode != 0:
         raise RuntimeError(done.stderr.strip() or done.stdout.strip())
     return done.stdout
@@ -123,7 +130,8 @@ class Backend:
         """The model file Ollama already downloaded, so llama.cpp needs no copy."""
         try:
             done = subprocess.run(["ollama", "show", "--modelfile", self.model], capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace", timeout=30)
+                                  text=True, encoding="utf-8", errors="replace", timeout=30,
+                                  creationflags=NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired):
             return None
         for line in done.stdout.splitlines():
@@ -220,10 +228,10 @@ class Atelier:
             return self.model_factory()
         return OpenAIModel(self.backend.url, self.backend.model)
 
-    def worktree(self, project, ident, where=None):
+    def worktree(self, project, ident, where=None, name=None):
         repo = self.config["projects"][project]["path"]
         where = where or WORK
-        folder = os.path.join(where, ident)
+        folder = os.path.join(where, name or ident)
         os.makedirs(where, exist_ok=True)
         git("worktree", "add", "-b", f"atelier/{ident}", folder, "HEAD", cwd=repo)
         return folder
@@ -355,6 +363,26 @@ class Atelier:
         task["terminal"] = terminal.id
         return terminal
 
+    def _free_slot(self):
+        """The first of tache-1, tache-2… no task holds. Claude Code asks once
+        per folder whether to trust it: reusing a few fixed folders means it
+        asks once per slot, not once per task."""
+        used = {os.path.normcase(t["folder"]) for t in self.tasks.values()}
+        number = 1
+        while True:
+            name = f"tache-{number}"
+            folder = os.path.join(TASK_WORK, name)
+            if os.path.normcase(folder) not in used and not os.path.exists(folder):
+                return name
+            number += 1
+
+    def run_task_tests(self, ident):
+        task = self.tasks[ident]
+        command = self.config["projects"][task["project"]].get("test")
+        if not command:
+            raise ValueError("no tests for " + task["project"])
+        return self.projects.run_tests_at("task:" + ident, task["folder"], command)
+
     def start_task(self, task, project="LaMenace"):
         if project not in self.config["projects"]:
             raise ValueError("unknown project: " + project)
@@ -365,7 +393,7 @@ class Atelier:
         ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         base = git("rev-parse", "HEAD", cwd=repo).strip()
         base_branch = git("branch", "--show-current", cwd=repo).strip()
-        folder = self.worktree(project, ident, TASK_WORK)
+        folder = self.worktree(project, ident, TASK_WORK, self._free_slot())
         first = task.strip().splitlines()[0]
         entry = {"id": ident, "project": project, "task": task.strip(),
                  "title": first[:60] + ("…" if len(first) > 60 else ""), "branch": f"atelier/{ident}",
@@ -423,7 +451,7 @@ class Atelier:
         return {"id": task["id"], "project": task["project"], "task": task["task"], "title": task["title"],
                 "branch": task["branch"], "base_branch": task["base_branch"], "running": running,
                 "terminal": task.get("terminal") if running else None, "commits": commits,
-                "changes": len(status.splitlines())}
+                "changes": len(status.splitlines()), "tests": self.projects.run_view("task:" + task["id"])}
 
     def close_terminal(self, ident):
         terminal = self.terminals.pop(ident)
@@ -516,6 +544,9 @@ def handler_for(atelier):
                     return self.send(200, {**agent.summary_view(), "events": agent.events})
                 if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] == "diff":
                     return self.send(200, {"diff": atelier.task_diff(parts[2])})
+                if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] == "tests":
+                    atelier.tasks[parts[2]]
+                    return self.send(200, {"output": atelier.projects.output_of("task:" + parts[2])})
                 if len(parts) == 4 and parts[:2] == ["api", "agent"] and parts[3] == "diff":
                     return self.send(200, {"diff": atelier.diff(parts[2])})
             except KeyError:
@@ -530,15 +561,21 @@ def handler_for(atelier):
                 if parts == ["api", "tasks"]:
                     body = self.body()
                     return self.send(200, atelier.start_task(body.get("task", ""), body.get("project", "LaMenace")))
-                if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] in ("resume", "discard"):
+                if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] in ("resume", "discard", "tests"):
                     if parts[3] == "resume":
                         return self.send(200, atelier.resume_task(parts[2]))
+                    if parts[3] == "tests":
+                        atelier.run_task_tests(parts[2])
+                        return self.send(200, atelier.task_view(atelier.tasks[parts[2]]))
                     atelier.discard_task(parts[2])
                     return self.send(200, {"ok": True})
                 if parts == ["api", "terminals"]:
                     return self.send(200, atelier.open_terminal(self.body().get("kind")).view())
                 if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "close":
                     atelier.close_terminal(parts[2])
+                    return self.send(200, {"ok": True})
+                if len(parts) == 4 and parts[:2] == ["api", "terminal"] and parts[3] == "seen":
+                    atelier.terminals[parts[2]].acknowledge()
                     return self.send(200, {"ok": True})
                 if len(parts) == 4 and parts[:2] == ["api", "project"]:
                     projects, name = atelier.projects, parts[2]
