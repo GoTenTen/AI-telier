@@ -36,6 +36,10 @@ Chaque session te pose ses questions dans son panneau.
   Claude ne demande qu'une fois par dossier si tu lui fais confiance ;
   réponds oui (c'est une copie de ton projet).
 - **Changements** : ce que la tâche a fait depuis son départ.
+- **Temps** : chaque panneau affiche le temps de travail de Claude (le
+  temps où il a vraiment travaillé, pauses comprises d'une fois sur
+  l'autre) ; au survol, depuis quand la tâche est lancée. Les agents
+  locaux affichent leur durée. La liste « Ouvert » les montre aussi.
 - **Pause** ferme la session ; la copie et la conversation restent. Un clic
   sur la tâche dans « Ouvert » la reprend là où elle en était, même après
   avoir redémarré l'Atelier.

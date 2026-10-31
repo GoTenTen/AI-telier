@@ -504,15 +504,27 @@ class Atelier:
         return {"id": task["id"], "project": task["project"], "task": task["task"], "title": task["title"],
                 "branch": task["branch"], "base_branch": task["base_branch"], "running": running,
                 "terminal": task.get("terminal") if running else None, "commits": commits,
-                "changes": len(status.splitlines()), "tests": self.projects.run_view("task:" + task["id"])}
+                "changes": len(status.splitlines()), "tests": self.projects.run_view("task:" + task["id"]),
+                "worked": round(task.get("worked", 0) + (terminal.worked if terminal is not None else 0)),
+                "elapsed": round(time.time() - task["created"])}
+
+    def _bank_work(self, terminal):
+        """A task's session is closing: keep the time it worked."""
+        task = self.tasks.get(terminal.task or "")
+        if task is not None and task.get("terminal") == terminal.id:
+            task["worked"] = task.get("worked", 0) + terminal.worked
+            task["terminal"] = None
+            self._save_tasks()
 
     def close_terminal(self, ident):
         terminal = self.terminals.pop(ident)
         terminal.close()
+        self._bank_work(terminal)
 
     def close_all(self):
         for terminal in list(self.terminals.values()):
             terminal.close()
+            self._bank_work(terminal)
         self.terminals.clear()
 
     def change_settings(self, changes):

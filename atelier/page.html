@@ -228,6 +228,16 @@ function place(panel, beforeAgents) {
   cols.insertBefore(panel, beforeAgents ? cols.querySelector(".agent") : null);
 }
 
+// 45 s, 3 min 20, 12 min, 1 h 05
+function duration(seconds) {
+  seconds = Math.max(0, Math.round(seconds || 0));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 10) return `${minutes} min ${String(seconds % 60).padStart(2, "0")}`;
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
+}
+
 function shortModel(name) {
   // hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M -> Ornith-1.5-9B · Q5_K_M
   const [path, tag] = name.split(":");
@@ -289,6 +299,7 @@ function terminalPanel(info) {
   panel.className = "panel term";
   panel.id = "t-" + info.id;
   panel.innerHTML = `<div class="head"><span class="dot ok"></span><b></b><span class="grow"></span>
+    <span class="chip time" title="Temps de travail"></span>
     <span class="live"></span><button class="small danger">Fermer</button></div><div class="screen"></div>`;
   panel.querySelector("b").textContent = info.title;
   if (info.task) {
@@ -413,6 +424,11 @@ function drawWaiting(state) {
     const entry = terms[t.id];
     if (entry) {
       entry.panel.classList.toggle("waiting", t.waiting);
+      const task = t.task ? tasksById[t.task] : null;
+      const time = entry.panel.querySelector(".chip.time");
+      time.textContent = duration(task ? task.worked : t.worked);
+      time.title = task ? `Temps de travail de Claude sur cette tâche ; lancée il y a ${duration(task.elapsed)}`
+                        : "Temps de travail de cette session";
       entry.panel.querySelector(".head .dot").className = "dot " + (t.waiting ? "wait" : t.working ? "run" : t.alive ? "ok" : "bad");
     }
     if (!t.waiting) continue;
@@ -442,15 +458,16 @@ function drawSessions(state) {
   const byTerminal = Object.fromEntries((state.terminals || []).map(t => [t.id, t]));
   const look = (t, idle) => t && t.waiting ? { dot: "wait", tag: "t'attend", wait: true }
     : t && t.working ? { dot: "run", tag: "travaille" } : idle;
+  const timed = (item, seconds) => ({ ...item, tag: item.tag ? `${item.tag} · ${duration(seconds)}` : duration(seconds) });
   const items = [
-    ...(state.tasks || []).map(t => ({ name: t.title, open: () => openTask(t),
+    ...(state.tasks || []).map(t => timed({ name: t.title, open: () => openTask(t),
       ...look(byTerminal[t.terminal], t.running
         ? { dot: "ok", tag: t.commits ? `${t.commits} commit${t.commits > 1 ? "s" : ""}` : "ouverte" }
-        : { dot: "", tag: "en pause" }) })),
-    ...(state.terminals || []).filter(t => !t.task).map(t => ({ id: "t-" + t.id, name: t.title,
-      ...look(t, { dot: t.alive ? "ok" : "bad", tag: t.kind === "claude" ? (choices.claude_model[t.model] || "") : "" }) })),
-    ...state.agents.map(a => ({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
-      tag: labels[a.status] || a.status })),
+        : { dot: "", tag: "en pause" }) }, t.worked)),
+    ...(state.terminals || []).filter(t => !t.task).map(t => timed({ id: "t-" + t.id, name: t.title,
+      ...look(t, { dot: t.alive ? "ok" : "bad", tag: "" }) }, t.worked)),
+    ...state.agents.map(a => timed({ id: "a-" + a.id, dot: dots[a.status], name: a.task.split("\n")[0],
+      tag: labels[a.status] || a.status }, a.elapsed)),
   ];
   $("count").textContent = items.length;
   list.innerHTML = items.length ? "" : `<div class="muted">Rien pour l'instant.</div>`;
@@ -551,6 +568,7 @@ async function refresh() {
     col.querySelector(".head .dot").className = "dot " + dots[agent.status];
     col.querySelector(".meta").innerHTML =
       `<span class="chip ${agent.status}">${labels[agent.status] || agent.status}</span>
+       <span class="chip" title="Durée">${duration(agent.elapsed)}</span>
        <span class="chip">${agent.speed} tok/s</span><span class="chip">${agent.steps} / ${agent.max_steps} étapes</span>`;
     if ((seen[agent.id] || 0) < agent.events) {
       const detail = await api(`/api/agent/${agent.id}`);

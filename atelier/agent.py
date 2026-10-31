@@ -200,6 +200,7 @@ class Agent:
         self.seconds = 0.0
         self.steps = 0
         self.started = None
+        self.finished = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
 
@@ -234,6 +235,18 @@ class Agent:
         return str(result)[:OUTPUT_LIMIT]
 
     def run(self):
+        try:
+            self._run()
+        finally:
+            self.finished = time.time()
+
+    def elapsed(self):
+        """Seconds from its start to its end, or to now while it runs."""
+        if self.started is None:
+            return 0.0
+        return (self.finished or time.time()) - self.started
+
+    def _run(self):
         self.status = "running"
         self.started = time.time()
         self.event("status", "started")
@@ -284,4 +297,4 @@ class Agent:
     def summary_view(self):
         return {"id": self.id, "task": self.task, "status": self.status, "summary": self.summary,
                 "steps": self.steps, "tokens": self.tokens, "speed": round(self.speed, 1),
-                "events": len(self.events), "max_steps": self.max_steps}
+                "events": len(self.events), "max_steps": self.max_steps, "elapsed": round(self.elapsed())}

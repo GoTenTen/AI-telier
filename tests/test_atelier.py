@@ -110,6 +110,17 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.tokens, 20)
         self.assertAlmostEqual(agent.speed, 20.0)
         self.assertTrue(os.path.exists(os.path.join(self.ws.root, "out.txt")))
+        # Its duration stops with it.
+        self.assertIsNotNone(agent.finished)
+        took = agent.elapsed()
+        self.assertGreaterEqual(took, 0)
+        time.sleep(0.05)
+        self.assertEqual(agent.elapsed(), took)
+        self.assertEqual(agent.summary_view()["elapsed"], round(took))
+
+    def test_no_duration_before_it_starts(self):
+        agent = Agent("a0", "x", self.ws, scripted())
+        self.assertEqual(agent.elapsed(), 0.0)
 
     def test_tool_errors_go_back_to_the_model(self):
         agent = Agent("a2", "t", self.ws, scripted(
@@ -351,17 +362,24 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual((view["commits"], view["changes"]), (1, 1))
 
         # Closing the panel pauses the task; resuming continues its conversation.
+        self.atelier.terminals[first["terminal"]].worked = 30.0
         self.call(f"/api/terminal/{first['terminal']}/close", {})
         view = [t for t in self.call("/api/state")["tasks"] if t["id"] == first["id"]][0]
         self.assertFalse(view["running"])
+        self.assertEqual(view["worked"], 30, "its work time is kept while paused")
+        self.assertGreaterEqual(view["elapsed"], 0)
         resumed = self.call(f"/api/task/{first['id']}/resume", {})
         self.assertTrue(resumed["running"])
+        self.atelier.terminals[resumed["terminal"]].worked = 5.0
+        view = [t for t in self.call("/api/state")["tasks"] if t["id"] == first["id"]][0]
+        self.assertEqual(view["worked"], 35, "and added to after a resume")
         self.assertIn("--continue", ptys[-1].argv)
         self.assertNotIn("Add a shop basket\nwith two slots", ptys[-1].argv)
 
         # A restarted Atelier finds its tasks again, paused.
         again = app.Atelier(self.atelier.config)
         self.assertEqual(set(again.tasks), {first["id"], second["id"]})
+        self.assertEqual(again.task_view(again.tasks[first["id"]])["worked"], 30, "kept across a restart")
         self.assertFalse(again.task_view(again.tasks[first["id"]])["running"])
 
         # Its own tests run in its own copy.
@@ -533,6 +551,16 @@ class WaitingTests(unittest.TestCase):
         view = self.terminal.view()
         self.assertIn("working", view)
         self.assertIn("waiting", view)
+        self.assertIn("worked", view)
+
+    def test_work_time_counts_output_but_not_long_silences(self):
+        from unittest import mock
+        t = self.terminal
+        t.worked, t.last_output = 0.0, 0.0
+        for now in (100, 101, 102.5, 110, 111):  # a pause of 7.5 s between 102.5 and 110
+            with mock.patch.object(terminals.time, "time", return_value=now):
+                t._emit("x")
+        self.assertAlmostEqual(t.worked, 2.5 + 1)
 
 
 class ProjectTests(unittest.TestCase):

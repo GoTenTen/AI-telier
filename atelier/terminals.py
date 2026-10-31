@@ -58,6 +58,7 @@ class Terminal:
         self.task = None  # the task it works on, if any
         self.last_output = self.last_input = self.seen = self.ended = 0.0
         self.burst = None  # when output started again after your last keystroke
+        self.worked = 0.0  # seconds spent working, all bursts together
         if spawn is None:
             from winpty import PtyProcess
             spawn = PtyProcess.spawn
@@ -84,6 +85,8 @@ class Terminal:
         now = time.time()
         if self.burst is None:
             self.burst = now
+        if now - self.last_output < QUIET:
+            self.worked += now - self.last_output
         self.last_output = now
         with self.lock:
             self.buffer = (self.buffer + data)[-REPLAY_LIMIT:]
@@ -138,7 +141,7 @@ class Terminal:
         working, waiting = self.activity()
         return {"id": self.id, "title": self.title, "alive": self.alive, "kind": self.kind,
                 "model": self.model, "effort": self.effort, "task": self.task,
-                "working": working, "waiting": waiting}
+                "working": working, "waiting": waiting, "worked": round(self.worked)}
 
 
 # --- WebSocket, the bare minimum of RFC 6455 the page needs ---------------
