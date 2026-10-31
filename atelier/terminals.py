@@ -106,7 +106,10 @@ class Terminal:
         self.last_input = self.seen = time.time()
         self.burst = None
         if self.alive:
-            self.process.write(data)
+            try:
+                self.process.write(data)
+            except (EOFError, OSError):  # keys typed as the session closes
+                pass
 
     def resize(self, cols, rows):
         if self.alive and cols > 0 and rows > 0:
