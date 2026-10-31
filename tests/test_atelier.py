@@ -392,6 +392,50 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("error", self.call("/api/task/nope/resume", {}))
         self.assertIn("error", self.call("/api/tasks", {"task": " ", "project": "Demo"}))
 
+    def test_tasks_take_pasted_images(self):
+        import base64
+        claude = os.path.join(self.dir, "claude.exe")
+        open(claude, "w").close()
+        self.atelier.config["claude"] = claude
+        fake = FakePty()
+        self.atelier.terminal_spawn = lambda argv, cwd, env, dimensions: fake.start(argv, env, dimensions)
+        png = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        jpeg = b"\xff\xd8\xff\xe0" + b"pixels"
+        images = [{"data": "data:image/png;base64," + base64.b64encode(png).decode()},
+                  {"data": base64.b64encode(jpeg).decode()}]
+        task = self.call("/api/tasks", {"task": "Make the shop look like this", "project": "Demo", "images": images})
+        folder = os.path.join(os.path.dirname(app.TASK_WORK), "images", task["id"])
+        saved = [os.path.join(folder, "image-1.png"), os.path.join(folder, "image-2.jpg")]
+        self.assertEqual([open(p, "rb").read() for p in saved], [png, jpeg])
+        self.assertFalse(os.path.commonpath([folder, os.path.join(app.TASK_WORK, "tache-1")]) ==
+                         os.path.join(app.TASK_WORK, "tache-1"), "never inside the copy: never committed")
+        self.assertEqual(fake.argv[fake.argv.index("--add-dir") + 1], folder, "Claude may read them without asking")
+        for path in saved:
+            self.assertIn(path, fake.argv[-1], "the first message lists them")
+        self.assertTrue(fake.argv[-1].startswith("Make the shop look like this"))
+
+        # Resuming keeps access to them, without sending the task again.
+        self.call(f"/api/terminal/{task['terminal']}/close", {})
+        self.call(f"/api/task/{task['id']}/resume", {})
+        self.assertIn("--add-dir", fake.argv)
+        self.assertIn("--continue", fake.argv)
+
+        self.call(f"/api/task/{task['id']}/discard", {})
+        self.assertFalse(os.path.exists(folder), "deleted with the task")
+
+        # Refused before anything is made.
+        bad = [
+            ([{"data": base64.b64encode(b"MZ not a picture").decode()}], "PNG"),
+            ([{"data": "%%%"}], "could not be read"),
+            ([{"data": base64.b64encode(png).decode()}] * 11, "at most"),
+            ([{"data": base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * (10 * 1024 * 1024)).decode()}], "10 MB"),
+        ]
+        for images, message in bad:
+            result = self.call("/api/tasks", {"task": "x", "project": "Demo", "images": images})
+            self.assertIn(message, result.get("error", ""))
+        self.assertEqual(self.call("/api/state")["tasks"], [])
+        self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
+
     def test_project_card(self):
         self.atelier.projects._rojo_answers = lambda: False
         self.atelier.projects._studio_open = lambda: True

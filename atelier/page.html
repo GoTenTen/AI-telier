@@ -108,6 +108,12 @@
   dialog select { width: 100%; margin-top: 10px; }
   pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre;
              background: var(--screen); padding: 10px; border-radius: 8px; }
+  .shots { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .shots:empty { display: none; }
+  .shot { position: relative; }
+  .shot img { height: 72px; max-width: 160px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+  .shot button { position: absolute; top: 3px; right: 3px; padding: 0 6px; font-size: 12px; line-height: 18px; }
+  dialog.dragging { border-color: var(--accent); }
   .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 </style>
 </head>
@@ -177,8 +183,12 @@
   <div class="muted">Claude Code s'en charge dans sa propre copie du projet, sur sa propre branche : lance-en
     plusieurs, elles avancent en même temps sans se gêner. Donne-leur des fichiers différents.</div>
   <select id="taskProject"></select>
-  <textarea id="taskText" placeholder="Ce qu'il faut faire. Claude te posera ses questions dans son panneau."></textarea>
-  <div class="row"><button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
+  <textarea id="taskText" placeholder="Ce qu'il faut faire. Claude te posera ses questions dans son panneau.&#10;&#10;Des images ? Colle-les ici (Ctrl+V) ou glisse-les dans cette fenêtre."></textarea>
+  <div class="shots" id="taskShots"></div>
+  <div class="row"><button id="taskAttach">Joindre une image</button>
+    <input type="file" id="taskFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+    <span class="grow"></span>
+    <button id="taskCancel">Annuler</button><button class="primary" id="taskGo">Lancer</button></div>
 </dialog>
 <dialog id="diffDialog"><h3 id="diffTitle">Changements</h3><pre class="diff" id="diffText"></pre>
   <div class="row"><button id="closeDiff">Fermer</button></div></dialog>
@@ -574,10 +584,52 @@ $("quit").onclick = async () => {
 };
 $("new").onclick = () => $("newDialog").showModal();
 $("newTask").onclick = () => { $("taskDialog").showModal(); $("taskText").focus(); };
+// Images for a new task: pasted, dropped or picked, shown as thumbnails,
+// sent with the task. Claude gets them as files to look at.
+let shots = [];
+function drawShots() {
+  const box = $("taskShots");
+  box.innerHTML = "";
+  shots.forEach((shot, index) => {
+    const item = document.createElement("div");
+    item.className = "shot";
+    item.innerHTML = `<img alt=""><button title="Retirer">×</button>`;
+    item.querySelector("img").src = shot;
+    item.querySelector("button").onclick = () => { shots.splice(index, 1); drawShots(); };
+    box.appendChild(item);
+  });
+}
+function addShots(files) {
+  for (const file of files) {
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) continue;
+    if (shots.length >= 10) { alert("10 images au plus par tâche."); return; }
+    if (file.size > 10 * 1024 * 1024) { alert("Cette image fait plus de 10 Mo."); continue; }
+    const reader = new FileReader();
+    reader.onload = () => { shots.push(reader.result); drawShots(); };
+    reader.readAsDataURL(file);
+  }
+}
+$("taskDialog").addEventListener("paste", event => {
+  const files = [...(event.clipboardData || {}).items || []].filter(i => i.kind === "file").map(i => i.getAsFile());
+  if (files.some(f => f && f.type.startsWith("image/"))) { event.preventDefault(); addShots(files.filter(Boolean)); }
+});
+$("taskDialog").addEventListener("dragover", event => { event.preventDefault(); $("taskDialog").classList.add("dragging"); });
+$("taskDialog").addEventListener("dragleave", () => $("taskDialog").classList.remove("dragging"));
+$("taskDialog").addEventListener("drop", event => {
+  event.preventDefault();
+  $("taskDialog").classList.remove("dragging");
+  addShots(event.dataTransfer.files);
+});
+$("taskAttach").onclick = () => $("taskFile").click();
+$("taskFile").onchange = () => { addShots($("taskFile").files); $("taskFile").value = ""; };
 $("taskCancel").onclick = () => $("taskDialog").close();
 $("taskGo").onclick = async () => {
-  const result = await api("/api/tasks", { task: $("taskText").value, project: $("taskProject").value });
+  $("taskGo").disabled = true;
+  const result = await api("/api/tasks", { task: $("taskText").value, project: $("taskProject").value,
+                                           images: shots.map(data => ({ data })) });
+  $("taskGo").disabled = false;
   if (result.error) { alert(result.error); return; }
+  shots = []; drawShots();
   $("taskText").value = "";
   $("taskDialog").close();
   await refresh();

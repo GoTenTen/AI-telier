@@ -28,8 +28,13 @@ panneau, dans **sa propre copie** du projet et sur **sa propre branche**
 avancent en même temps sans se gêner (donne-leur des fichiers différents).
 Chaque session te pose ses questions dans son panneau.
 
-- La première fois, chaque tâche demande si tu fais confiance à son
-  dossier : réponds oui (c'est une copie de ton projet).
+- **Images** : colle-les dans la fenêtre « Nouvelle tâche » (Ctrl+V),
+  glisse-les dedans, ou « Joindre une image » (10 au plus, PNG, JPEG, GIF,
+  WebP). Claude les regarde ; elles restent hors de la copie du projet,
+  donc jamais commitées, et partent avec la tâche quand tu la supprimes.
+- Les tâches réutilisent quelques dossiers fixes (`tache-1`, `tache-2`…) :
+  Claude ne demande qu'une fois par dossier si tu lui fais confiance ;
+  réponds oui (c'est une copie de ton projet).
 - **Changements** : ce que la tâche a fait depuis son départ.
 - **Pause** ferme la session ; la copie et la conversation restent. Un clic
   sur la tâche dans « Ouvert » la reprend là où elle en était, même après
@@ -38,7 +43,7 @@ Chaque session te pose ses questions dans son panneau.
 - Rien ne va dans `main` ni sur GitHub tout seul : quand une tâche est
   prête, demande à Claude (session libre) de relire et de fusionner sa
   branche.
-- Les copies des tâches sont dans `%LOCALAPPDATA%\Atelier` (hors du
+- Les copies des tâches sont dans `.atelier` de ton profil (hors du
   dossier de l'Atelier, sinon Claude y lirait les consignes du chef
   d'orchestre) ; `uninstall.py` les enlève aussi.
 - Chaque session compte sur ton abonnement Claude, comme une session

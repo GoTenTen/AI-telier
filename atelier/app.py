@@ -6,6 +6,8 @@ a project is one git branch per agent, atelier/<id>, which uninstall.py
 removes along with the working copies.
 """
 
+import base64
+import binascii
 import json
 import os
 import shutil
@@ -348,6 +350,41 @@ class Atelier:
             json.dump([{k: v for k, v in t.items() if k != "terminal"} for t in self.tasks.values()],
                       handle, ensure_ascii=False, indent=1)
 
+    # Images pasted into the new task window: kept next to the tasks' copies,
+    # never inside one, so they cannot end up committed.
+    IMAGE_KINDS = [(b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF8", "gif")]
+    IMAGE_LIMIT = 10 * 1024 * 1024
+    IMAGE_COUNT = 10
+
+    @classmethod
+    def decode_images(cls, images):
+        """[(bytes, extension)] from the page's base64 images, or ValueError."""
+        if not images:
+            return []
+        if not isinstance(images, list) or len(images) > cls.IMAGE_COUNT:
+            raise ValueError(f"at most {cls.IMAGE_COUNT} images")
+        decoded = []
+        for image in images:
+            data = image.get("data", "") if isinstance(image, dict) else ""
+            data = data.split(",", 1)[1] if data.startswith("data:") else data
+            try:
+                raw = base64.b64decode(data, validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError("an image could not be read")
+            if len(raw) > cls.IMAGE_LIMIT:
+                raise ValueError("an image is over 10 MB")
+            kind = next((ext for magic, ext in cls.IMAGE_KINDS if raw.startswith(magic)), None)
+            if kind is None and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                kind = "webp"
+            if kind is None:
+                raise ValueError("only PNG, JPEG, GIF and WebP images")
+            decoded.append((raw, kind))
+        return decoded
+
+    @staticmethod
+    def images_folder(ident):
+        return os.path.join(os.path.dirname(TASK_WORK), "images", ident)
+
     def _task_session(self, task, resume):
         brief = (f"You work on one task in your own git working copy, on branch {task['branch']}, "
                  f"started from {task['base_branch'] or task['base']}. Other sessions work on other tasks "
@@ -355,9 +392,14 @@ class Atelier:
                  "following the project's rules. Never merge into another branch and never push: the "
                  "user decides that. Speak French to the user.")
         extra = ["--continue"] if resume else []
+        if task.get("images"):  # readable without asking: they belong to the task
+            extra = ["--add-dir", self.images_folder(task["id"]), *extra]
         argv = self.claude_argv("--append-system-prompt", brief, "-n", task["title"], *extra)
         if not resume:
-            argv.append(task["task"])
+            message = task["task"]
+            if task.get("images"):
+                message += "\n\nAttached images (look at each one):\n" + "\n".join("- " + i for i in task["images"])
+            argv.append(message)
         terminal = self.open_terminal("claude", cwd=task["folder"], argv=argv, title=task["title"])
         terminal.task = task["id"]
         task["terminal"] = terminal.id
@@ -383,11 +425,12 @@ class Atelier:
             raise ValueError("no tests for " + task["project"])
         return self.projects.run_tests_at("task:" + ident, task["folder"], command)
 
-    def start_task(self, task, project="LaMenace"):
+    def start_task(self, task, project="LaMenace", images=None):
         if project not in self.config["projects"]:
             raise ValueError("unknown project: " + project)
         if not task or not task.strip():
             raise ValueError("a task is needed")
+        pictures = self.decode_images(images)
         self.claude_argv()  # Claude Code missing: say so before making a copy
         repo = self.config["projects"][project]["path"]
         ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
@@ -398,6 +441,15 @@ class Atelier:
         entry = {"id": ident, "project": project, "task": task.strip(),
                  "title": first[:60] + ("…" if len(first) > 60 else ""), "branch": f"atelier/{ident}",
                  "base": base, "base_branch": base_branch, "folder": folder, "created": time.time()}
+        if pictures:
+            where = self.images_folder(ident)
+            os.makedirs(where, exist_ok=True)
+            entry["images"] = []
+            for number, (raw, kind) in enumerate(pictures, 1):
+                path = os.path.join(where, f"image-{number}.{kind}")
+                with open(path, "wb") as handle:
+                    handle.write(raw)
+                entry["images"].append(path)
         with self.lock:
             self.tasks[ident] = entry
         self._save_tasks()
@@ -438,6 +490,7 @@ class Atelier:
             git("branch", "-D", task["branch"], cwd=repo)
         except RuntimeError:
             pass
+        shutil.rmtree(self.images_folder(ident), ignore_errors=True)
         self._save_tasks()
 
     def task_view(self, task):
@@ -560,7 +613,8 @@ def handler_for(atelier):
             try:
                 if parts == ["api", "tasks"]:
                     body = self.body()
-                    return self.send(200, atelier.start_task(body.get("task", ""), body.get("project", "LaMenace")))
+                    return self.send(200, atelier.start_task(body.get("task", ""), body.get("project", "LaMenace"),
+                                                             body.get("images")))
                 if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] in ("resume", "discard", "tests"):
                     if parts[3] == "resume":
                         return self.send(200, atelier.resume_task(parts[2]))
