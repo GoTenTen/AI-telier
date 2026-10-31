@@ -399,7 +399,7 @@ class Atelier:
             message = task["task"]
             if task.get("images"):
                 message += "\n\nAttached images (look at each one):\n" + "\n".join("- " + i for i in task["images"])
-            argv.append(message)
+            argv += ["--", message]  # "--add-dir" takes several folders: it would swallow the task
         terminal = self.open_terminal("claude", cwd=task["folder"], argv=argv, title=task["title"])
         terminal.task = task["id"]
         task["terminal"] = terminal.id

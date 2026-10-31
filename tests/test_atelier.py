@@ -329,7 +329,7 @@ class AtelierTests(unittest.TestCase):
             self.assertIn("--append-system-prompt", fake.argv)
             self.assertIn(task["branch"], fake.argv[fake.argv.index("--append-system-prompt") + 1])
             self.assertNotIn("--continue", fake.argv)
-        self.assertEqual(ptys[0].argv[-1], "Add a shop basket\nwith two slots", "the task is the first message")
+        self.assertEqual(ptys[0].argv[-2:], ["--", "Add a shop basket\nwith two slots"], "the task is the first message")
         state = self.call("/api/state")
         self.assertEqual({t["id"] for t in state["tasks"]}, {first["id"], second["id"]})
         self.assertEqual({t["task"] for t in state["terminals"]}, {first["id"], second["id"]})
@@ -410,6 +410,9 @@ class AtelierTests(unittest.TestCase):
         self.assertFalse(os.path.commonpath([folder, os.path.join(app.TASK_WORK, "tache-1")]) ==
                          os.path.join(app.TASK_WORK, "tache-1"), "never inside the copy: never committed")
         self.assertEqual(fake.argv[fake.argv.index("--add-dir") + 1], folder, "Claude may read them without asking")
+        # "--add-dir" takes any number of folders: without the separator it
+        # swallowed the task, and the session started with nothing to do (31/10).
+        self.assertEqual(fake.argv[-2], "--")
         for path in saved:
             self.assertIn(path, fake.argv[-1], "the first message lists them")
         self.assertTrue(fake.argv[-1].startswith("Make the shop look like this"))
