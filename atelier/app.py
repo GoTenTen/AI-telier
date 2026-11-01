@@ -68,13 +68,16 @@ DELEGATE = (
     "discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, "
     "one at a time: the others wait their turn. Claude subagents (the Agent tool) spend the user's paid "
     "quota: delegate to local agents first. "
-    "Give each one ONE small, precise piece of work: the one or two files to read and change, the expected "
-    "result, and how to check it (it can run the project's tests). Write its instructions in English. "
-    "Queue several on different files. Commit your own work before spawning one: it starts from your "
-    "branch's last commit. When one is done, read agent_diff; if it is right, bring it in with "
+    "One local agent per major feature, in single file: never two at once. Spawn the next one only once "
+    "the previous one is done, reviewed and merged (or discarded), so each starts from the last result and "
+    "the history reads one feature after another. Give each a title of 3 to 6 words naming its feature: "
+    "the user reads it on the agent's column. Give each ONE precise piece of work: the files to read and "
+    "change, the expected result, and how to check it (it can run the project's tests). Write its "
+    "instructions in English. Commit your own work before spawning one: it starts from your branch's last "
+    "commit. When one is done, read agent_diff; if it is right, bring it in with "
     "`git merge --no-edit atelier/<its id>`, then discard_agent; if it is wrong, discard it and do that "
     "piece yourself. Use a Claude subagent only for a piece a local agent failed at, or one too big or too "
-    "subtle for a small model. In your final report, say which pieces the local agents did.")
+    "subtle for a small model. In your final report, list the local agents by title and say what each did.")
 PROJECT_NAME = re.compile(r"^[\w][\w .'-]{0,39}$")
 
 
@@ -372,9 +375,12 @@ class Atelier:
         chosen = self.config["settings"].get("project", "")
         return chosen if chosen in projects else next(iter(projects), None)
 
-    def spawn(self, task, project=None, parent=None):
+    TITLE_LIMIT = 60
+
+    def spawn(self, task, project=None, parent=None, title=None):
         """A local agent. With a parent (a task's id) it works for that task:
-        from its branch, and that task's session reviews and merges it."""
+        from its branch, and that task's session reviews and merges it. Its
+        title is what its column shows; without one, the task's first line."""
         source = None
         if parent:
             if parent not in self.tasks:
@@ -394,6 +400,7 @@ class Atelier:
         agent = OpenCodeAgent(ident, task.strip(), workspace, self.opencode, env, "local/agent",
                               helper=self.helper, on_change=self.save, limit=minutes * 60)
         agent.project, agent.parent = project, parent
+        agent.title = (str(title or "").strip() or task.strip().splitlines()[0])[:self.TITLE_LIMIT]
         with self.lock:
             self.agents[ident] = agent
         threading.Thread(target=self._run, args=(agent,), daemon=True).start()
@@ -420,7 +427,7 @@ class Atelier:
     @staticmethod
     def agent_view(agent):
         return {**agent.summary_view(), "project": getattr(agent, "project", ""),
-                "parent": getattr(agent, "parent", None)}
+                "parent": getattr(agent, "parent", None), "title": getattr(agent, "title", "")}
 
     def diff(self, ident):
         agent = self.agents[ident]
@@ -927,7 +934,8 @@ def handler_for(atelier):
                     return self.send(200, {"ok": True})
                 if parts == ["api", "agents"]:
                     body = self.body()
-                    agent = atelier.spawn(body.get("task", ""), body.get("project"), body.get("parent"))
+                    agent = atelier.spawn(body.get("task", ""), body.get("project"), body.get("parent"),
+                                          body.get("title"))
                     return self.send(200, atelier.agent_view(agent))
                 if len(parts) == 4 and parts[:2] == ["api", "agent"]:
                     if parts[3] == "stop":

@@ -340,10 +340,12 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(state["agents"], [])
 
     def test_agent_works_on_its_own_branch(self):
-        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo", "title": "Made file"})
+        self.assertEqual(agent["title"], "Made file")
         self.wait(agent["id"])
         done = self.call(f"/api/agent/{agent['id']}")
         self.assertEqual(done["status"], "done")
+        self.assertEqual(self.call("/api/state")["agents"][0]["title"], "Made file")
         branch = f"atelier/{agent['id']}"
         self.assertIn(branch, git("branch", "--list", branch, cwd=self.repo))
         self.assertIn("made.txt", git("show", "--stat", branch, cwd=self.repo))
@@ -692,6 +694,8 @@ class AtelierTests(unittest.TestCase):
         brief = argv[argv.index("--append-system-prompt") + 1]
         self.assertIn("spawn_agent", brief)
         self.assertIn("paid quota", brief)
+        self.assertIn("single file: never two at once", brief, "one feature after another")
+        self.assertIn("title", brief)
         self.assertEqual(argv[-2:], ["--", "Build the shop"], "the task is still its first message")
 
         # Its agents start from its branch: what it committed, they have.
@@ -894,6 +898,18 @@ class AgentSetupTests(unittest.TestCase):
         self.assertGreaterEqual(second.started, first.finished - 0.5, "it started once the first had finished")
         self.assertEqual(os.path.realpath(first.workspace.root),
                          os.path.realpath(os.path.join(app.WORK, first.id)))
+
+    def test_each_agent_has_a_title(self):
+        scenario(self.dir, *[[text("ok")]] * 3)
+        named = self.atelier.spawn("Write src/shared/NumberFormat.luau", "Notes", title="  Number labels  ")
+        unnamed = self.atelier.spawn("Fix the shop prices\nthen run the tests", "Notes")
+        long = self.atelier.spawn("x", "Notes", title="A" * 200)
+        self.wait_all([named.id, unnamed.id, long.id])
+        self.assertEqual(self.atelier.agent_view(named)["title"], "Number labels")
+        self.assertEqual(self.atelier.agent_view(unnamed)["title"], "Fix the shop prices", "else its first line")
+        self.assertEqual(len(self.atelier.agent_view(long)["title"]), app.Atelier.TITLE_LIMIT)
+        mcp = mcp_server.TOOLS[0]
+        self.assertEqual(mcp["inputSchema"]["required"], ["title", "task"])
 
     def test_the_agent_runs_where_its_copy_is(self):
         calls = scenario(self.dir, [text("ok")])
@@ -1286,8 +1302,9 @@ class McpTests(unittest.TestCase):
             self.assertNotIn("project", spawn["inputSchema"]["properties"], "the task's project")
             self.assertIn("merge", spawn["description"])
             self.assertIn("project", mcp_server.TOOLS[0]["inputSchema"]["properties"], "the full list is untouched")
-            mcp_server.run_tool("spawn_agent", {"task": "do it", "project": "Other"})
-            self.assertEqual(calls[-1], ("/api/agents", {"task": "do it", "parent": "t1"}))
+            self.assertEqual(spawn["inputSchema"]["required"], ["title", "task"], "every agent gets a title")
+            mcp_server.run_tool("spawn_agent", {"title": "Number labels", "task": "do it", "project": "Other"})
+            self.assertEqual(calls[-1], ("/api/agents", {"task": "do it", "title": "Number labels", "parent": "t1"}))
             self.assertEqual(mcp_server.run_tool("list_agents", {}), [{"id": "a1", "parent": "t1"}], "its own")
             self.assertIn("error", mcp_server.run_tool("start_task", {"task": "x"}))
             self.assertIn("error", mcp_server.run_tool("list_tasks", {}))

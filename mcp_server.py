@@ -17,15 +17,18 @@ ATELIER = "http://127.0.0.1:7878"
 TASK = None  # the task this server works for, with --task
 AGENT_TOOLS = {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"}
 
+TITLE = {"type": "string", "description": "a short title, 3 to 6 words, shown on the agent's column so the "
+                                        "user sees at a glance what it does"}
 TOOLS = [
     {"name": "spawn_agent",
      "description": "Start a local model agent (OpenCode) on one precise task, in its own git working copy "
                     "and branch (atelier/<id>). Agents run one at a time: later ones wait their turn. "
                     "Returns its id. The task should name the files, the expected result and how to check it.",
      "inputSchema": {"type": "object", "properties": {
+         "title": TITLE,
          "task": {"type": "string"},
          "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},
-         "required": ["task"]}},
+         "required": ["title", "task"]}},
     {"name": "start_task",
      "description": "Start a Claude Code session on one task, in its own git working copy and branch "
                     "(atelier/<id>), in a new panel of the Atelier, next to the others. Use it to run "
@@ -40,7 +43,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "task_diff", "description": "A task's commits and changes since it started.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
-    {"name": "list_agents", "description": "Every agent: id, task, status, steps, speed, how long it took.",
+    {"name": "list_agents", "description": "Every agent: id, title, task, status, speed, how long it took, "
+                                           "how many questions it asked Claude.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "agent_log", "description": "An agent's log: its reasoning, tool calls and their results.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
@@ -63,8 +67,8 @@ def tools():
         if spec["name"] == "spawn_agent":  # the project is the task's
             spec = {**spec, "description": spec["description"] + " It starts from your branch's last commit; "
                     "merge its branch (atelier/<id>) into yours once you have checked its diff.",
-                    "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}},
-                                    "required": ["task"]}}
+                    "inputSchema": {"type": "object", "properties": {"title": TITLE, "task": {"type": "string"}},
+                                    "required": ["title", "task"]}}
         shown.append(spec)
     return shown
 
@@ -86,8 +90,10 @@ def run_tool(name, args):
         return {"error": "unknown tool: " + name}
     if name == "spawn_agent":
         if TASK is not None:  # from this task's branch, for it
-            return call_atelier("/api/agents", {"task": args.get("task", ""), "parent": TASK})
-        return call_atelier("/api/agents", {"task": args.get("task", ""), "project": args.get("project")})
+            return call_atelier("/api/agents", {"task": args.get("task", ""), "title": args.get("title"),
+                                                "parent": TASK})
+        return call_atelier("/api/agents", {"task": args.get("task", ""), "title": args.get("title"),
+                                            "project": args.get("project")})
     if name == "start_task":
         return call_atelier("/api/tasks", {"task": args.get("task", ""), "project": args.get("project")})
     if name == "list_tasks":

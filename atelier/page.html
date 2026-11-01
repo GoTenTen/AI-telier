@@ -164,6 +164,7 @@
   dialog input[type=text] { width: 100%; font: inherit; color: var(--text); background: var(--bg);
                             border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
   dialog input[type=text]:focus { outline: none; border-color: var(--accent); }
+  #agentTitle { margin-top: 10px; }
   dialog .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--muted); }
   dialog .check input { accent-color: var(--accent); }
   pre.diff { max-height: 70vh; overflow: auto; font: 12px ui-monospace, Consolas, monospace; white-space: pre;
@@ -271,6 +272,7 @@
   <h3>Nouvel agent</h3>
   <div class="muted">Une tâche précise et petite marche mieux qu'une grande tâche floue.</div>
   <select id="project"></select>
+  <input type="text" id="agentTitle" maxlength="60" placeholder="Titre (facultatif) : ce qu'on verra sur sa colonne">
   <textarea id="task" placeholder="Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"></textarea>
   <div class="row"><button id="cancel">Annuler</button><button class="primary" id="go">Lancer</button></div>
 </dialog>
@@ -385,13 +387,14 @@ function column(agent) {
   col = document.createElement("section");
   col.className = "panel agent";
   col.id = "a-" + agent.id;
-  col.innerHTML = `<div class="head"><span class="dot"></span><b>Agent local</b><span class="grow"></span>
+  col.innerHTML = `<div class="head"><span class="dot"></span><b class="title"></b><span class="grow"></span>
       <span class="chip owner" hidden></span><span class="chip">${agent.id}</span></div>
     <div class="task"></div><div class="meta"></div>
     <div class="log"></div>
     <div class="actions"><button class="small" data-act="diff">Changements</button>
       <button class="small" data-act="stop">Arrêter</button><span class="grow"></span>
       <button class="small danger" data-act="discard">Supprimer</button></div>`;
+  col.querySelector(".title").textContent = agent.title || "Agent local";
   col.querySelector(".task").textContent = agent.task;
   if (agent.parent) {
     const owner = col.querySelector(".chip.owner");
@@ -597,7 +600,7 @@ function drawSessions(state) {
     ...(state.terminals || []).filter(t => !t.task).map(t => timed({ id: "t-" + t.id, name: t.title,
       ...look(t, { dot: t.alive ? "ok" : "bad", tag: "" }) }, t.worked)),
     ...state.agents.map(a => timed({ id: "a-" + a.id, dot: dots[a.status],
-      name: (a.parent ? "↳ " : "") + a.task.split("\n")[0], tag: labels[a.status] || a.status }, a.elapsed)),
+      name: (a.parent ? "↳ " : "") + (a.title || a.task.split("\n")[0]), tag: labels[a.status] || a.status }, a.elapsed)),
   ];
   $("count").textContent = items.length;
   list.innerHTML = items.length ? "" : `<div class="muted">Rien pour l'instant.</div>`;
@@ -926,9 +929,10 @@ $("cancel").onclick = () => $("newDialog").close();
 $("closeDiff").onclick = () => $("diffDialog").close();
 $("go").onclick = async () => {
   const task = $("task").value;
-  const result = await api("/api/agents", { task, project: $("project").value });
+  const result = await api("/api/agents", { task, title: $("agentTitle").value, project: $("project").value });
   if (result.error) { alert(result.error); return; }
   $("task").value = "";
+  $("agentTitle").value = "";
   $("newDialog").close();
   refresh();
 };

@@ -14,7 +14,7 @@ aucune expérience de Lua.
   les vraies tâches (une fonctionnalité, un écran, un correctif) : c'est le
   moyen de paralléliser qui marche. Plusieurs à la fois, sur des fichiers
   différents. `list_tasks`, `task_diff(id)` pour suivre et relire.
-- `spawn_agent(task, project)` : un agent **local** (gratuit) sur UNE tâche
+- `spawn_agent(title, task, project)` : un agent **local** (gratuit) sur UNE tâche
   précise, dans sa copie de travail `~/.atelier/agents/<id>` et sa branche
   `atelier/<id>`. Aux essais, il a réussi un module et sa suite de tests
   (2 fichiers) mais reste irrégulier. Quand il bloque, l'Atelier pose
@@ -37,8 +37,14 @@ disent.
   les tests du projet, et aucune autre commande).
 - Écris les consignes en anglais (le code et les commentaires du projet
   sont en anglais) ; parle au joueur en français.
-- Lance plusieurs agents sur des fichiers **différents**, pour que leurs
-  branches ne se marchent pas dessus.
+- **Un agent par fonctionnalité majeure, à la file indienne, jamais deux
+  à la fois.** Lance le suivant seulement quand le précédent est fini,
+  relu et fusionné (ou jeté) : chacun part du dernier résultat, et le
+  joueur garde une trace claire, une fonctionnalité après l'autre.
+- **Donne un titre à chaque agent** (`title`, 3 à 6 mots qui nomment sa
+  fonctionnalité) : le joueur le lit sur la colonne de l'agent et voit
+  d'un coup d'œil qui fait quoi. Dans ton compte rendu, cite les agents
+  par leur titre.
 
 ## Après un agent
 

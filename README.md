@@ -77,7 +77,11 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     session déjà ouverte, les deux menus en haut de son panneau changent son
     modèle et son effort sur le moment.
   - **Agents locaux** : l'effort, c'est le temps qu'un agent a avant
-    d'abandonner (bas 10 min, moyen 30, haut 60), puis **Nouvel agent**.
+    d'abandonner (bas 10 min, moyen 30, haut 60), puis **Nouvel agent**
+    (avec un titre, facultatif, affiché en haut de sa colonne). Claude, lui,
+    donne toujours un titre à ses agents et les lance à la file indienne :
+    un par fonctionnalité, le suivant quand le précédent est relu et
+    fusionné.
   - **En cours** : tout ce qui tourne ; un clic amène le panneau à l'écran.
     Le nombre de sessions qui t'attendent s'affiche sur l'onglet.
 - **Projets** :
