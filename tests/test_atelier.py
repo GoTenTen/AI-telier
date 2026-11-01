@@ -850,7 +850,8 @@ class AgentSetupTests(unittest.TestCase):
         self.assertEqual(config["model"], "local/agent")
         self.assertEqual(config["provider"]["local"]["options"]["baseURL"], "http://127.0.0.1:8080/v1")
         model = config["provider"]["local"]["models"]["agent"]
-        self.assertEqual(model["limit"]["context"], app.DEFAULTS["llama"]["context"])
+        self.assertEqual(model["limit"]["context"], app.DEFAULTS["llama"]["context"] * 4 // 5,
+                         "a margin: OpenCode counts behind llama.cpp")
         self.assertEqual(config["permission"]["bash"], {"*": "deny", "bash ./tools/test.sh": "allow"},
                          "the project's tests and no other command")
         self.assertEqual((config["permission"]["webfetch"], config["permission"]["external_directory"]),

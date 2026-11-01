@@ -321,8 +321,12 @@ class Atelier:
         if settings.get("serve"):  # a Roblox project (Rojo)
             notes.append(os.path.join(self.NOTES, "luau.md"))
         llama = self.config["llama"]
+        # OpenCode sums up the conversation as it nears this limit, but its
+        # count runs behind llama.cpp's: told the real size, it overflowed
+        # (42 482 tokens sent to a 40 960 context). Hence a fifth of margin.
+        context = int(llama["context"]) // max(1, int(llama["parallel"])) * 4 // 5
         model = {"name": self.backend.model, "tool_call": True, "reasoning": True,
-                 "limit": {"context": int(llama["context"]) // max(1, int(llama["parallel"])), "output": 16384}}
+                 "limit": {"context": context, "output": 16384}}
         config = {
             "$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
             "provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "Local",
