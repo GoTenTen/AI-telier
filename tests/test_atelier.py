@@ -938,7 +938,7 @@ class AgentSetupTests(unittest.TestCase):
 
         with mock.patch.object(app.subprocess, "run", fake_run):
             self.assertEqual(self.atelier.ask_claude("why nil?"), "Use index 1.\n")
-        self.assertEqual(seen["argv"], [claude, "-p", "--model", "sonnet"])
+        self.assertEqual(seen["argv"], [claude, "-p", "--model", "opus"])
         self.assertEqual(seen["input"], "why nil?", "the question goes in, not on the command line")
         self.assertFalse(os.path.normcase(seen["cwd"]).startswith(os.path.normcase(app.ROOT)),
                          "away from the conductor's instructions")

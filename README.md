@@ -137,7 +137,7 @@ lit une fiche de consignes (`atelier/notes/agent.md`, plus
 essais.
 
 **Quand il bloque**, l'Atelier le met en pause et pose **une** question
-courte à Claude (Sonnet, sans outils) avec sa tâche, ses changements et
+courte à Claude (Opus 5.5, sans outils) avec sa tâche, ses changements et
 l'erreur ; la réponse lui est donnée et il reprend là où il en était. Il
 bloque quand le même test échoue deux fois de suite, qu'il relit trois fois
 le même fichier sans rien changer, qu'il n'écrit rien pendant 7 minutes, ou

@@ -55,7 +55,7 @@ DEFAULTS = {
               "port": 8080, "parallel": 1, "context": 81920},
     # OpenCode runs each agent; a stuck agent asks this Claude model one question.
     "opencode": os.path.join(ROOT, "vendor", "opencode", "opencode.exe"),
-    "helper_model": "sonnet",
+    "helper_model": "opus",
     # Claude Code, the conductor: its own installer puts it here.
     "claude": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
     # Chosen from the page's side panel; "" means Claude Code's own default,
@@ -361,7 +361,7 @@ class Atelier:
         claude = self.config.get("claude", "")
         if not os.path.isfile(claude):
             raise RuntimeError("Claude Code is not installed")
-        done = subprocess.run([claude, "-p", "--model", self.config.get("helper_model") or "sonnet"],
+        done = subprocess.run([claude, "-p", "--model", self.config.get("helper_model") or "opus"],
                               input=question, cwd=folder, env=terminals.clean_env(), capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=300, creationflags=NO_WINDOW)
         if done.returncode != 0 or not done.stdout.strip():
