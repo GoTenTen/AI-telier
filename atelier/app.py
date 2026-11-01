@@ -1,9 +1,9 @@
 """The Atelier: a local page to run several model agents side by side.
 
-Everything it keeps lives under the Atelier folder (data/): its settings,
-each agent's log and each agent's working copy. The only trace it leaves in
-a project is one git branch per agent, atelier/<id>, which uninstall.py
-removes along with the working copies.
+Everything it keeps lives under the Atelier folder (data/), its settings
+and each agent's log, and under ~/.atelier, the working copies. The only
+trace it leaves in a project is one git branch per agent, atelier/<id>,
+which uninstall.py removes along with the working copies.
 """
 
 import base64
@@ -23,18 +23,19 @@ from urllib.parse import unquote
 
 from . import claude_info, terminals
 from .project import Projects
-from .agent import Agent, OpenAIModel, Workspace
+from .opencode_agent import OpenCodeAgent, Workspace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DATA = os.path.join(ROOT, "data")
-WORK = os.path.join(DATA, "work")
 # Claude Code reads the instructions (CLAUDE.md) and tools (.mcp.json) of
 # every folder above the one it starts in: a task's copy under the Atelier
 # would make it the conductor. Tasks get their copies away from it.
 # Not under AppData: started from inside the Claude app, the Atelier would see
 # a private copy of AppData that the PC's other programs do not.
 TASK_WORK = os.path.join(os.path.expanduser("~"), ".atelier", "work")
+# Agents' copies too: OpenCode reads the instructions of the folders above.
+WORK = os.path.join(os.path.expanduser("~"), ".atelier", "agents")
 
 DEFAULTS = {
     "port": 7878,
@@ -42,7 +43,15 @@ DEFAULTS = {
         "LaMenace": {"path": "C:/Dev/LaMenace", "test": ["bash", "./tools/test.sh"], "serve": ["rojo", "serve"]},
     },
     "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
-    "llama": {"server": "C:/Dev/tools-ext/llama/llama-server.exe", "port": 8080, "parallel": 4, "context": 32768},
+    # The local model. Bonsai's fast file needs PrismML's own llama.cpp; it
+    # thinks in circles at its default effort, hence "medium". One agent at a
+    # time keeps llama.cpp under 10 GB of the card (8.5 GB measured).
+    "llama": {"server": "C:/Dev/tools-ext/llama-prism/llama-server.exe",
+              "model": "C:/Dev/tools-ext/models/Ternary-Bonsai-2-27B-PTQ1_0.gguf",
+              "args": ["--reasoning-effort", "medium"], "port": 8080, "parallel": 1, "context": 40960},
+    # OpenCode runs each agent; a stuck agent asks this Claude model one question.
+    "opencode": os.path.join(ROOT, "vendor", "opencode", "opencode.exe"),
+    "helper_model": "sonnet",
     # Claude Code, the conductor: its own installer puts it here.
     "claude": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
     # Chosen from the page's side panel; "" means Claude Code's own default,
@@ -56,11 +65,12 @@ MCP_SERVER = os.path.join(ROOT, "mcp_server.py")
 AGENT_TOOLS = ["spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"]
 DELEGATE = (
     "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, "
-    "discard_agent) run a small local model (Ornith 9B) on the user's graphics card, for free, up to 4 at "
-    "once. Claude subagents (the Agent tool) spend the user's paid quota: delegate to local agents first. "
+    "discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, "
+    "one at a time: the others wait their turn. Claude subagents (the Agent tool) spend the user's paid "
+    "quota: delegate to local agents first. "
     "Give each one ONE small, precise piece of work: the one or two files to read and change, the expected "
-    "result, and how to check it (it can run the project's tests). Write its instructions in English. Run "
-    "several at once on different files. Commit your own work before spawning one: it starts from your "
+    "result, and how to check it (it can run the project's tests). Write its instructions in English. "
+    "Queue several on different files. Commit your own work before spawning one: it starts from your "
     "branch's last commit. When one is done, read agent_diff; if it is right, bring it in with "
     "`git merge --no-edit atelier/<its id>`, then discard_agent; if it is wrong, discard it and do that "
     "piece yourself. Use a Claude subagent only for a piece a local agent failed at, or one too big or too "
@@ -76,8 +86,8 @@ CLAUDE_MODELS = {"": "par défaut", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", 
                  "claude-fable-5-1": "Fable 5.1"}
 CLAUDE_EFFORTS = {"": "par défaut", "low": "bas", "medium": "moyen", "high": "haut", "xhigh": "très haut",
                   "max": "max"}
-# A local agent's effort is how many steps it may take before giving up.
-AGENT_EFFORTS = {"low": 15, "medium": 40, "high": 80}
+# A local agent's effort is how many minutes it may work before giving up.
+AGENT_EFFORTS = {"low": 10, "medium": 30, "high": 60}
 AGENT_LABELS = {"low": "bas", "medium": "moyen", "high": "haut"}
 
 
@@ -153,7 +163,9 @@ class Backend:
         self.config = config
         self.kind = "starting"
         self.url = ""
-        self.model = config["ollama"]["model"]
+        model = config["llama"].get("model", "")
+        self.file = model if model and os.path.isfile(model) else None
+        self.model = os.path.splitext(os.path.basename(self.file))[0] if self.file else config["ollama"]["model"]
         self.process = None
         self.note = "démarrage du modèle…"
 
@@ -203,7 +215,7 @@ class Backend:
             return
         except OSError:
             pass
-        blob = self._ollama_blob() if os.path.isfile(llama["server"]) else None
+        blob = (self.file or self._ollama_blob()) if os.path.isfile(llama["server"]) else None
         if blob:
             print("Atelier: freeing the card from Ollama if needed")
             self._unload_ollama()
@@ -211,14 +223,16 @@ class Backend:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self.process = subprocess.Popen(
                 [llama["server"], "-m", blob, "--port", str(llama["port"]), "--host", "127.0.0.1",
-                 "-ngl", "99", "--parallel", str(llama["parallel"]), "-c", str(llama["context"]), "--kv-unified"],
+                 "-ngl", "99", "--parallel", str(llama["parallel"]), "-c", str(llama["context"]), "--kv-unified",
+                 "--jinja", *llama.get("args", [])],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
             self.kind, self.url = "llama.cpp", f"http://127.0.0.1:{llama['port']}"
             for _ in range(120):
                 try:
                     self._get(self.url + "/health")
                     print("Atelier: llama.cpp is ready")
-                    self.note = f"llama.cpp, {llama['parallel']} agents en même temps"
+                    self.note = (f"llama.cpp, {llama['parallel']} agents en même temps" if llama["parallel"] > 1
+                                 else "llama.cpp, un agent à la fois")
                     return
                 except OSError:
                     time.sleep(1)
@@ -241,12 +255,17 @@ class Backend:
 
 
 class Atelier:
-    def __init__(self, config, model_factory=None):
+    def __init__(self, config, opencode=None, helper=None):
+        """opencode: how to start OpenCode (tests pass a fake one).
+        helper: question -> answer for a stuck agent (default: Claude Code)."""
         self.config = config
         self.backend = Backend(config)
         self.projects = Projects(config, DATA)
-        self.model_factory = model_factory
+        self.opencode = opencode or [config["opencode"]]
+        self.helper = helper or self.ask_claude
         self.agents = {}
+        # As many agents work at once as llama.cpp has slots; the others wait.
+        self.slots = threading.Semaphore(max(1, int(config["llama"].get("parallel", 1))))
         self.lock = threading.Lock()
         # Set from the page's stop button: the launcher then shuts everything down.
         self.quit = threading.Event()
@@ -287,10 +306,56 @@ class Atelier:
         """The page asked: read it again now, in the background."""
         self._usage_now.set()
 
-    def model(self):
-        if self.model_factory is not None:
-            return self.model_factory()
-        return OpenAIModel(self.backend.url, self.backend.model)
+    NOTES = os.path.join(HERE, "notes")
+
+    def opencode_env(self, ident, project):
+        """OpenCode's environment for one agent: its own config (the local model,
+        what it may do, the notes it reads first) and the Atelier's folders."""
+        settings = self.config["projects"][project]
+        test = " ".join(settings.get("test") or [])
+        bash = {"*": "deny", **({test: "allow"} if test else {})}
+        notes = [os.path.join(self.NOTES, "agent.md")]
+        if settings.get("serve"):  # a Roblox project (Rojo)
+            notes.append(os.path.join(self.NOTES, "luau.md"))
+        llama = self.config["llama"]
+        model = {"name": self.backend.model, "tool_call": True, "reasoning": True,
+                 "limit": {"context": int(llama["context"]) // max(1, int(llama["parallel"])), "output": 16384}}
+        config = {
+            "$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
+            "provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "Local",
+                                   "options": {"baseURL": self.backend.url + "/v1", "apiKey": "EMPTY"},
+                                   "models": {"agent": model}}},
+            "model": "local/agent", "small_model": "local/agent", "instructions": notes,
+            "permission": {"edit": "allow", "read": "allow", "bash": bash, "webfetch": "deny",
+                           "external_directory": "deny"},
+        }
+        home = os.path.join(DATA, "opencode")
+        path = os.path.join(home, "agents", ident + ".json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=1)
+        env = terminals.clean_env()
+        env = {k: v for k, v in env.items() if not k.startswith("CLAUDE")}
+        # OpenCode takes its folder from PWD, which a Git Bash parent sets to its own.
+        env.update(OPENCODE_CONFIG=path, OPENCODE_DISABLE_AUTOUPDATE="1",
+                   XDG_CONFIG_HOME=os.path.join(home, "config"), XDG_DATA_HOME=os.path.join(home, "data"),
+                   XDG_CACHE_HOME=os.path.join(home, "cache"), XDG_STATE_HOME=os.path.join(home, "state"))
+        return env
+
+    def ask_claude(self, question):
+        """One question from a stuck agent, answered by Claude Code without
+        tools: everything it needs is in the question."""
+        folder = os.path.join(os.path.dirname(TASK_WORK), "help")  # away from the conductor's CLAUDE.md
+        os.makedirs(folder, exist_ok=True)
+        claude = self.config.get("claude", "")
+        if not os.path.isfile(claude):
+            raise RuntimeError("Claude Code is not installed")
+        done = subprocess.run([claude, "-p", "--model", self.config.get("helper_model") or "sonnet"],
+                              input=question, cwd=folder, env=terminals.clean_env(), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=300, creationflags=NO_WINDOW)
+        if done.returncode != 0 or not done.stdout.strip():
+            raise RuntimeError((done.stderr or done.stdout).strip()[:300] or "no answer")
+        return done.stdout
 
     def worktree(self, project, ident, where=None, name=None, source=None):
         """A new copy on branch atelier/<ident>, from the project's current
@@ -324,8 +389,10 @@ class Atelier:
         folder = self.worktree(project, ident, source=source)
         settings = self.config["projects"][project]
         workspace = Workspace(folder, settings.get("test"))
-        steps = AGENT_EFFORTS[self.config["settings"]["agent_effort"]]
-        agent = Agent(ident, task.strip(), workspace, self.model(), on_change=self.save, max_steps=steps)
+        minutes = AGENT_EFFORTS[self.config["settings"]["agent_effort"]]
+        env = {**self.opencode_env(ident, project), "PWD": folder}
+        agent = OpenCodeAgent(ident, task.strip(), workspace, self.opencode, env, "local/agent",
+                              helper=self.helper, on_change=self.save, limit=minutes * 60)
         agent.project, agent.parent = project, parent
         with self.lock:
             self.agents[ident] = agent
@@ -333,7 +400,8 @@ class Atelier:
         return agent
 
     def _run(self, agent):
-        agent.run()
+        with self.slots:
+            agent.run()
         if agent.status == "done":
             try:
                 git("add", "-A", cwd=agent.workspace.root)
@@ -737,7 +805,7 @@ class Atelier:
                 "speed": round(sum(a.speed for a in running), 1), "settings": self.config["settings"],
                 "gpu": self.gpu(), "account": self.account, "usage": self.usage,
                 "choices": {"claude_model": CLAUDE_MODELS, "claude_effort": CLAUDE_EFFORTS,
-                            "agent_effort": {k: f"{AGENT_LABELS[k]} ({v} étapes)" for k, v in AGENT_EFFORTS.items()}}}
+                            "agent_effort": {k: f"{AGENT_LABELS[k]} ({v} min)" for k, v in AGENT_EFFORTS.items()}}}
 
 
 # The page's own files: the terminal drawing (xterm.js), served from here.

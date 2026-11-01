@@ -19,9 +19,9 @@ AGENT_TOOLS = {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_ag
 
 TOOLS = [
     {"name": "spawn_agent",
-     "description": "Start a local model agent on one precise, small task, in its own git working copy "
-                    "and branch (atelier/<id>). Returns its id. The task should name the files, the "
-                    "expected result and how to check it.",
+     "description": "Start a local model agent (OpenCode) on one precise task, in its own git working copy "
+                    "and branch (atelier/<id>). Agents run one at a time: later ones wait their turn. "
+                    "Returns its id. The task should name the files, the expected result and how to check it.",
      "inputSchema": {"type": "object", "properties": {
          "task": {"type": "string"},
          "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},

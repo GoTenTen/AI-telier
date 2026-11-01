@@ -1,8 +1,8 @@
 # Atelier
 
-Plusieurs agents locaux (modèle Ornith, sur ta carte graphique) qui
-travaillent en même temps sur un projet, chacun dans sa copie et sa branche,
-avec Claude Code comme chef d'orchestre.
+Des agents locaux (OpenCode avec le modèle Bonsai 2 27B, sur ta carte
+graphique) qui travaillent sur un projet, chacun dans sa copie et sa
+branche, avec Claude Code comme chef d'orchestre.
 
 ## Lancer
 
@@ -16,9 +16,15 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 **Barre des tâches** : clic droit sur `Atelier.lnk` (dans ce dossier), puis
 « Épingler à la barre des tâches ».
 
-- Avec **llama.cpp** dans `C:\Dev\tools-ext\llama\` : les agents tournent
-  vraiment en même temps (4 par défaut).
-- Sans : Ollama les fait passer un par un.
+- Le modèle : `C:\Dev\tools-ext\models\Ternary-Bonsai-2-27B-PTQ1_0.gguf`,
+  lancé par la version de llama.cpp de son fabricant
+  (`C:\Dev\tools-ext\llama-prism\`), réflexion « moyen » (à fond, il tourne
+  en rond). Il prend environ 8,5 Go de la carte et laisse le processeur
+  libre.
+- **Un agent à la fois** : les suivants attendent leur tour (« en attente »).
+  Le modèle n'est chargé qu'une fois ; chaque agent en plus demanderait
+  environ 2,5 Go de mémoire de travail, au-delà des 10 Go qu'on s'est fixés.
+- Sans ce modèle, l'Atelier prend celui d'Ollama.
 
 ## Plusieurs tâches en parallèle
 
@@ -29,7 +35,7 @@ avancent en même temps sans se gêner (donne-leur des fichiers différents).
 Chaque session te pose ses questions dans son panneau.
 
 - **Agents locaux** : chaque tâche confie d'elle-même les petits morceaux
-  de code aux agents Ornith (gratuits, sur ta carte graphique) plutôt qu'à
+  de code aux agents locaux (gratuits, sur ta carte graphique) plutôt qu'à
   des assistants Claude, qui comptent sur ton abonnement. Ils partent de sa
   branche ; elle relit leur travail, garde le bon (elle le fusionne dans sa
   branche) et refait elle-même ce qui est raté. Leurs colonnes portent
@@ -70,8 +76,8 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     prochaines sessions, **Nouvelle tâche** et **Session libre**. Dans une
     session déjà ouverte, les deux menus en haut de son panneau changent son
     modèle et son effort sur le moment.
-  - **Agents locaux** : l'effort, c'est le nombre d'étapes qu'un agent a
-    avant d'abandonner (bas 15, moyen 40, haut 80), puis **Nouvel agent**.
+  - **Agents locaux** : l'effort, c'est le temps qu'un agent a avant
+    d'abandonner (bas 10 min, moyen 30, haut 60), puis **Nouvel agent**.
   - **En cours** : tout ce qui tourne ; un clic amène le panneau à l'écran.
     Le nombre de sessions qui t'attendent s'affiche sur l'onglet.
 - **Projets** :
@@ -117,8 +123,22 @@ dossier et à l'outil `atelier` : réponds oui.
 
 ## Ce que fait un agent
 
-Il ne peut lire et écrire que dans sa copie de travail, et ne lance qu'une
-commande : les tests du projet. Quand il a fini, ses changements sont
+C'est OpenCode (`vendor/opencode`) qui fait le travail. Il ne peut lire et
+écrire que dans sa copie de travail (dans `.atelier\agents` de ton profil),
+et ne lance qu'une commande : les tests du projet. Avant de commencer, il
+lit une fiche de consignes (`atelier/notes/agent.md`, plus
+`atelier/notes/luau.md` pour un projet Roblox) : les pièges vus pendant les
+essais.
+
+**Quand il bloque**, l'Atelier le met en pause et pose **une** question
+courte à Claude (Sonnet, sans outils) avec sa tâche, ses changements et
+l'erreur ; la réponse lui est donnée et il reprend là où il en était. Il
+bloque quand le même test échoue deux fois de suite, qu'il relit trois fois
+le même fichier sans rien changer, qu'il n'écrit rien pendant 8 minutes, ou
+qu'il le demande lui-même (une ligne `HELP:`). Trois questions au plus par
+agent ; sa colonne affiche « aide 1 / 3 » et les échanges dans son journal.
+
+Quand il a fini, ses changements sont
 enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`. Lancé par
 une tâche, il part de la branche de cette tâche, qui fusionne son travail
 si elle le garde.
@@ -132,8 +152,10 @@ python uninstall.py --ollama  # en plus : le réglage OLLAMA_NUM_PARALLEL
 
 Puis détacher l'Atelier de la barre des tâches (clic droit, « Détacher ») et
 supprimer le dossier `C:\Dev\Atelier`. Le modèle Ornith reste dans Ollama :
-`ollama rm hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M` pour l'enlever. Rien
-d'autre n'a été installé pour l'Atelier : pas de paquet, pas de registre.
+`ollama rm hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M` pour l'enlever. Les
+modèles et les llama.cpp sont dans `C:\Dev\tools-ext` : supprime ce dossier
+si plus rien ne s'en sert. Rien d'autre n'a été installé pour l'Atelier :
+pas de paquet, pas de registre.
 
 Claude Code a son propre installeur (dans `.local\bin` de ton profil) : le
 garder ou non ne change rien à l'Atelier. Ne supprime pas le dossier

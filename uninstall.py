@@ -6,9 +6,10 @@ For each project it worked on: the agents' working copies and their
 atelier/<id> branches. Then its data/ folder. After that, delete the Atelier
 folder itself and nothing of it remains.
 
-Outside the Atelier, two things were set up for it and are left alone unless
-asked: the Ollama setting OLLAMA_NUM_PARALLEL (add --ollama to remove it) and
-the Ornith model in Ollama (remove it with: ollama rm <name>).
+Outside the Atelier, a few things were set up for it and are left alone
+unless asked: the Ollama setting OLLAMA_NUM_PARALLEL (add --ollama to remove
+it), the Ornith model in Ollama (remove it with: ollama rm <name>), and the
+model files and llama.cpp builds under C:/Dev/tools-ext.
 """
 
 import json
@@ -21,6 +22,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(ROOT, "data")
 # The Claude Code tasks' copies, kept out of the Atelier folder (see app.py).
 TASK_WORK = os.path.join(os.path.expanduser("~"), ".atelier")
+# Where working copies were made: the agents' (older ones under data/) and the tasks'.
+COPIES = [os.path.join(DATA, "work"), os.path.join(TASK_WORK, "work"), os.path.join(TASK_WORK, "agents")]
 
 
 def git(*args, cwd):
@@ -42,8 +45,7 @@ def main():
         listing = git("worktree", "list", "--porcelain", cwd=repo).stdout
         for line in listing.splitlines():
             folder = os.path.normcase(os.path.abspath(line[9:]))
-            if line.startswith("worktree ") and any(os.path.normcase(os.path.join(place, "work")) in folder
-                                                    for place in (DATA, TASK_WORK)):
+            if line.startswith("worktree ") and any(os.path.normcase(place) in folder for place in COPIES):
                 git("worktree", "remove", "--force", line[9:], cwd=repo)
                 print("removed working copy", line[9:])
         git("worktree", "prune", cwd=repo)

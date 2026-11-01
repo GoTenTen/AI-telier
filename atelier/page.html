@@ -150,6 +150,8 @@
          background: var(--screen); }
   .ev { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
   .ev.tool { color: var(--accent); } .ev.result { color: var(--muted); } .ev.status { color: var(--warn); }
+  .ev.help { color: var(--accent); border-left: 2px solid var(--accent); padding-left: 6px; }
+  .chip.help { color: var(--accent); }
   .actions { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
 
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
@@ -825,7 +827,8 @@ async function refresh() {
     col.querySelector(".meta").innerHTML =
       `<span class="chip ${agent.status}">${labels[agent.status] || agent.status}</span>
        <span class="chip" title="Durée">${duration(agent.elapsed)}</span>
-       <span class="chip">${agent.speed} tok/s</span><span class="chip">${agent.steps} / ${agent.max_steps} étapes</span>`;
+       <span class="chip">${agent.speed} tok/s</span><span class="chip" title="Temps maximum">${agent.limit} min</span>
+       <span class="chip${agent.helps ? " help" : ""}" title="Questions posées à Claude quand il bloquait">aide ${agent.helps} / ${agent.max_helps}</span>`;
     if ((seen[agent.id] || 0) < agent.events) {
       const detail = await api(`/api/agent/${agent.id}`);
       const log = col.querySelector(".log");

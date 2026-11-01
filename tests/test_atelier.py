@@ -1,4 +1,4 @@
-"""The Atelier, end to end, with a scripted model instead of the real one.
+"""The Atelier, end to end, with a scripted OpenCode instead of the real one.
 
     python -m unittest discover -s tests -v
 """
@@ -18,8 +18,7 @@ import socket
 import mcp_server
 import sys
 
-from atelier import app, claude_info, project, terminals
-from atelier.agent import Agent, ToolError, Workspace, parse_tool
+from atelier import app, claude_info, opencode_agent, project, terminals
 
 
 def git(*args, cwd):
@@ -37,125 +36,254 @@ def make_repo(folder):
     git("commit", "-q", "-m", "first", cwd=folder)
 
 
-def scripted(*replies):
-    """A model that answers with these texts in turn."""
-    queue = list(replies)
-
-    def model(_messages):
-        return queue.pop(0), 10, 0.5
-
-    return model
+FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_opencode.py")
 
 
-def tool(name, **args):
-    return "thinking\n```tool\n" + json.dumps({"name": name, "args": args}) + "\n```"
+def text(words):
+    return {"type": "text", "part": {"text": words}}
 
 
-class WorkspaceTests(unittest.TestCase):
+def step(output=40, reasoning=10, seconds=0.5):
+    """A step_start / step_finish pair, as OpenCode prints them around a model reply."""
+    return [{"type": "step_start", "timestamp": 0},
+            {"type": "step_finish", "timestamp": int(seconds * 1000),
+             "part": {"tokens": {"output": output, "reasoning": reasoning}}}]
+
+
+def tool_use(name, output="", **args):
+    return {"type": "tool_use", "part": {"tool": name, "state": {"status": "completed", "input": args,
+                                                                  "output": output}}}
+
+
+def scenario(folder, *runs):
+    """Sets the fake OpenCode's runs; returns the file its calls go to."""
+    path = os.path.join(folder, "scenario.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(list(runs), handle)
+    if os.path.exists(path + ".calls"):
+        os.remove(path + ".calls")
+    os.environ["FAKE_OPENCODE"] = path
+    return path + ".calls"
+
+
+def calls_of(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle]
+
+
+TEST = "bash ./tools/test.sh"
+FAILING = "[FAIL] compact 1000 - C:/Users/x/AppData/Local/Temp/run-ab12.luau:9: attempt to compare nil\nT: 3 passed, 1 failed"
+FAILING_AGAIN = FAILING.replace("ab12", "zz99")
+PASSING = "AllTests: 40 suites, 900 passed, 0 failed"
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class WatchTests(unittest.TestCase):
+    def test_reading_the_same_file_again_and_again(self):
+        watch = opencode_agent.Watch(TEST)
+        self.assertIsNone(watch.tool("read", {"filePath": "C:/w/A.luau"}, ""))
+        self.assertIsNone(watch.tool("read", {"filePath": "C:/w/B.luau"}, ""))
+        self.assertIsNone(watch.tool("read", {"filePath": "C:/w/A.luau"}, ""))
+        self.assertIn("a.luau 3 times", (watch.tool("read", {"filePath": "C:/w/a.luau"}, "") or "").lower(),
+                      "the same file, whatever its case")
+
+    def test_writing_resets_the_reads(self):
+        watch = opencode_agent.Watch(TEST)
+        for name in ("read", "read", "edit", "read", "read"):
+            self.assertIsNone(watch.tool(name, {"filePath": "C:/w/A.luau"}, ""), name)
+
+    def test_the_same_failure_twice(self):
+        watch = opencode_agent.Watch(TEST)
+        self.assertIsNone(watch.tool("bash", {"command": TEST}, FAILING))
+        self.assertEqual(watch.tool("bash", {"command": TEST}, FAILING_AGAIN), "the same tests failed twice in a row",
+                         "the temporary file's name changes on every run: still the same failure")
+
+    def test_a_different_failure_or_a_pass_is_progress(self):
+        watch = opencode_agent.Watch(TEST)
+        self.assertIsNone(watch.tool("bash", {"command": TEST}, FAILING))
+        self.assertIsNone(watch.tool("bash", {"command": TEST}, "[FAIL] compact 2000 - wrong\nT: 3 passed, 1 failed"))
+        self.assertIsNone(watch.tool("bash", {"command": TEST}, PASSING))
+        self.assertIsNone(watch.tool("bash", {"command": TEST}, PASSING), "passing twice is not stuck")
+        self.assertIsNone(watch.tool("bash", {"command": "ls"}, FAILING))
+        self.assertIsNone(watch.tool("bash", {"command": "ls"}, FAILING), "only the project's tests count")
+
+    def test_a_long_silence(self):
+        clock = Clock()
+        watch = opencode_agent.Watch(TEST, quiet=480, clock=clock)
+        clock.now += 479
+        self.assertIsNone(watch.idle())
+        clock.now += 1
+        self.assertEqual(watch.idle(), "it wrote nothing for 8 minutes")
+        watch.tool("write", {"filePath": "x"}, "")
+        self.assertIsNone(watch.idle())
+
+    def test_failure_signature(self):
+        self.assertEqual(opencode_agent.failure_signature(PASSING), "")
+        self.assertEqual(opencode_agent.failure_signature(FAILING), opencode_agent.failure_signature(FAILING_AGAIN))
+        self.assertIn("<tmp>", opencode_agent.failure_signature(FAILING))
+
+
+class OpenCodeAgentTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         make_repo(os.path.join(self.dir, "repo"))
-        self.ws = Workspace(os.path.join(self.dir, "repo"), ["python", "-c", "print('tests ok')"])
+        self.ws = opencode_agent.Workspace(os.path.join(self.dir, "repo"), ["bash", "./tools/test.sh"])
+        self.questions = []
 
     def tearDown(self):
+        os.environ.pop("FAKE_OPENCODE", None)
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def test_paths_stay_inside(self):
-        for bad in ["../outside.txt", "..", "/etc/passwd", "C:/Windows/win.ini", "sub/../../x", ".git/config", ""]:
-            with self.assertRaises(ToolError, msg=bad):
-                self.ws.path(bad)
-        self.assertTrue(self.ws.path("hello.txt").endswith("hello.txt"))
+    def helper(self, question):
+        self.questions.append(question)
+        return "Line 30: candidate[0] is nil, Luau tables start at 1."
 
-    def test_tools(self):
-        self.assertIn("hello.txt", self.ws.list_files("."))
-        self.assertNotIn(".git", self.ws.list_files("."))
-        self.assertIn("1\thello", self.ws.read_file("hello.txt"))
-        self.ws.write_file("src/new.luau", "return 1\n")
-        self.assertIn("return 1", self.ws.read_file("src/new.luau"))
-        self.ws.replace("hello.txt", "world", "there")
-        self.assertIn("there", self.ws.read_file("hello.txt"))
-        with self.assertRaises(ToolError):
-            self.ws.replace("hello.txt", "missing", "x")
-        with self.assertRaises(ToolError):
-            self.ws.replace("hello.txt", "", "x")
-        self.assertIn("hello.txt:1", self.ws.search("hello"))
-        self.assertIn("exit code 0", self.ws.run_tests())
-        self.assertIn("tests ok", self.ws.run_tests())
-
-    def test_parse_tool(self):
-        self.assertEqual(parse_tool(tool("read_file", path="a")), ("read_file", {"path": "a"}))
-        self.assertIsNone(parse_tool("no block here"))
-        self.assertIsNone(parse_tool("```tool\n{not json}\n```"))
-        self.assertIsNone(parse_tool("```tool\n[1, 2]\n```"))
-        self.assertEqual(parse_tool('```tool\n{"name": "finish"}\n```'), ("finish", {}))
-
-
-class AgentTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        make_repo(os.path.join(self.dir, "repo"))
-        self.ws = Workspace(os.path.join(self.dir, "repo"))
-
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
+    def agent(self, *runs, **options):
+        self.calls = scenario(self.dir, *runs)
+        options.setdefault("helper", self.helper)
+        return opencode_agent.OpenCodeAgent("a1", "write out.txt", self.ws, [sys.executable, FAKE],
+                                            dict(os.environ, PWD=self.ws.root), "local/agent", **options)
 
     def test_works_then_finishes(self):
-        agent = Agent("a1", "write a file", self.ws, scripted(
-            tool("write_file", path="out.txt", content="done"),
-            tool("finish", summary="wrote out.txt")))
+        agent = self.agent([*step(), tool_use("write", "Wrote file successfully.", filePath="out.txt"),
+                            {"write": "out.txt", "content": "done"}, *step(30, 0),
+                            text("I wrote out.txt and the tests pass.")])
+        self.assertEqual(agent.elapsed(), 0.0, "no duration before it starts")
         agent.run()
         self.assertEqual(agent.status, "done")
-        self.assertEqual(agent.summary, "wrote out.txt")
-        self.assertEqual(agent.steps, 2)
-        self.assertEqual(agent.tokens, 20)
-        self.assertAlmostEqual(agent.speed, 20.0)
+        self.assertEqual(agent.summary, "I wrote out.txt and the tests pass.")
+        self.assertEqual((agent.steps, agent.tokens), (2, 80))
+        self.assertAlmostEqual(agent.speed, 80.0)
+        self.assertEqual(agent.session, "ses_fake")
         self.assertTrue(os.path.exists(os.path.join(self.ws.root, "out.txt")))
-        # Its duration stops with it.
-        self.assertIsNotNone(agent.finished)
+        kinds = [e["kind"] for e in agent.events]
+        self.assertEqual(kinds, ["status", "tool", "result", "think", "status"])
+        self.assertEqual(agent.events[1]["text"], 'write {"filePath": "out.txt"}')
+        call = calls_of(self.calls)[0]
+        self.assertEqual(call["argv"], ["run", "--model", "local/agent", "--format", "json", "write out.txt"])
+        self.assertEqual(os.path.realpath(call["cwd"]), self.ws.root)
+        self.assertEqual(call["pwd"], self.ws.root)
         took = agent.elapsed()
-        self.assertGreaterEqual(took, 0)
         time.sleep(0.05)
-        self.assertEqual(agent.elapsed(), took)
+        self.assertEqual(agent.elapsed(), took, "its duration stops with it")
         self.assertEqual(agent.summary_view()["elapsed"], round(took))
+        self.assertEqual(agent.summary_view()["helps"], 0)
+        self.assertEqual(self.questions, [])
 
-    def test_no_duration_before_it_starts(self):
-        agent = Agent("a0", "x", self.ws, scripted())
-        self.assertEqual(agent.elapsed(), 0.0)
-
-    def test_tool_errors_go_back_to_the_model(self):
-        agent = Agent("a2", "t", self.ws, scripted(
-            tool("read_file", path="../escape"),
-            tool("finish", summary="gave up nicely")))
+    def test_going_round_in_circles_asks_for_help_then_carries_on(self):
+        reads = [tool_use("read", "...", filePath=os.path.join(self.ws.root, "src", "A.luau"))] * 3
+        agent = self.agent(
+            [{"write": "src/A.luau", "content": "local x = list[0]\n"}, *reads,
+             text("never seen"), {"sleep": 30}],
+            [*step(), tool_use("edit", "Edit applied successfully.", filePath="src/A.luau"),
+             {"write": "src/A.luau", "content": "local x = list[1]\n"}, text("Fixed the index; tests pass.")])
+        started = time.time()
         agent.run()
+        self.assertLess(time.time() - started, 20, "the stuck run was stopped, not waited for")
         self.assertEqual(agent.status, "done")
-        self.assertTrue(any(e["text"].startswith("ERROR") for e in agent.events))
+        self.assertEqual(agent.helps, 1)
+        question = self.questions[0]
+        self.assertIn("A.luau 3 times", question)
+        self.assertIn("write out.txt", question, "the task")
+        self.assertIn("list[0]", question, "what it changed so far")
+        first, second = calls_of(self.calls)
+        self.assertNotIn("--session", first["argv"])
+        self.assertEqual(second["argv"][5:7], ["--session", "ses_fake"], "the same OpenCode session goes on")
+        self.assertIn("candidate[0] is nil", second["argv"][-1], "with Claude's answer")
+        helps = [e["text"] for e in agent.events if e["kind"] == "help"]
+        self.assertTrue(helps[0].startswith("bloqué (it read A.luau 3 times"))
+        self.assertIn("candidate[0]", helps[1])
+        self.assertNotIn("never seen", [e["text"] for e in agent.events])
 
-    def test_silent_model_fails_after_three_strikes(self):
-        agent = Agent("a3", "t", self.ws, scripted("hm", "hm", "hm"))
+    def test_the_same_failing_tests_twice(self):
+        agent = self.agent([tool_use("bash", FAILING, command=TEST), tool_use("bash", FAILING_AGAIN, command=TEST),
+                            {"sleep": 30}],
+                           [tool_use("bash", PASSING, command=TEST), text("Tests pass now.")])
+        agent.run()
+        self.assertEqual((agent.status, agent.helps), ("done", 1))
+        self.assertIn("same tests failed twice", self.questions[0])
+        self.assertIn("attempt to compare nil", self.questions[0], "the last test run goes with the question")
+
+    def test_the_model_asks_for_help(self):
+        agent = self.agent([text("I cannot find why.\nHELP: why does require fail for NumberFormat?")],
+                           [text("Done, it loads now.")])
+        agent.run()
+        self.assertEqual((agent.status, agent.helps), ("done", 1))
+        self.assertIn("it asked: why does require fail for NumberFormat?", self.questions[0])
+
+    def test_no_help_left_fails(self):
+        asks = [[text("HELP: still lost")]] * 4
+        agent = self.agent(*asks, max_helps=2)
         agent.run()
         self.assertEqual(agent.status, "failed")
+        self.assertEqual(agent.helps, 2)
+        self.assertIn("no help left", agent.events[-1]["text"])
+        agent = self.agent([text("HELP: lost")], helper=None)
+        agent.run()
+        self.assertEqual((agent.status, agent.helps), ("failed", 0), "without a helper nobody is asked")
 
-    def test_crashing_model_fails_cleanly(self):
-        def broken(_messages):
-            raise OSError("server down")
-        agent = Agent("a4", "t", self.ws, broken)
+    def test_a_failing_helper_fails_the_agent_cleanly(self):
+        def broken(_question):
+            raise RuntimeError("claude is not installed")
+        agent = self.agent([text("HELP: lost")], helper=broken)
         agent.run()
         self.assertEqual(agent.status, "failed")
-        self.assertIn("server down", agent.events[-1]["text"])
+        self.assertIn("claude is not installed", agent.events[-1]["text"])
+
+    def test_a_long_silence_asks_for_help(self):
+        agent = self.agent([{"sleep": 30}], [text("Wrote it.")], quiet=1)
+        started = time.time()
+        agent.run()
+        self.assertLess(time.time() - started, 20)
+        self.assertEqual((agent.status, agent.helps), ("done", 1))
+        self.assertIn("wrote nothing for", self.questions[0])
+
+    def test_opencode_crashing_fails(self):
+        agent = self.agent(["not json at all", {"exit": 3}])
+        agent.run()
+        self.assertEqual(agent.status, "failed")
+        self.assertIn("code 3", agent.events[-1]["text"])
+
+    def test_errors_are_logged(self):
+        agent = self.agent([{"type": "error", "error": {"name": "APIError", "message": "context full"}},
+                            text("ok")])
+        agent.run()
+        self.assertTrue(any("context full" in e["text"] for e in agent.events))
+
+    def test_time_limit(self):
+        agent = self.agent([{"sleep": 30}], limit=1, helper=None)
+        started = time.time()
+        agent.run()
+        self.assertLess(time.time() - started, 20)
+        self.assertEqual(agent.status, "failed")
+        self.assertIn("no result after", agent.events[-1]["text"])
 
     def test_stop(self):
-        agent = Agent("a5", "t", self.ws, scripted(tool("list_files", path=".")))
+        agent = self.agent([{"sleep": 30}])
         agent.stop()
         agent.run()
         self.assertEqual(agent.status, "stopped")
-
-    def test_unknown_tool_and_bad_args(self):
-        agent = Agent("a6", "t", self.ws, scripted(
-            tool("rm_rf", path="."), tool("read_file", nope=1), tool("finish", summary="ok")))
-        agent.run()
-        errors = [e["text"] for e in agent.events if e["kind"] == "result"]
-        self.assertTrue(errors[0].startswith("ERROR: unknown tool"))
-        self.assertTrue(errors[1].startswith("ERROR: bad arguments"))
+        self.assertEqual(calls_of(self.calls), [], "stopped before it started: OpenCode never ran")
+        agent = self.agent([{"sleep": 30}])
+        runner = threading.Thread(target=agent.run)
+        runner.start()
+        for _ in range(100):
+            if calls_of(self.calls):
+                break
+            time.sleep(0.05)
+        agent.stop()
+        runner.join(20)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual(agent.status, "stopped")
 
 
 class AtelierTests(unittest.TestCase):
@@ -168,8 +296,10 @@ class AtelierTests(unittest.TestCase):
         app.WORK = os.path.join(app.DATA, "work")
         app.TASK_WORK = os.path.join(self.dir, "tasks")
         config = {**app.DEFAULTS, "port": 0, "projects": {"Demo": {"path": self.repo, "test": None}}}
-        replies = [tool("write_file", path="made.txt", content="by the agent"), tool("finish", summary="made it")]
-        self.atelier = app.Atelier(config, model_factory=lambda: scripted(*replies))
+        # Every agent writes made.txt and says so; the helper is never needed.
+        self.calls = scenario(self.dir, *[[tool_use("write", "Wrote file successfully.", filePath="made.txt"),
+                                           {"write": "made.txt", "content": "by the agent"}, text("made it")]] * 30)
+        self.atelier = app.Atelier(config, opencode=[sys.executable, FAKE], helper=lambda question: "no idea")
         self.server = app.serve(self.atelier, 0)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -179,6 +309,7 @@ class AtelierTests(unittest.TestCase):
         for ident in list(self.atelier.agents):
             self.atelier.discard(ident)
         app.DATA, app.WORK, app.TASK_WORK = self.saved
+        os.environ.pop("FAKE_OPENCODE", None)
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def call(self, path, body=None):
@@ -191,7 +322,7 @@ class AtelierTests(unittest.TestCase):
             return json.load(error)
 
     def wait(self, ident):
-        for _ in range(100):
+        for _ in range(300):
             if self.atelier.agents[ident].status in ("done", "failed", "stopped") and \
                     os.path.exists(os.path.join(app.DATA, "agents", ident + ".json")):
                 time.sleep(0.2)
@@ -322,9 +453,10 @@ class AtelierTests(unittest.TestCase):
         self.assertEqual(self.call("/api/state")["usage"]["limits"], limits, "a failed reading keeps the last one")
         self.assertEqual(self.call("/api/usage", {}), {"ok": True})
         self.call(f"/api/terminal/{info['id']}/close", {})
-        # ...and a new agent gets the step budget of its effort.
+        # ...and a new agent gets the time budget of its effort.
         agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
-        self.assertEqual(agent["max_steps"], app.AGENT_EFFORTS["low"])
+        self.assertEqual(agent["limit"], app.AGENT_EFFORTS["low"])
+        self.assertIn("10 min", self.call("/api/state")["choices"]["agent_effort"]["low"])
         self.wait(agent["id"])
         # Back to the defaults: Claude Code without flags.
         self.call("/api/settings", {"claude_model": "", "claude_effort": ""})
@@ -640,6 +772,166 @@ class BackendTests(unittest.TestCase):
             server.server_close()
 
 
+    def test_its_own_model_file_with_its_flags(self):
+        from unittest import mock
+        folder = tempfile.mkdtemp()
+        try:
+            server, model = os.path.join(folder, "llama-server.exe"), os.path.join(folder, "Bonsai-PTQ1_0.gguf")
+            open(server, "w").close()
+            open(model, "w").close()
+            config = {**app.DEFAULTS, "llama": {**app.DEFAULTS["llama"], "server": server, "model": model}}
+            backend = app.Backend(config)
+            self.assertEqual(backend.model, "Bonsai-PTQ1_0")
+            started, answers = [], iter([OSError("nothing on the port yet")])
+
+            def get(url, timeout=3):
+                answer = next(answers, b"ok")
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            backend._get = get
+            backend._ollama_blob = lambda: self.fail("a model file of its own: Ollama's is not looked for")
+            backend._unload_ollama = lambda: None
+            with mock.patch.object(app.subprocess, "Popen", lambda argv, **o: started.append((argv, o)) or "proc"):
+                backend.start()
+            argv, options = started[0]
+            self.assertEqual(argv[:3], [server, "-m", model])
+            self.assertEqual(argv[argv.index("--parallel") + 1], "1")
+            self.assertEqual(argv[-2:], ["--reasoning-effort", "medium"])
+            self.assertEqual(options["creationflags"], app.NO_WINDOW)
+            self.assertEqual(backend.note, "llama.cpp, un agent à la fois")
+            config["llama"]["model"] = os.path.join(folder, "gone.gguf")
+            self.assertEqual(app.Backend(config).model, app.DEFAULTS["ollama"]["model"], "no file: Ollama's model")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class AgentSetupTests(unittest.TestCase):
+    """What an agent is given: OpenCode's config, its turn on the card, Claude's help."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.repo = os.path.join(self.dir, "repo")
+        make_repo(self.repo)
+        self.saved = (app.DATA, app.WORK, app.TASK_WORK)
+        app.DATA = os.path.join(self.dir, "data")
+        app.WORK = os.path.join(self.dir, "agents")
+        app.TASK_WORK = os.path.join(self.dir, "tasks")
+        projects = {"Game": {"path": self.repo, "test": ["bash", "./tools/test.sh"], "serve": ["rojo", "serve"]},
+                    "Notes": {"path": self.repo, "test": None}}
+        self.config = {**app.DEFAULTS, "port": 0, "projects": projects}
+        self.atelier = app.Atelier(self.config, opencode=[sys.executable, FAKE], helper=lambda q: "no idea")
+        self.atelier.backend.url = "http://127.0.0.1:8080"
+
+    def tearDown(self):
+        for ident in list(self.atelier.agents):
+            self.atelier.discard(ident)
+        app.DATA, app.WORK, app.TASK_WORK = self.saved
+        os.environ.pop("FAKE_OPENCODE", None)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def opencode_config(self, project):
+        env = self.atelier.opencode_env("x1", project)
+        with open(env["OPENCODE_CONFIG"], encoding="utf-8") as handle:
+            return env, json.load(handle)
+
+    def test_agents_work_away_from_the_atelier(self):
+        work = os.path.normcase(self.saved[1])
+        self.assertFalse(work.startswith(os.path.normcase(app.ROOT) + os.sep),
+                         "OpenCode would read the conductor's CLAUDE.md above an agent's copy")
+
+    def test_opencode_gets_the_local_model_and_little_else(self):
+        env, config = self.opencode_config("Game")
+        self.assertEqual(config["model"], "local/agent")
+        self.assertEqual(config["provider"]["local"]["options"]["baseURL"], "http://127.0.0.1:8080/v1")
+        model = config["provider"]["local"]["models"]["agent"]
+        self.assertEqual(model["limit"]["context"], app.DEFAULTS["llama"]["context"])
+        self.assertEqual(config["permission"]["bash"], {"*": "deny", "bash ./tools/test.sh": "allow"},
+                         "the project's tests and no other command")
+        self.assertEqual((config["permission"]["webfetch"], config["permission"]["external_directory"]),
+                         ("deny", "deny"))
+        self.assertEqual([os.path.basename(n) for n in config["instructions"]], ["agent.md", "luau.md"])
+        for note in config["instructions"]:
+            self.assertTrue(os.path.isfile(note), note)
+        self.assertFalse([k for k in env if k.startswith("CLAUDE")], "a Claude session's markers stay out")
+        for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            self.assertTrue(env[key].startswith(os.path.join(app.DATA, "opencode")), key)
+        self.assertEqual(env["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+
+    def test_a_project_without_tests_or_roblox(self):
+        _, config = self.opencode_config("Notes")
+        self.assertEqual(config["permission"]["bash"], {"*": "deny"})
+        self.assertEqual([os.path.basename(n) for n in config["instructions"]], ["agent.md"],
+                         "the Luau notes only for a Roblox project")
+
+    def test_the_luau_notes_name_the_traps_seen_in_the_tests(self):
+        with open(os.path.join(app.Atelier.NOTES, "luau.md"), encoding="utf-8") as handle:
+            notes = handle.read()
+        self.assertIn("start at index 1", notes)
+        self.assertIn("require(ReplicatedStorage.Shared.Name)", notes)
+        with open(os.path.join(app.Atelier.NOTES, "agent.md"), encoding="utf-8") as handle:
+            self.assertIn("HELP: ", handle.read(), "the line the agent writes to ask")
+
+    def wait_all(self, idents, seconds=30):
+        for _ in range(seconds * 20):
+            if all(self.atelier.agents[i].status in ("done", "failed", "stopped") for i in idents):
+                return
+            time.sleep(0.05)
+        self.fail("agents did not finish")
+
+    def test_agents_take_turns_on_the_card(self):
+        scenario(self.dir, [{"sleep": 1.5}, text("first done")], [text("second done")])
+        first = self.atelier.spawn("one", "Notes")
+        second = self.atelier.spawn("two", "Notes")
+        for _ in range(100):
+            if first.status == "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual((first.status, second.status), ("running", "queued"), "one slot: the second waits")
+        self.wait_all([first.id, second.id])
+        self.assertEqual((first.status, second.status), ("done", "done"))
+        self.assertGreaterEqual(second.started, first.finished - 0.5, "it started once the first had finished")
+        self.assertEqual(os.path.realpath(first.workspace.root),
+                         os.path.realpath(os.path.join(app.WORK, first.id)))
+
+    def test_the_agent_runs_where_its_copy_is(self):
+        calls = scenario(self.dir, [text("ok")])
+        agent = self.atelier.spawn("look", "Game")
+        self.wait_all([agent.id])
+        call = calls_of(calls)[0]
+        self.assertEqual(call["pwd"], agent.workspace.root, "OpenCode takes its folder from PWD")
+        self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(agent.workspace.root))
+        self.assertTrue(call["config"].endswith(agent.id + ".json"))
+        self.assertEqual(self.atelier.agent_view(agent)["max_helps"], opencode_agent.MAX_HELPS)
+
+    def test_asking_claude(self):
+        from unittest import mock
+        claude = os.path.join(self.dir, "claude.exe")
+        open(claude, "w").close()
+        self.atelier.config["claude"] = claude
+        seen = {}
+
+        def fake_run(argv, **options):
+            seen.update(argv=argv, **options)
+            return subprocess.CompletedProcess(argv, 0, "Use index 1.\n", "")
+
+        with mock.patch.object(app.subprocess, "run", fake_run):
+            self.assertEqual(self.atelier.ask_claude("why nil?"), "Use index 1.\n")
+        self.assertEqual(seen["argv"], [claude, "-p", "--model", "sonnet"])
+        self.assertEqual(seen["input"], "why nil?", "the question goes in, not on the command line")
+        self.assertFalse(os.path.normcase(seen["cwd"]).startswith(os.path.normcase(app.ROOT)),
+                         "away from the conductor's instructions")
+        self.assertEqual(seen["creationflags"], app.NO_WINDOW)
+        with mock.patch.object(app.subprocess, "run",
+                               lambda argv, **o: subprocess.CompletedProcess(argv, 1, "", "limit reached")):
+            with self.assertRaisesRegex(RuntimeError, "limit reached"):
+                self.atelier.ask_claude("why?")
+        self.atelier.config["claude"] = os.path.join(self.dir, "missing.exe")
+        with self.assertRaisesRegex(RuntimeError, "not installed"):
+            self.atelier.ask_claude("why?")
+
+
 class WaitingTests(unittest.TestCase):
     """When a session is flagged as waiting for you."""
 
@@ -950,7 +1242,7 @@ class LauncherTests(unittest.TestCase):
         # The launcher runs without a console: an error in it only shows as
         # an app that never opens.
         import importlib
-        for name in ("atelier.launcher", "atelier.app", "atelier.agent", "atelier.terminals"):
+        for name in ("atelier.launcher", "atelier.app", "atelier.opencode_agent", "atelier.terminals"):
             importlib.import_module(name)
         import runpy
         source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Atelier.pyw"),
