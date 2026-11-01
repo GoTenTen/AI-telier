@@ -35,12 +35,18 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
 
 
-def shell_command():
-    """Git Bash when it is installed (the player's shell), else PowerShell."""
+def git_bash():
+    """Git Bash's bash.exe, or None (WSL's bash in system32 is not it)."""
     for bash in [r"C:\Program Files\Git\bin\bash.exe", shutil.which("bash") or ""]:
         if bash and os.path.isfile(bash) and "system32" not in bash.lower():
-            return [bash, "--login", "-i"]
-    return ["powershell.exe", "-NoLogo"]
+            return bash
+    return None
+
+
+def shell_command():
+    """Git Bash when it is installed (the player's shell), else PowerShell."""
+    bash = git_bash()
+    return [bash, "--login", "-i"] if bash else ["powershell.exe", "-NoLogo"]
 
 
 class Terminal:

@@ -116,6 +116,20 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(watch.tool("bash", {"command": "ls"}, FAILING))
         self.assertIsNone(watch.tool("bash", {"command": "ls"}, FAILING), "only the project's tests count")
 
+    def test_the_tests_without_bash_in_front_count_too(self):
+        watch = opencode_agent.Watch("bash ./tools/test.sh")
+        self.assertIsNone(watch.tool("bash", {"command": "./tools/test.sh"}, FAILING))
+        self.assertEqual(watch.tool("bash", {"command": "  bash   ./tools/test.sh "}, FAILING_AGAIN),
+                         "the same tests failed twice in a row", "spaces and a leading bash do not matter")
+        self.assertIsNone(watch.tool("bash", {"command": "./tools/test.sh --keep"}, FAILING))
+        self.assertIsNone(watch.tool("bash", {"command": "./tools/test.sh --keep"}, FAILING),
+                          "another command is not the tests")
+
+    def test_test_forms(self):
+        self.assertEqual(opencode_agent.test_forms("bash ./tools/test.sh"), {"bash ./tools/test.sh", "./tools/test.sh"})
+        self.assertEqual(opencode_agent.test_forms("python -m unittest"), {"python -m unittest"})
+        self.assertEqual(opencode_agent.test_forms(""), set())
+
     def test_a_long_silence(self):
         clock = Clock()
         watch = opencode_agent.Watch(TEST, quiet=480, clock=clock)
@@ -855,8 +869,9 @@ class AgentSetupTests(unittest.TestCase):
         model = config["provider"]["local"]["models"]["agent"]
         self.assertEqual(model["limit"]["context"], app.DEFAULTS["llama"]["context"] * 4 // 5,
                          "a margin: OpenCode counts behind llama.cpp")
-        self.assertEqual(config["permission"]["bash"], {"*": "deny", "bash ./tools/test.sh": "allow"},
-                         "the project's tests and no other command")
+        self.assertEqual(config["permission"]["bash"],
+                         {"*": "deny", "bash ./tools/test.sh": "allow", "./tools/test.sh": "allow"},
+                         "the project's tests, with or without `bash` in front, and no other command")
         self.assertEqual((config["permission"]["webfetch"], config["permission"]["external_directory"]),
                          ("deny", "deny"))
         self.assertEqual([os.path.basename(n) for n in config["instructions"]], ["agent.md", "luau.md"])
@@ -866,6 +881,31 @@ class AgentSetupTests(unittest.TestCase):
         for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
             self.assertTrue(env[key].startswith(os.path.join(app.DATA, "opencode")), key)
         self.assertEqual(env["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+
+    def test_opencode_runs_its_commands_in_git_bash(self):
+        # Started from the Atelier's icon there is no $SHELL, and OpenCode then
+        # ran `bash ./tools/test.sh` in PowerShell, where bash does not exist:
+        # a whole night's agent never ran a test.
+        saved = os.environ.pop("SHELL", None)
+        try:
+            env, _ = self.opencode_config("Game")
+        finally:
+            if saved is not None:
+                os.environ["SHELL"] = saved
+        bash = terminals.git_bash()
+        if bash is None:
+            self.skipTest("Git Bash is not installed here")
+        self.assertEqual(env["SHELL"], bash)
+        self.assertEqual(env["OPENCODE_GIT_BASH_PATH"], bash)
+        self.assertTrue(os.path.isfile(env["SHELL"]), "OpenCode only takes a shell that exists")
+        done = subprocess.run([env["SHELL"], "-c", "bash --version"], env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, "the project's `bash ./tools/test.sh` finds bash from there")
+
+    def test_git_bash_is_never_wsl(self):
+        bash = terminals.git_bash()
+        if bash is not None:
+            self.assertNotIn("system32", bash.lower())
+            self.assertTrue(os.path.isfile(bash))
 
     def test_a_project_without_tests_or_roblox(self):
         _, config = self.opencode_config("Notes")

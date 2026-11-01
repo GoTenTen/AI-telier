@@ -23,7 +23,7 @@ from urllib.parse import unquote
 
 from . import claude_info, terminals
 from .project import Projects
-from .opencode_agent import OpenCodeAgent, Workspace
+from .opencode_agent import OpenCodeAgent, Workspace, test_forms
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -320,7 +320,7 @@ class Atelier:
         what it may do, the notes it reads first) and the Atelier's folders."""
         settings = self.config["projects"][project]
         test = " ".join(settings.get("test") or [])
-        bash = {"*": "deny", **({test: "allow"} if test else {})}
+        bash = {"*": "deny", **{form: "allow" for form in sorted(test_forms(test))}}
         notes = [os.path.join(self.NOTES, "agent.md")]
         if settings.get("serve"):  # a Roblox project (Rojo)
             notes.append(os.path.join(self.NOTES, "luau.md"))
@@ -347,6 +347,12 @@ class Atelier:
             json.dump(config, handle, indent=1)
         env = terminals.clean_env()
         env = {k: v for k, v in env.items() if not k.startswith("CLAUDE")}
+        # OpenCode runs its commands in $SHELL, else in PowerShell, where the
+        # project's `bash ./tools/test.sh` does not exist. Started from the
+        # Atelier's icon there is no $SHELL: hand it Git Bash.
+        bash_path = terminals.git_bash()
+        if bash_path:
+            env.update(SHELL=bash_path, OPENCODE_GIT_BASH_PATH=bash_path)
         # OpenCode takes its folder from PWD, which a Git Bash parent sets to its own.
         env.update(OPENCODE_CONFIG=path, OPENCODE_DISABLE_AUTOUPDATE="1",
                    XDG_CONFIG_HOME=os.path.join(home, "config"), XDG_DATA_HOME=os.path.join(home, "data"),

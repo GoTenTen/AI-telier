@@ -35,6 +35,18 @@ TEXT_LIMIT = 1500
 WRITES = {"write", "edit", "patch", "multiedit"}
 
 
+def test_forms(test_command):
+    """The ways an agent may write the test command: as given, and without a
+    leading `bash` (the model often runs `./tools/test.sh` directly)."""
+    command = " ".join(test_command.split())
+    if not command:
+        return set()
+    forms = {command}
+    if command.startswith("bash "):
+        forms.add(command[len("bash "):])
+    return forms
+
+
 def failure_signature(output):
     """The failing lines of a test run, or "" when nothing failed."""
     lines = [TEMP_PATH.sub("<tmp>", line.strip()) for line in output.splitlines() if FAIL_LINE.search(line)]
@@ -55,6 +67,7 @@ class Watch:
 
     def __init__(self, test_command, quiet=QUIET, clock=time.time):
         self.test_command = test_command
+        self.tests = test_forms(test_command or "")
         self.quiet = quiet
         self.clock = clock
         self.reset()
@@ -63,6 +76,9 @@ class Watch:
         self.reads = {}
         self.last_failure = ""
         self.last_write = self.clock()
+
+    def is_test(self, args):
+        return " ".join(str(args.get("command", "")).split()) in self.tests
 
     def tool(self, name, args, output):
         """A finished tool call; returns why the agent is stuck, or None."""
@@ -77,7 +93,7 @@ class Watch:
             if self.reads[key] >= READS_BEFORE_STUCK:
                 return f"it read {os.path.basename(path)} {self.reads[key]} times without changing anything"
             return None
-        if name == "bash" and self.test_command and str(args.get("command", "")).strip() == self.test_command:
+        if name == "bash" and self.is_test(args):
             failure = failure_signature(output)
             again = failure and failure == self.last_failure
             self.last_failure = failure
@@ -254,7 +270,7 @@ class OpenCodeAgent:
             name, args, output = part.get("tool", "?"), state.get("input") or {}, str(state.get("output", ""))
             self.event("tool", f"{name} {json.dumps(args, ensure_ascii=False)[:300]}")
             self.event("result", output[-TEXT_LIMIT:])
-            if name == "bash" and str(args.get("command", "")).strip() == self.watch.test_command:
+            if name == "bash" and self.watch.is_test(args):
                 self.last_tests = output
             stuck = self.watch.tool(name, args, output)
             if stuck and self.helps < self.max_helps and self.helper is not None:
