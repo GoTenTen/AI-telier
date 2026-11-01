@@ -32,6 +32,14 @@ disent.
 
 - C'est un modèle local : **une tâche précise** réussit, une grande tâche
   floue échoue. Découpe.
+- **Sa mémoire est petite.** Au-delà d'environ 3 fichiers ou 40 000
+  caractères à comprendre, OpenCode résume la conversation, l'agent oublie
+  les fichiers et les relit en boucle sans rien écrire (une suite de tests
+  en 6 groupes sur 8 fichiers a échoué ainsi). Donne-lui 1 ou 2 fichiers à
+  modifier et peu à lire : découpe un gros morceau en plusieurs agents (un
+  groupe de tests chacun), et colle dans sa consigne les quelques
+  signatures, lignes ou valeurs utiles plutôt que de lui faire lire de
+  longs fichiers.
 - Chaque consigne dit : les fichiers à lire et à modifier, le résultat
   attendu, ce qu'il ne faut pas toucher, et comment vérifier (il peut lancer
   les tests du projet, et aucune autre commande).

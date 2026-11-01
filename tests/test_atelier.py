@@ -710,6 +710,8 @@ class AtelierTests(unittest.TestCase):
         self.assertIn("spawn_agent", brief)
         self.assertIn("paid quota", brief)
         self.assertIn("single file: never two at once", brief, "one feature after another")
+        self.assertIn("1 or 2 files to change", brief, "a small model's memory holds little")
+        self.assertIn("paste into its instructions", brief, "the lines it needs, not long files to read")
         self.assertIn("title", brief)
         self.assertEqual(argv[-2:], ["--", "Build the shop"], "the task is still its first message")
 
