@@ -375,6 +375,54 @@ class AtelierTests(unittest.TestCase):
         self.assertNotIn("work", git("worktree", "list", cwd=self.repo))
         self.assertEqual(self.call(f"/api/agent/{agent['id']}"), {"error": "no such agent"})
 
+    def waited(self, ident, minutes=0.5):
+        saved = mcp_server.ATELIER
+        mcp_server.ATELIER = self.url
+        try:
+            return mcp_server.run_tool("wait_agent", {"id": ident, "minutes": minutes})
+        finally:
+            mcp_server.ATELIER = saved
+
+    def test_wait_agent_returns_when_an_agent_fails(self):
+        # The conductor used to wait for a commit on the agent's branch: a
+        # failed agent makes none, and it waited for ever.
+        scenario(self.dir, ["not json at all", {"exit": 3}])
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo", "title": "Doomed"})
+        started = time.time()
+        view = self.waited(agent["id"])
+        self.assertLess(time.time() - started, 20, "as soon as it stops, not after the whole wait")
+        self.assertEqual((view["status"], view["title"]), ("failed", "Doomed"))
+        self.assertIn("code 3", " ".join(view["last"]), "the end of its log says why")
+        self.assertNotIn("note", view)
+        branch = f"atelier/{agent['id']}"
+        self.assertEqual(git("rev-parse", branch, cwd=self.repo), git("rev-parse", "HEAD", cwd=self.repo),
+                         "no commit on its branch: watching for one would never end")
+
+    def test_wait_agent_returns_when_an_agent_is_done(self):
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo", "title": "Made file"})
+        view = self.waited(agent["id"])
+        self.assertEqual(view["status"], "done")
+        self.assertIn("made it", view["summary"])
+
+    def test_wait_agent_says_when_the_agent_still_works(self):
+        scenario(self.dir, [{"sleep": 4}, text("late")])
+        agent = self.call("/api/agents", {"task": "slow", "project": "Demo"})
+        view = self.waited(agent["id"], minutes=0.02)
+        self.assertIn(view["status"], ("queued", "running"))
+        self.assertIn("call wait_agent again", view["note"])
+        self.assertEqual(self.waited(agent["id"])["status"], "done", "the next call sees the end")
+
+    def test_wait_agent_on_an_unknown_agent(self):
+        self.assertEqual(self.waited("nope"), {"error": "no such agent"})
+
+    def test_agent_status_is_light(self):
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.wait(agent["id"])
+        status = self.call(f"/api/agent/{agent['id']}/status")
+        self.assertIsInstance(status["events"], int, "asked every few seconds: a count, not the whole log")
+        self.assertLessEqual(len(status["last"]), 6)
+        self.assertEqual(status["status"], "done")
+
     def test_the_page_checking_in_is_noted(self):
         self.assertIsNone(self.atelier.last_seen)
         self.call("/api/state")
@@ -1320,7 +1368,7 @@ class McpTests(unittest.TestCase):
         self.assertIsNone(mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual({t["name"] for t in tools},
-                         {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent",
+                         {"spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent",
                           "start_task", "list_tasks", "task_diff"})
         calls = []
 
@@ -1356,6 +1404,39 @@ class McpTests(unittest.TestCase):
             self.assertIn("error", mcp_server.run_tool("list_tasks", {}))
         finally:
             mcp_server.TASK, mcp_server.call_atelier = saved
+
+    def test_wait_agent_polls_until_the_end_and_caps_the_wait(self):
+        saved = mcp_server.call_atelier
+        now = [0.0]
+        answers = iter(["queued", "running", "running", "stopped"])
+        asked = []
+
+        def fake(path, body=None):
+            asked.append(path)
+            return {"id": "a1", "status": next(answers)}
+        mcp_server.call_atelier = fake
+        try:
+            sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+            view = mcp_server.wait_agent("a1", 5, poll=3, clock=lambda: now[0], sleep=sleep)
+            self.assertEqual(view, {"id": "a1", "status": "stopped"}, "stopped is an end too")
+            self.assertEqual(set(asked), {"/api/agent/a1/status"})
+            self.assertEqual(now[0], 9)
+            answers = iter(["running"] * 1000)
+            now[0] = 0.0
+            view = mcp_server.wait_agent("a1", 999, poll=3, clock=lambda: now[0], sleep=sleep)
+            self.assertIn("after 10 min", view["note"], "never longer than WAIT_MAX")
+            self.assertEqual(now[0], mcp_server.WAIT_MAX * 60)
+            answers = iter(["running"] * 1000)
+            now[0] = 0.0
+            view = mcp_server.wait_agent("a1", "soon", poll=3, clock=lambda: now[0], sleep=sleep)
+            self.assertIn(f"after {mcp_server.WAIT_DEFAULT} min", view["note"], "a junk wait falls back")
+        finally:
+            mcp_server.call_atelier = saved
+
+    def test_the_conductor_is_told_to_wait_with_wait_agent(self):
+        self.assertIn("wait_agent", app.DELEGATE)
+        self.assertIn("never wait for a commit", app.DELEGATE)
+        self.assertIn("wait_agent", app.AGENT_TOOLS, "a task's session may call it without asking")
 
     def test_atelier_down_is_reported(self):
         saved = mcp_server.ATELIER

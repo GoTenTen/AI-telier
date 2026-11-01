@@ -66,7 +66,7 @@ DEFAULTS = {
 # A task's Claude Code session gets the local agents through the Atelier's
 # MCP server, started with --task: these tools only, allowed without asking.
 MCP_SERVER = os.path.join(ROOT, "mcp_server.py")
-AGENT_TOOLS = ["spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"]
+AGENT_TOOLS = ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"]
 DELEGATE = (
     "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, "
     "discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, "
@@ -83,7 +83,9 @@ DELEGATE = (
     "piece into several agents (one test group each), and paste into its instructions the few signatures, "
     "lines or values it needs instead of sending it to read long files. Write its "
     "instructions in English. Commit your own work before spawning one: it starts from your branch's last "
-    "commit. When one is done, read agent_diff; if it is right, bring it in with "
+    "commit. Wait for an agent with wait_agent: it returns the moment the agent is done, failed or "
+    "stopped (call it again while it says the agent still works); never wait for a commit on its branch, "
+    "a failed agent makes none. When one is done, read agent_diff; if it is right, bring it in with "
     "`git merge --no-edit atelier/<its id>`, then discard_agent; if it is wrong, discard it and do that "
     "piece yourself. Use a Claude subagent only for a piece a local agent failed at, or one too big or too "
     "subtle for a small model. In your final report, list the local agents by title and say what each did.")
@@ -447,6 +449,13 @@ class Atelier:
     def agent_view(agent):
         return {**agent.summary_view(), "project": getattr(agent, "project", ""),
                 "parent": getattr(agent, "parent", None), "title": getattr(agent, "title", "")}
+
+    def agent_status(self, ident):
+        """How an agent stands, light enough to ask every few seconds: its view
+        and the end of its log (why it stopped, when it has)."""
+        agent = self.agents[ident]
+        last = [f"{e['kind']}: {e['text'][-400:]}" for e in agent.events[-6:]]
+        return {**self.agent_view(agent), "last": last}
 
     def diff(self, ident):
         agent = self.agents[ident]
@@ -891,6 +900,8 @@ def handler_for(atelier):
                 if len(parts) == 4 and parts[:2] == ["api", "task"] and parts[3] == "tests":
                     atelier.tasks[parts[2]]
                     return self.send(200, {"output": atelier.projects.output_of("task:" + parts[2])})
+                if len(parts) == 4 and parts[:2] == ["api", "agent"] and parts[3] == "status":
+                    return self.send(200, atelier.agent_status(parts[2]))
                 if len(parts) == 4 and parts[:2] == ["api", "agent"] and parts[3] == "diff":
                     return self.send(200, {"diff": atelier.diff(parts[2])})
             except KeyError:

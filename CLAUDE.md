@@ -22,6 +22,11 @@ aucune expérience de Lua.
   lancée par `start_task` a déjà ses propres agents locaux et s'en sert
   d'elle-même : inutile de le lui dire.
 - Sans `project`, ces outils prennent le projet choisi dans l'Atelier.
+- `wait_agent(id)` : attend qu'un agent s'arrête, quelle qu'en soit la raison
+  (fini, échoué, arrêté) et le dit aussitôt, avec la fin de son journal.
+  S'il travaille encore au bout de 5 minutes, il le dit : rappelle-le.
+  N'attends jamais un commit sur la branche d'un agent : un agent qui
+  échoue n'en fait pas, et tu attendrais pour rien.
 - `list_agents`, `agent_log(id)`, `agent_diff(id)`, `stop_agent(id)`,
   `discard_agent(id)`.
 

@@ -144,6 +144,10 @@ le même fichier sans rien changer, qu'il n'écrit rien pendant 7 minutes, ou
 qu'il le demande lui-même (une ligne `HELP:`). Trois questions au plus par
 agent ; sa colonne affiche « aide 1 / 3 » et les échanges dans son journal.
 
+Dès qu'un agent s'arrête (fini, échoué ou arrêté), Claude le sait
+(`wait_agent`) et passe à la suite, sans attendre un commit qui ne
+viendrait pas.
+
 Quand il a fini, ses changements sont
 enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`. Lancé par
 une tâche, il part de la branche de cette tâche, qui fusionne son travail

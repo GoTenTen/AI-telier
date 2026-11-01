@@ -10,12 +10,20 @@ agents only, and they work from that task's branch, for it.
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
 ATELIER = "http://127.0.0.1:7878"
 TASK = None  # the task this server works for, with --task
-AGENT_TOOLS = {"spawn_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"}
+AGENT_TOOLS = {"spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"}
+# An agent in these is not over yet; any other status (done, failed, stopped) is its end.
+WAITING = {"queued", "running"}
+WAIT_POLL = 3
+# One call waits at most this long, so a message from the user is not held up
+# for an agent's whole half hour: the conductor calls again.
+WAIT_DEFAULT = 5
+WAIT_MAX = 10
 
 TITLE = {"type": "string", "description": "a short title, 3 to 6 words, shown on the agent's column so the "
                                         "user sees at a glance what it does"}
@@ -43,6 +51,16 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "task_diff", "description": "A task's commits and changes since it started.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+    {"name": "wait_agent",
+     "description": "Wait for an agent to stop, whatever the reason: returns the moment it is done, failed "
+                    "or stopped, with its status, summary and last log lines. If it is still working after "
+                    "`minutes`, it says so: call again. Use this to wait for an agent; never wait for a "
+                    "commit on its branch, which a failed agent never makes.",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string"},
+         "minutes": {"type": "number", "description": f"how long to wait at most (default {WAIT_DEFAULT}, "
+                                                      f"at most {WAIT_MAX})"}},
+         "required": ["id"]}},
     {"name": "list_agents", "description": "Every agent: id, title, task, status, speed, how long it took, "
                                            "how many questions it asked Claude.",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -85,6 +103,22 @@ def call_atelier(path, body=None):
         return {"error": "the Atelier is not running: double-click Atelier.pyw"}
 
 
+def wait_agent(ident, minutes=WAIT_DEFAULT, poll=WAIT_POLL, clock=time.time, sleep=time.sleep):
+    """The agent's view once it has stopped, or after `minutes` with a note that it still works."""
+    try:
+        minutes = min(max(float(minutes), 0), WAIT_MAX)
+    except (TypeError, ValueError):
+        minutes = WAIT_DEFAULT
+    start = clock()
+    while True:
+        view = call_atelier(f"/api/agent/{ident}/status")
+        if "error" in view or view.get("status") not in WAITING:
+            return view
+        if clock() - start >= minutes * 60:
+            return {**view, "note": f"still {view['status']} after {minutes:g} min of waiting: call wait_agent again"}
+        sleep(poll)
+
+
 def run_tool(name, args):
     if TASK is not None and name not in AGENT_TOOLS:
         return {"error": "unknown tool: " + name}
@@ -101,6 +135,8 @@ def run_tool(name, args):
         return state.get("tasks", state)
     if name == "task_diff":
         return call_atelier(f"/api/task/{args['id']}/diff")
+    if name == "wait_agent":
+        return wait_agent(args["id"], args.get("minutes", WAIT_DEFAULT))
     if name == "list_agents":
         state = call_atelier("/api/state")
         agents = state.get("agents", state) if isinstance(state, dict) else state
