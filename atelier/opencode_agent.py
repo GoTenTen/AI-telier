@@ -282,7 +282,8 @@ class OpenCodeAgent:
             f"Its last test run (end):\n{self.last_tests[-3000:] or '(none yet)'}\n\n"
             f"Its last words:\n{self.last_text[-1500:]}\n\n"
             "Answer in at most 10 lines: what is wrong and how to fix it. Point at the exact line when you can. "
-            "Do not write the whole solution; the model does the work.")
+            "Do not write the whole solution; the model does the work. It can only read, search and edit "
+            f"files and run `{self.watch.test_command or 'no command'}`: never tell it to run anything else.")
         try:
             answer = self.helper(question).strip()
         except Exception as error:

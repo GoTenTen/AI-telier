@@ -19,6 +19,9 @@ This project is Luau, not plain Lua and not JavaScript or Python.
   (`7.1 * 10` is 70.999...). To truncate a decimal safely, work in whole
   numbers first (`value // 100` for tenths of a thousand) or add a tiny
   epsilon before flooring.
+- Keep type annotations simple, or leave them out on local tables.
+  `{ number, string }` is NOT a tuple type in Luau; a list of pairs is
+  just `local UNITS = { { 1e12, "T" }, { 1e9, "B" } }` with no annotation.
 - `x // y` is floor division, `x % y` the remainder; `string.format("%d", n)`
   needs a whole number.
 - Errors show the line of the bundled test file, not of your file: read

@@ -195,6 +195,7 @@ class OpenCodeAgentTests(unittest.TestCase):
         self.assertIn("A.luau 3 times", question)
         self.assertIn("write out.txt", question, "the task")
         self.assertIn("list[0]", question, "what it changed so far")
+        self.assertIn("run `bash ./tools/test.sh`: never tell it to run anything else", question)
         first, second = calls_of(self.calls)
         self.assertNotIn("--session", first["argv"])
         self.assertEqual(second["argv"][5:7], ["--session", "ses_fake"], "the same OpenCode session goes on")
