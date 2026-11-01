@@ -19,11 +19,13 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 - Le modèle : `C:\Dev\tools-ext\models\Ternary-Bonsai-2-27B-PTQ1_0.gguf`,
   lancé par la version de llama.cpp de son fabricant
   (`C:\Dev\tools-ext\llama-prism\`), réflexion « moyen » (à fond, il tourne
-  en rond). Il prend environ 8,5 Go de la carte et laisse le processeur
-  libre.
+  en rond). Sa mémoire de travail (82 000 mots-machine) est rangée en
+  format compact : environ 8,7 Go de la carte en tout, le processeur reste
+  libre. Avec moins de place, OpenCode résumait la conversation tous les
+  deux ou trois fichiers et l'agent relisait tout sans jamais écrire.
 - **Un agent à la fois** : les suivants attendent leur tour (« en attente »).
-  Le modèle n'est chargé qu'une fois ; chaque agent en plus demanderait
-  environ 2,5 Go de mémoire de travail, au-delà des 10 Go qu'on s'est fixés.
+  Le modèle n'est chargé qu'une fois, mais chaque agent en plus demanderait
+  sa propre mémoire de travail, au-delà des 10 Go qu'on s'est fixés.
 - Sans ce modèle, l'Atelier prend celui d'Ollama.
 
 ## Plusieurs tâches en parallèle

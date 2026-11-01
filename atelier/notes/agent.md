@@ -8,6 +8,12 @@ answers questions during the task: decide, act, check.
 - Change only the files the task allows. Never change the project's tools
   or test scripts (`tools/`, `scripts/`, build files) to make your work
   pass: fix your own files instead.
+- Do not read the project's tools or test runner (`tools/`, `scripts/`):
+  they are long and you do not need them. The test runner finds every test
+  suite by itself; the existing test files show you all you need.
+- Your memory is limited: read only what the task needs, and long files in
+  parts. When the conversation has been summed up, do not start over: take
+  the next step the summary names, and write your files as soon as you can.
 - Write the files early, then run the tests. Do not plan for long.
 - When a test fails or crashes, the fault is almost always in YOUR new
   code. Read your own file again, line by line, before you look anywhere

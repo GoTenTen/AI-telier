@@ -803,7 +803,9 @@ class BackendTests(unittest.TestCase):
             argv, options = started[0]
             self.assertEqual(argv[:3], [server, "-m", model])
             self.assertEqual(argv[argv.index("--parallel") + 1], "1")
-            self.assertEqual(argv[-2:], ["--reasoning-effort", "medium"])
+            self.assertEqual(argv[argv.index("--reasoning-effort") + 1], "medium")
+            self.assertEqual(argv[argv.index("-ctk") + 1], "q8_0", "its working memory in 8 bits")
+            self.assertGreaterEqual(int(argv[argv.index("-c") + 1]), 81920, "room enough not to sum up every few files")
             self.assertEqual(options["creationflags"], app.NO_WINDOW)
             self.assertEqual(backend.note, "llama.cpp, un agent à la fois")
             config["llama"]["model"] = os.path.join(folder, "gone.gguf")

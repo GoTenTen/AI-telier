@@ -45,10 +45,14 @@ DEFAULTS = {
     "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
     # The local model. Bonsai's fast file needs PrismML's own llama.cpp; it
     # thinks in circles at its default effort, hence "medium". One agent at a
-    # time keeps llama.cpp under 10 GB of the card (8.5 GB measured).
+    # time keeps llama.cpp under 10 GB of the card. Its working memory is
+    # stored in 8 bits: 80k tokens in 8.7 GB measured, where 40k in 16 bits
+    # took 8.5 GB and was too small (OpenCode summed up the conversation every
+    # few files and the agent read them again, never writing).
     "llama": {"server": "C:/Dev/tools-ext/llama-prism/llama-server.exe",
               "model": "C:/Dev/tools-ext/models/Ternary-Bonsai-2-27B-PTQ1_0.gguf",
-              "args": ["--reasoning-effort", "medium"], "port": 8080, "parallel": 1, "context": 40960},
+              "args": ["--reasoning-effort", "medium", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"],
+              "port": 8080, "parallel": 1, "context": 81920},
     # OpenCode runs each agent; a stuck agent asks this Claude model one question.
     "opencode": os.path.join(ROOT, "vendor", "opencode", "opencode.exe"),
     "helper_model": "sonnet",
