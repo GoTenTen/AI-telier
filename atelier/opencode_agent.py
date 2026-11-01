@@ -23,7 +23,7 @@ import time
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
-QUIET = 8 * 60
+QUIET = 7 * 60
 MAX_HELPS = 3
 READS_BEFORE_STUCK = 3
 HELP_LINE = re.compile(r"^\s*HELP:\s*(.+)$", re.M)

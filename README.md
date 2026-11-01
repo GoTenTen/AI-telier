@@ -140,7 +140,7 @@ essais.
 courte à Claude (Sonnet, sans outils) avec sa tâche, ses changements et
 l'erreur ; la réponse lui est donnée et il reprend là où il en était. Il
 bloque quand le même test échoue deux fois de suite, qu'il relit trois fois
-le même fichier sans rien changer, qu'il n'écrit rien pendant 8 minutes, ou
+le même fichier sans rien changer, qu'il n'écrit rien pendant 7 minutes, ou
 qu'il le demande lui-même (une ligne `HELP:`). Trois questions au plus par
 agent ; sa colonne affiche « aide 1 / 3 » et les échanges dans son journal.
 
