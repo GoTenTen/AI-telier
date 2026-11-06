@@ -10,7 +10,7 @@ use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, vec2};
 use serde_json::Value;
 
-use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MODELS, IMAGE_COUNT, Problem, image_kind};
+use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
 use crate::opencode::Agent;
 use crate::terminal::Terminal;
 use crate::view;
@@ -41,6 +41,7 @@ enum Dialog {
     None,
     NewAgent { project: String, title: String, task: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
+    NewMission { project: String, account: String, mission: String },
     AddProject { path: String, name: String, named: bool, test: String, roblox: bool },
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
@@ -200,7 +201,7 @@ impl App {
     fn side(&mut self, ui: &mut egui::Ui) {
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
-            ui.heading("Atelier");
+            ui.heading("AI-Telier");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
@@ -226,7 +227,7 @@ impl App {
             }
         });
         ui.separator();
-        let footer = 118.0;
+        let footer = 134.0;
         egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
             match self.tab {
                 Tab::Work => self.work_tab(ui),
@@ -289,6 +290,29 @@ impl App {
             }
         });
         card(ui, |ui| {
+            ui.strong("Super agents");
+            ui.weak("Gemini CLI sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
+            let accounts: Vec<(String, String)> = self.atelier.super_accounts().into_iter().map(|a| (a.id, a.name)).collect();
+            let chosen = settings["super_account"].as_str().unwrap_or("gemini").to_owned();
+            ui.horizontal(|ui| {
+                ui.label("Compte");
+                if let Some(value) = pick(ui, "super_account", &chosen, &accounts) {
+                    self.setting("super_account", &value);
+                }
+            });
+            let limits: Vec<(String, String)> = SUPER_LIMITS.iter().map(|limit| (limit.to_string(), limit.to_string())).collect();
+            ui.horizontal(|ui| {
+                ui.label("À la fois, au plus");
+                if let Some(value) = pick(ui, "super_limit", settings["super_limit"].as_str().unwrap_or("2"), &limits) {
+                    self.setting("super_limit", &value);
+                }
+            });
+            ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
+            if wide(ui, "Nouvelle mission") {
+                self.dialog = Dialog::NewMission { project: self.current_project(), account: chosen.clone(), mission: String::new() };
+            }
+        });
+        card(ui, |ui| {
             ui.strong("Agents locaux");
             ui.weak("Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
             let efforts: Vec<(String, String)> = AGENT_EFFORTS.iter().map(|(k, l, m)| ((*k).to_owned(), format!("{l} ({m} min)"))).collect();
@@ -324,7 +348,8 @@ impl App {
                 None => (OFF, "en pause".to_owned()),
             };
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
-            if self.row(ui, colour, task["title"].as_str().unwrap_or(""), &tag) {
+            let name = format!("{}{}", if task["super"] == true { "★ " } else { "" }, task["title"].as_str().unwrap_or(""));
+            if self.row(ui, colour, &name, &tag) {
                 match task["terminal"].as_str() {
                     Some(id) => self.reveal_terminal(id),
                     None => {
@@ -470,7 +495,7 @@ impl App {
                         if ui.small_button("Retirer").clicked() {
                             let target = name.clone();
                             self.dialog = Dialog::Confirm {
-                                text: format!("Retirer « {name} » de l'Atelier ? Son dossier n'est pas touché."),
+                                text: format!("Retirer « {name} » de l'AI-Telier ? Son dossier n'est pas touché."),
                                 yes: Box::new(move |atelier| atelier.remove_project(&target).map_err(|p| p.to_string())),
                             };
                         }
@@ -530,6 +555,9 @@ impl App {
                     }
                 });
             });
+            if let Some(load) = self.state["processor"].as_f64() {
+                ui.small(format!("Processeur {load} %"));
+            }
             let gpu = self.state["gpu"].clone();
             if !gpu.is_null() {
                 let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
@@ -559,7 +587,8 @@ impl App {
         let count = terminals.len() + agents.len();
         if count == 0 {
             ui.centered_and_justified(|ui| {
-                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvel agent » : un agent local, gratuit, pour une petite tâche.");
+                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvelle mission » : un super agent Gemini, sur une mission.
+« Nouvel agent » : un agent local, gratuit, pour une petite tâche.");
             });
             return;
         }
@@ -822,6 +851,32 @@ impl App {
                         }
                     });
                 }
+                Dialog::NewMission { project, account, mission } => {
+                    ui.heading("Nouvelle mission");
+                    ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il te demande ton accord dans son panneau avant d'agir.");
+                    let who: Vec<(String, String)> = self.atelier.super_accounts().into_iter().map(|a| (a.id, a.name)).collect();
+                    ui.horizontal(|ui| {
+                        if let Some(value) = pick(ui, "mission-project", project, &projects) {
+                            *project = value;
+                        }
+                        if let Some(value) = pick(ui, "mission-account", account, &who) {
+                            *account = value;
+                        }
+                    });
+                    ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("La fiche de mission : le but, les fichiers, ce qu'il ne faut pas toucher."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Lancer").clicked() {
+                            let (mission, project, account) = (mission.clone(), project.clone(), account.clone());
+                            self.in_background(ctx, move |atelier| {
+                                atelier.start_mission(&mission, Some(&project), &account).map(|_| ()).map_err(|p| p.to_string())
+                            });
+                            keep = false;
+                        }
+                    });
+                }
                 Dialog::AddProject { path, name, named, test, roblox } => {
                     ui.heading("Ajouter un dossier");
                     ui.weak("N'importe quel dossier de travail : un jeu, un site, des scripts…");
@@ -883,7 +938,7 @@ impl App {
                 }
                 Dialog::AddAccount { name, provider } => {
                     ui.heading("Ajouter un compte");
-                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'Atelier ne voit jamais ton mot de passe.");
+                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'AI-Telier ne voit jamais ton mot de passe.");
                     ui.horizontal(|ui| {
                         ui.label("Nom");
                         ui.text_edit_singleline(name);
@@ -955,7 +1010,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         if now_waiting.len() != self.waiting.len() {
-            let title = if now_waiting.is_empty() { "Atelier".to_owned() } else { format!("({}) Atelier", now_waiting.len()) };
+            let title = if now_waiting.is_empty() { "AI-Telier".to_owned() } else { format!("({}) AI-Telier", now_waiting.len()) };
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
         self.waiting = now_waiting;

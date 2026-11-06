@@ -29,7 +29,7 @@ fn the_whole_chain_with_the_real_programs() {
     git(&["commit", "-q", "-m", "start"], &repo).unwrap();
     let paths = Paths::under(&top.join("home"));
     config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": ["bash", "./test.sh"]}}})).unwrap();
-    let exe = env!("CARGO_BIN_EXE_atelier");
+    let exe = env!("CARGO_BIN_EXE_AI-Telier");
     let atelier = Atelier::new(paths, Options { exe: exe.into(), ..Options::default() });
     let route: Arc<Route> = {
         let atelier = atelier.clone();
@@ -95,6 +95,43 @@ fn the_whole_chain_with_the_real_programs() {
     println!("[real] Claude Code said: {}", answer["result"]);
     assert!(answer["result"].as_str().unwrap_or("").contains("Hello file"), "{}", String::from_utf8_lossy(&done.stderr));
 
+    atelier.shutdown();
+    let _ = fs::remove_dir_all(&top);
+}
+
+/// The real Gemini CLI opens on its own login folder and accepts how it is
+/// started. Nothing is signed in or accepted here: it stops at its first screen.
+#[test]
+#[ignore = "the real Gemini CLI"]
+fn the_real_gemini_starts_on_a_mission() {
+    let top = std::env::temp_dir().join(format!("atelier-gemini-{}", random_id()));
+    let repo = top.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@t"]] {
+        git(&args, &repo).unwrap();
+    }
+    fs::write(repo.join("readme.txt"), "hello").unwrap();
+    git(&["add", "-A"], &repo).unwrap();
+    git(&["commit", "-q", "-m", "start"], &repo).unwrap();
+    let paths = Paths::under(&top.join("home"));
+    config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}}})).unwrap();
+    let atelier = Atelier::new(paths, Options { exe: env!("CARGO_BIN_EXE_AI-Telier").into(), ..Options::default() });
+    let account = atelier.add_account("Essai", "gemini").unwrap();
+    let mission = atelier.start_mission("Say hello", Some("Demo"), &account.id).unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| Some(t.id.as_str()) == mission["terminal"].as_str()).unwrap();
+    let started = Instant::now();
+    let mut screen = String::new();
+    while started.elapsed().as_secs() < 60 {
+        std::thread::sleep(Duration::from_secs(2));
+        screen = terminal.screen_text();
+        if started.elapsed().as_secs() > 25 && !screen.trim().is_empty() {
+            break;
+        }
+    }
+    println!("[real] Gemini's screen:\n{screen}");
+    assert!(!screen.contains("Unknown argument") && !screen.contains("Not enough arguments"), "how it is started");
+    assert!(!screen.trim().is_empty());
+    assert!(terminal.alive(), "it waits for its first answer");
     atelier.shutdown();
     let _ = fs::remove_dir_all(&top);
 }

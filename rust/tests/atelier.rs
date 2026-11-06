@@ -513,7 +513,7 @@ fn gemini_gets_its_task_through_a_file_and_its_tools_out_of_git() {
 #[test]
 fn gemini_missing_says_so_before_making_a_copy() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": ""}));
+    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
     let refused = world.atelier.start_task("x", Some("Demo"), Vec::new(), Some("gemini")).unwrap_err();
     assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
     assert_eq!(branches(&world.repo).trim(), "");
@@ -612,7 +612,7 @@ fn projects_are_any_folder() {
     assert!(!plain.join(".git").exists(), "nothing done before the answer");
     atelier.add_project("Plain", &format!("\"{shown}\""), "bash ./t.sh", true, true).unwrap();
     assert!(plain.join(".git").exists());
-    assert!(git(&["log", "--oneline"], &plain).unwrap().contains("Start with the Atelier"));
+    assert!(git(&["log", "--oneline"], &plain).unwrap().contains("Start with the AI-Telier"));
     assert_eq!(atelier.active_project().as_deref(), Some("Plain"), "the new one is the current one");
     let stored = config::load(&atelier.paths);
     assert_eq!(stored["projects"]["Plain"]["test"], "bash ./t.sh");
@@ -682,7 +682,7 @@ fn the_real_program_speaks_mcp_on_its_console_streams() {
     // The program has no console window of its own: its streams must still work,
     // or no conductor would ever get its tools.
     let _guard = one_at_a_time();
-    let exe = env!("CARGO_BIN_EXE_atelier");
+    let exe = env!("CARGO_BIN_EXE_AI-Telier");
     let mut child = Command::new(exe).args(["--mcp", "--port", "1", "--task", "t1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     {
         use std::io::Write;
@@ -713,4 +713,111 @@ fn asking_claude_uses_the_real_path_with_a_stand_in() {
     assert!(run["cwd"].as_str().unwrap().ends_with("help"), "away from any CLAUDE.md");
     let broken = World::new(json!({"claude": "C:/no/such.exe"}));
     assert!(broken.atelier.ask_claude("x").unwrap_err().contains("not installed"));
+}
+
+#[test]
+fn a_mission_gets_its_rules_and_its_own_branch() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = world.atelier.start_mission("Build the shop & its tests", Some("Demo"), "gemini").unwrap();
+    assert_eq!(mission["super"], true);
+    assert_eq!(mission["account"], "gemini");
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(!argv.iter().any(|a| *a == "--yolo" || *a == "-y" || *a == "--approval-mode"), "the player keeps the approvals: {argv:?}");
+    let at = argv.iter().position(|a| *a == "-i").unwrap();
+    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
+    let written = fs::read_to_string(prompt).unwrap();
+    assert!(written.contains("Build the shop & its tests"));
+    assert!(written.contains("super agent") && written.contains("merge nothing") && written.contains("one single report"));
+    assert!(branches(&world.repo).contains(mission["branch"].as_str().unwrap()));
+}
+
+#[test]
+fn a_plain_task_has_no_mission_rules_and_does_not_count() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("A plain task", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    assert_eq!(task["super"], false);
+    assert_eq!(world.atelier.supers_running(), 0);
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let at = argv.iter().position(|a| *a == "-i").unwrap();
+    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
+    assert!(!fs::read_to_string(prompt).unwrap().contains("super agent"));
+}
+
+#[test]
+fn the_limit_of_super_agents_holds_for_starts_and_resumes() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let atelier = &world.atelier;
+    assert_eq!(atelier.super_limit(), 2, "2 unless the player says otherwise");
+    let first = atelier.start_mission("One", Some("Demo"), "gemini").unwrap();
+    atelier.start_mission("Two", Some("Demo"), "gemini").unwrap();
+    let before = branches(&world.repo);
+    let refused = atelier.start_mission("Three", Some("Demo"), "gemini").unwrap_err();
+    assert!(refused.to_string().contains("Déjà 2 super agents"), "{refused}");
+    assert_eq!(branches(&world.repo), before, "no copy for a refused mission");
+
+    // A pause frees a place, and taking it back needs one.
+    atelier.close_terminal(first["terminal"].as_str().unwrap());
+    assert_eq!(atelier.supers_running(), 1);
+    let third = atelier.start_mission("Three", Some("Demo"), "gemini").unwrap();
+    assert!(atelier.resume_task(first["id"].as_str().unwrap()).is_err(), "full again");
+
+    atelier.change_setting("super_limit", "3").unwrap();
+    atelier.resume_task(first["id"].as_str().unwrap()).unwrap();
+    assert_eq!(atelier.supers_running(), 3);
+    assert!(atelier.start_mission("Four", Some("Demo"), "gemini").is_err(), "3 is the most");
+    assert!(atelier.change_setting("super_limit", "4").is_err());
+    assert!(atelier.change_setting("super_limit", "1").is_err());
+    atelier.close_terminal(third["terminal"].as_str().unwrap());
+    atelier.resume_task(third["id"].as_str().unwrap()).unwrap();
+}
+
+#[test]
+fn a_super_agent_needs_a_gemini_account() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let atelier = &world.atelier;
+    assert!(atelier.start_mission("x", Some("Demo"), "claude").is_err());
+    assert!(atelier.start_mission("x", Some("Demo"), "nobody").is_err());
+    assert!(atelier.start_mission("  ", Some("Demo"), "gemini").is_err());
+    assert_eq!(branches(&world.repo).trim(), "");
+    assert!(atelier.change_setting("super_account", "claude").is_err());
+
+    let second = atelier.add_account("Mon second", "gemini").unwrap();
+    let other = atelier.add_account("Autre Claude", "claude").unwrap();
+    let names: Vec<String> = atelier.super_accounts().into_iter().map(|a| a.id).collect();
+    assert_eq!(names, vec!["gemini".to_owned(), second.id.clone()], "only Gemini's accounts");
+    assert!(!names.contains(&other.id));
+    atelier.change_setting("super_account", &second.id).unwrap();
+    atelier.remove_account(&second.id).unwrap();
+    assert_eq!(atelier.config()["settings"]["super_account"], "gemini", "back to the one always there");
+}
+
+#[test]
+fn a_missing_gemini_refuses_a_mission_before_any_copy() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let refused = world.atelier.start_mission("x", Some("Demo"), "gemini").unwrap_err();
+    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    assert_eq!(branches(&world.repo).trim(), "");
+}
+
+#[test]
+fn the_processor_is_read_and_reported() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    assert!(world.atelier.state()["processor"].is_null(), "nothing to compare yet");
+    world.atelier.read_processor();
+    assert!(world.atelier.state()["processor"].is_null(), "one reading says nothing");
+    let started = std::time::Instant::now();
+    while started.elapsed().as_millis() < 300 {
+        std::hint::black_box(started.elapsed());
+    }
+    world.atelier.read_processor();
+    let load = world.atelier.state()["processor"].as_f64().expect("a load after two readings");
+    assert!((0.0..=100.0).contains(&load), "{load}");
 }

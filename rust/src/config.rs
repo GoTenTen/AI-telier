@@ -51,9 +51,11 @@ pub fn defaults() -> Value {
     .or_else(|| crate::system::on_path("opencode"))
     .map(|path| path.to_string_lossy().into_owned())
     .unwrap_or_default();
-    let gemini = std::env::var_os("APPDATA")
-        .map(|folder| PathBuf::from(folder).join("npm").join("gemini.cmd"))
-        .filter(|path| path.is_file())
+    // Where npm puts it with Node's installer, then with Node unpacked for one user.
+    let gemini = [("APPDATA", r"npm\gemini.cmd"), ("LOCALAPPDATA", r"Programs\nodejs\gemini.cmd")]
+        .into_iter()
+        .filter_map(|(folder, file)| std::env::var_os(folder).map(|folder| PathBuf::from(folder).join(file)))
+        .find(|path| path.is_file())
         .or_else(|| crate::system::on_path("gemini"))
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -76,7 +78,8 @@ pub fn defaults() -> Value {
         "gemini": gemini,
         // Extra signed-in accounts, each with a login folder of its own.
         "accounts": [],
-        "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude"},
+        "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude",
+                     "super_account": "gemini", "super_limit": "2"},
     })
 }
 
@@ -93,6 +96,10 @@ pub fn load(paths: &Paths) -> Value {
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     merge(&mut config, &defaults());
+    // Saved before Gemini CLI was installed: look for it again.
+    if config["gemini"] == "" {
+        config["gemini"] = defaults()["gemini"].clone();
+    }
     if !path.exists() {
         let _ = write(&path, &config);
     }

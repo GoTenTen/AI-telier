@@ -1,6 +1,6 @@
 //! Gives a conductor its hands on the Atelier: an MCP server over stdio.
 //!
-//! The Claude Code or Gemini CLI session starts `atelier.exe --mcp` by itself.
+//! The Claude Code or Gemini CLI session starts `AI-Telier.exe --mcp` by itself.
 //! It only talks to the Atelier running on this PC, at 127.0.0.1. Started with
 //! --task <id> it offers the local agents only, and they work from that task's
 //! branch, for it.
@@ -37,12 +37,12 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "spawn_agent",
                "description": "Start a local model agent (OpenCode) on one precise task, in its own git working copy and branch (atelier/<id>). Agents run one at a time: later ones wait their turn. Returns its id. The task should name the files, the expected result and how to check it.",
                "inputSchema": {"type": "object", "properties": {"title": title_schema(), "task": {"type": "string"},
-                   "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},
+                   "project": {"type": "string", "description": "default: the project chosen in the AI-Telier"}},
                    "required": ["title", "task"]}}),
         json!({"name": "start_task",
-               "description": "Start a Claude Code session on one task, in its own git working copy and branch (atelier/<id>), in a new panel of the Atelier, next to the others. Use it to run several sizeable tasks in parallel; give each task different files. The user follows and answers each session in its panel. Returns its id and branch.",
+               "description": "Start a Claude Code session on one task, in its own git working copy and branch (atelier/<id>), in a new panel of the AI-Telier, next to the others. Use it to run several sizeable tasks in parallel; give each task different files. The user follows and answers each session in its panel. Returns its id and branch.",
                "inputSchema": {"type": "object", "properties": {"task": {"type": "string"},
-                   "project": {"type": "string", "description": "default: the project chosen in the Atelier"}},
+                   "project": {"type": "string", "description": "default: the project chosen in the AI-Telier"}},
                    "required": ["task"]}}),
         json!({"name": "list_tasks", "description": "Every task: id, task, branch, running or paused, commits and uncommitted changes.",
                "inputSchema": {"type": "object", "properties": {}}}),
@@ -90,7 +90,7 @@ impl Mcp {
         let text = body.map(|body| body.to_string());
         match request(&url, text.as_deref(), Duration::from_secs(60)) {
             Ok((_, answer)) => serde_json::from_str(&answer).unwrap_or_else(|_| json!({"error": "bad answer"})),
-            Err(_) => json!({"error": "the Atelier is not running: open it first"}),
+            Err(_) => json!({"error": "the AI-Telier is not running: open it first"}),
         }
     }
 
@@ -173,7 +173,7 @@ impl Mcp {
     }
 }
 
-/// `atelier.exe --mcp [--port N] [--task id]`: speaks over stdin and stdout until they close.
+/// `AI-Telier.exe --mcp [--port N] [--task id]`: speaks over stdin and stdout until they close.
 pub fn main(args: &[String]) {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).cloned();
     let mcp = Mcp {

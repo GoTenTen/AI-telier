@@ -46,7 +46,7 @@ impl World {
         git(&["commit", "-q", "-m", "start"], &repo).unwrap();
         let paths = Paths::under(&top.join("home"));
         let stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
-                            "claude": fake_cli().to_string_lossy(), "gemini": ""});
+                            "claude": fake_cli().to_string_lossy(), "gemini": "C:/nowhere/gemini.cmd"});
         config::write(&paths.data.join("config.json"), &stored).unwrap();
         let cli_log = top.join("cli.jsonl");
         // SAFETY: these tests run one at a time (one_at_a_time).
@@ -130,7 +130,7 @@ fn a_new_task_starts_from_its_dialog() {
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Nouvelle tâche");
-    assert!(window.query_by_label_contains("sa propre branche").is_some());
+    assert!(window.query_by_label_contains("avancent en même temps").is_some());
     window.get_by_role(Role::MultilineTextInput).focus();
     frames(&mut window);
     window.get_by_role(Role::MultilineTextInput).type_text("Fix the shop");
@@ -159,7 +159,7 @@ fn cancelling_a_dialog_does_nothing() {
     click(&mut window, "Nouvelle tâche");
     click(&mut window, "Annuler");
     frames(&mut window);
-    assert!(window.query_by_label_contains("sa propre branche").is_none());
+    assert!(window.query_by_label_contains("avancent en même temps").is_none());
     assert_eq!(world.cli_runs().len(), 0);
 }
 
@@ -293,4 +293,81 @@ fn a_folder_without_git_is_only_prepared_after_asking() {
     click(&mut window, "Oui, le préparer");
     assert!(plain.join(".git").exists());
     assert_eq!(world.atelier.active_project().as_deref(), Some("plain"), "named after its folder, and current");
+}
+
+#[test]
+fn super_agents_sit_between_the_sessions_and_the_local_agents() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("AI-Telier").is_some(), "the new name");
+    let top = |window: &Harness<'_, App>, label: &str| window.get_by_label(label).rect().min.y;
+    let (sessions, supers, agents) = (top(&window, "Sessions d'IA"), top(&window, "Super agents"), top(&window, "Agents locaux"));
+    assert!(sessions < supers && supers < agents, "{sessions} {supers} {agents}");
+    assert!(window.query_by_label("En cours : 0 / 2").is_some());
+}
+
+#[test]
+fn a_mission_starts_from_its_dialog() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let paths = Paths::under(&world.top.join("home"));
+    let mut stored = world.atelier.config();
+    stored["gemini"] = json!(fake_cli().to_string_lossy());
+    config::write(&paths.data.join("config.json"), &stored).unwrap();
+    let options = Options {
+        opencode: Some(vec!["no-opencode-here".to_owned()]),
+        helper: Some(Arc::new(|_: &str| Ok(String::new()))),
+        rojo_answers: Arc::new(|| false),
+        studio_open: Arc::new(|| false),
+        exe: PathBuf::from(r"C:\fake\AI-Telier.exe"),
+    };
+    let atelier = Atelier::new(paths, options);
+    let app = App::new(atelier.clone(), None);
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+        |ui, app: &mut App| {
+            app.tick(ui.ctx());
+            app.draw(ui);
+        },
+        app,
+    );
+    frames(&mut window);
+    click(&mut window, "Nouvelle mission");
+    assert!(window.query_by_label_contains("un seul compte rendu").is_some());
+    click(&mut window, "Annuler");
+    assert_eq!(world.cli_runs().len(), 0, "cancelling starts nothing");
+    click(&mut window, "Nouvelle mission");
+    window.get_by_role(Role::MultilineTextInput).focus();
+    frames(&mut window);
+    window.get_by_role(Role::MultilineTextInput).type_text("Build the shop");
+    frames(&mut window);
+    click(&mut window, "Lancer");
+    wait_until(&mut window, "the super agent", || !world.cli_runs().is_empty());
+    assert!(world.cli_runs()[0]["argv"].to_string().contains("--include-directories"), "Gemini's way of starting");
+    wait_until(&mut window, "its panel", || !atelier.terminals().is_empty());
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    assert_eq!(atelier.supers_running(), 1);
+    assert!(window.query_by_label("En cours : 1 / 2").is_some());
+    assert!(window.query_by_label_contains("★ Build the shop").is_some(), "marked in the list");
+    atelier.shutdown();
+}
+
+#[test]
+fn the_processor_shows_at_the_bottom_left() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Processeur").is_none(), "no figure before there is one");
+    world.atelier.read_processor();
+    std::thread::sleep(Duration::from_millis(300));
+    world.atelier.read_processor();
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    let label = window.get_by_label_contains("Processeur");
+    let rect = label.rect();
+    assert!(rect.min.x < 280.0 && rect.min.y > 700.0, "at the bottom of the side panel: {rect:?}");
+    assert!(window.query_by_label_contains(" %").is_some());
 }

@@ -39,6 +39,13 @@ const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 pub const IMAGE_COUNT: usize = 10;
 const USAGE_EVERY: f64 = 300.0;
 
+/// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
+pub const SUPER_LIMITS: [usize; 2] = [2, 3];
+
+const SUPER_RULES: &str = "\n\nYou are a super agent on one mission, working on your own for long stretches. Rules of a mission: \
+add new files rather than changing existing ones, unless the mission says otherwise; run the project's tests before every commit, and commit only when they pass; \
+make no design decision and merge nothing: ask the user. End the mission with one single report, in French: what is done, on which branch, what the user must check.";
+
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
 discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \
 one at a time: the others wait their turn. The model only runs when the user starts it: if \
@@ -159,6 +166,7 @@ pub struct Atelier {
     usage: Mutex<Option<Value>>,
     usage_now: AtomicBool,
     gpu: Mutex<(f64, Option<Value>)>,
+    processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     wake: Mutex<Wake>,
     pub port: AtomicU16,
     pub show: AtomicBool,
@@ -180,7 +188,7 @@ impl Default for Options {
             helper: None,
             rojo_answers: Arc::new(projects::rojo_answers),
             studio_open: Arc::new(projects::studio_open),
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("atelier.exe")),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("AI-Telier.exe")),
         }
     }
 }
@@ -202,7 +210,7 @@ impl Atelier {
                 let me = me.clone();
                 Arc::new(move |question: &str| match me.upgrade() {
                     Some(atelier) => atelier.ask_claude(question),
-                    None => Err("the Atelier has stopped".to_owned()),
+                    None => Err("the AI-Telier has stopped".to_owned()),
                 })
             });
             Self {
@@ -220,6 +228,7 @@ impl Atelier {
                 usage: Mutex::new(None),
                 usage_now: AtomicBool::new(false),
                 gpu: Mutex::new((0.0, None)),
+                processor: Mutex::new((None, None)),
                 wake: Mutex::new(Arc::new(|| {})),
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
@@ -454,7 +463,7 @@ impl Atelier {
                 let first = head(summary.lines().next().unwrap_or(""), 70).to_owned();
                 let root = &working.setup.root;
                 let saved = git(&["add", "-A"], root)
-                    .and_then(|_| git(&["commit", "-m", &format!("Atelier agent: {first}"), "--allow-empty"], root));
+                    .and_then(|_| git(&["commit", "-m", &format!("AI-Telier agent: {first}"), "--allow-empty"], root));
                 if let Err(error) = saved {
                     working.note(&format!("could not commit: {error}"));
                 }
@@ -568,6 +577,9 @@ impl Atelier {
             config["accounts"].as_array_mut().ok_or("accounts")?.retain(|a| a["id"] != ident);
             if config["settings"]["account"] == ident {
                 config["settings"]["account"] = json!("claude");
+            }
+            if config["settings"]["super_account"] == ident {
+                config["settings"]["super_account"] = json!("gemini");
             }
         }
         self.save_config();
@@ -743,10 +755,13 @@ impl Atelier {
             message.push_str("\n\nAttached images (look at each one):\n");
             message.push_str(&images.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n"));
         }
-        let brief = format!(
+        let mut brief = format!(
             "You work on one task in your own git working copy, on branch {branch}, started from {base}. Other sessions work on other tasks \
              in parallel, each on its own branch. Stay on your branch and commit your work there, following the project's rules. \
              Never merge into another branch and never push: the user decides that. Speak French to the user.\n\n{DELEGATE}");
+        if task["super"] == true {
+            brief.push_str(SUPER_RULES);
+        }
         let config = self.config();
         let mut spec = Spec { title, argv: Vec::new(), folder: folder.clone(), env: account.env(), kind: account.provider.clone(),
                               task: Some(ident.clone()), model: String::new(), effort: String::new() };
@@ -817,6 +832,43 @@ impl Atelier {
     }
 
     pub fn start_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>) -> Answer {
+        self.begin_task(task, project, images, account, false)
+    }
+
+    /// Accounts that can run a super agent: Gemini CLI's.
+    pub fn super_accounts(&self) -> Vec<Account> {
+        self.accounts().into_iter().filter(|a| a.provider == "gemini").collect()
+    }
+
+    /// How many super agents may run at once, as the player set it.
+    pub fn super_limit(&self) -> usize {
+        self.config()["settings"]["super_limit"].as_str().and_then(|v| v.parse().ok()).unwrap_or(SUPER_LIMITS[0])
+    }
+
+    pub fn supers_running(&self) -> usize {
+        let tasks = self.tasks.lock().unwrap().clone();
+        tasks.iter().filter(|t| t["super"] == true && self.running_terminal(t).is_some()).count()
+    }
+
+    fn room_for_a_super(&self) -> Answer<()> {
+        let limit = self.super_limit();
+        if self.supers_running() >= limit {
+            return bad(format!("Déjà {limit} super agents en cours : mets-en un en pause, ou attends qu'il finisse."));
+        }
+        Ok(())
+    }
+
+    /// A super agent: a Gemini CLI session on one mission, in its own copy and
+    /// branch like a task, under the limit the family's accounts call for.
+    pub fn start_mission(&self, mission: &str, project: Option<&str>, account: &str) -> Answer {
+        if !self.super_accounts().iter().any(|a| a.id == account) {
+            return bad("un super agent a besoin d'un compte Gemini");
+        }
+        self.room_for_a_super()?;
+        self.begin_task(mission, project, Vec::new(), Some(account), true)
+    }
+
+    fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, mission: bool) -> Answer {
         let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
             return bad("unknown project: none");
         };
@@ -843,6 +895,9 @@ impl Atelier {
         let mut entry = json!({"id": ident, "project": project, "task": task, "title": title,
                                "branch": format!("atelier/{ident}"), "base": base, "base_branch": base_branch,
                                "folder": folder.to_string_lossy(), "created": now(), "account": account.id});
+        if mission {
+            entry["super"] = json!(true);
+        }
         if !images.is_empty() {
             let place = self.images_folder(&ident);
             fs::create_dir_all(&place).map_err(|e| e.to_string())?;
@@ -872,6 +927,9 @@ impl Atelier {
     pub fn resume_task(&self, ident: &str) -> Answer {
         let task = self.task(ident)?;
         if self.running_terminal(&task).is_none() {
+            if task["super"] == true {
+                self.room_for_a_super()?;
+            }
             self.task_session(&task, true)?;
         }
         self.task_view(ident)
@@ -949,7 +1007,7 @@ impl Atelier {
         let stats = self.stats.lock().unwrap().get(ident).cloned().unwrap_or_default();
         let worked = task["worked"].as_f64().unwrap_or(0.0) + attached.as_ref().map(|t| t.worked()).unwrap_or(0.0);
         json!({"id": ident, "project": task["project"], "task": task["task"], "title": task["title"],
-               "branch": task["branch"], "base_branch": task["base_branch"], "running": running, "account": task["account"],
+               "branch": task["branch"], "base_branch": task["base_branch"], "running": running, "account": task["account"], "super": task["super"] == true,
                "terminal": if running { task["terminal"].clone() } else { Value::Null },
                "commits": stats.commits, "changes": stats.changes,
                "tests": self.projects.run_view(&format!("task:{ident}")),
@@ -980,6 +1038,8 @@ impl Atelier {
             "agent_effort" => AGENT_EFFORTS.iter().any(|m| m.0 == value),
             "project" => self.has_project(value),
             "account" => self.accounts().iter().any(|a| a.id == value),
+            "super_account" => self.super_accounts().iter().any(|a| a.id == value),
+            "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
             _ => false,
         };
         if !allowed {
@@ -1032,9 +1092,9 @@ impl Atelier {
             git(&["add", "-A"], &folder)?;
             let mut args = Vec::new();
             if git_value(&["config", "user.name"], &folder).is_empty() {
-                args.extend(["-c", "user.name=Atelier", "-c", "user.email=atelier@localhost"]);
+                args.extend(["-c", "user.name=AI-Telier", "-c", "user.email=atelier@localhost"]);
             }
-            args.extend(["commit", "-q", "--allow-empty", "-m", "Start with the Atelier"]);
+            args.extend(["commit", "-q", "--allow-empty", "-m", "Start with the AI-Telier"]);
             git(&args, &folder)?;
         }
         let test = test.trim();
@@ -1097,6 +1157,16 @@ impl Atelier {
 
     // --- What everything reads -----------------------------------------------
 
+    /// Takes a new reading of the processors: the load since the one before.
+    pub fn read_processor(&self) {
+        let now = crate::system::processor_times();
+        let mut processor = self.processor.lock().unwrap();
+        if let (Some(before), Some(after)) = (processor.0, now) {
+            processor.1 = crate::system::processor_percent(before, after);
+        }
+        processor.0 = now;
+    }
+
     pub fn gpu_reading(&self) -> Option<Value> {
         self.gpu.lock().unwrap().1.clone()
     }
@@ -1126,7 +1196,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "gpu": self.gpu_reading(), "account": self.account_info(), "usage": self.usage_info()})
+               "gpu": self.gpu_reading(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task
@@ -1140,6 +1210,7 @@ impl Atelier {
             // Nothing to read on a PC without an NVIDIA card: stop asking.
             let mut has_gpu = true;
             loop {
+                me.read_processor();
                 if tick % 3 == 0 {
                     me.refresh_stats();
                     if has_gpu {

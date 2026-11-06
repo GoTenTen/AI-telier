@@ -75,6 +75,28 @@ pub fn home() -> PathBuf {
 }
 
 /// A program on PATH, as `where` would find it.
+/// (idle, total) time of all the processors since the PC started. Windows
+/// counts idle time inside kernel time.
+pub fn processor_times() -> Option<(u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    let empty = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut idle, mut kernel, mut user) = (empty(), empty(), empty());
+    // SAFETY: the three pointers are valid for the call.
+    let done = unsafe { windows_sys::Win32::System::Threading::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    let value = |time: FILETIME| (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
+    (done != 0).then(|| (value(idle), value(kernel) + value(user)))
+}
+
+/// How busy the processors were between two readings of processor_times, in percent.
+pub fn processor_percent(before: (u64, u64), after: (u64, u64)) -> Option<f64> {
+    let idle = after.0.checked_sub(before.0)?;
+    let total = after.1.checked_sub(before.1)?;
+    if total == 0 {
+        return None;
+    }
+    Some((100.0 * total.saturating_sub(idle) as f64 / total as f64).round())
+}
+
 pub fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for folder in std::env::split_paths(&path) {
@@ -115,6 +137,23 @@ pub fn forget_parent_session() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_processor_load_between_two_readings() {
+        use super::processor_percent as load;
+        assert_eq!(load((100, 1000), (150, 1100)), Some(50.0));
+        assert_eq!(load((100, 1000), (200, 1100)), Some(0.0), "all idle");
+        assert_eq!(load((100, 1000), (100, 1100)), Some(100.0), "all busy");
+        assert_eq!(load((100, 1000), (100, 1000)), None, "no time passed");
+        assert_eq!(load((100, 1000), (90, 1100)), None, "a counter going back");
+        assert_eq!(load((100, 1000), (300, 1100)), Some(0.0), "idle over total never goes negative");
+    }
+
+    #[test]
+    fn the_processor_counters_are_real() {
+        let (idle, total) = super::processor_times().unwrap();
+        assert!(total > 0 && idle <= total);
+    }
+
     use super::*;
 
     #[test]
