@@ -1,0 +1,296 @@
+//! The real window, without opening one: clicks and keys go through egui as a
+//! player's would, on a real Atelier with stand-ins for the programs it starts.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use atelier::atelier::{Atelier, Options};
+use atelier::config::{self, Paths};
+use atelier::system::{git, random_id};
+use atelier::ui::App;
+use eframe::egui;
+use egui_kittest::Harness;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn fake_cli() -> PathBuf {
+    let test_exe = std::env::current_exe().unwrap();
+    test_exe.parent().unwrap().parent().unwrap().join("examples").join("fake_cli.exe")
+}
+
+struct World {
+    top: PathBuf,
+    repo: PathBuf,
+    atelier: Arc<Atelier>,
+    cli_log: PathBuf,
+}
+
+impl World {
+    fn new() -> Self {
+        let top = std::env::temp_dir().join(format!("atelier-window-{}", random_id()));
+        let repo = top.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@t"]] {
+            git(&args, &repo).unwrap();
+        }
+        fs::write(repo.join("readme.txt"), "hello").unwrap();
+        git(&["add", "-A"], &repo).unwrap();
+        git(&["commit", "-q", "-m", "start"], &repo).unwrap();
+        let paths = Paths::under(&top.join("home"));
+        let stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
+                            "claude": fake_cli().to_string_lossy(), "gemini": ""});
+        config::write(&paths.data.join("config.json"), &stored).unwrap();
+        let cli_log = top.join("cli.jsonl");
+        // SAFETY: these tests run one at a time (one_at_a_time).
+        unsafe { std::env::set_var("FAKE_CLI_LOG", &cli_log) };
+        let options = Options {
+            opencode: Some(vec!["no-opencode-here".to_owned()]),
+            helper: Some(Arc::new(|_: &str| Ok(String::new()))),
+            rojo_answers: Arc::new(|| false),
+            studio_open: Arc::new(|| false),
+            exe: PathBuf::from(r"C:\fake\atelier.exe"),
+        };
+        let atelier = Atelier::new(paths, options);
+        Self { top, repo, atelier, cli_log }
+    }
+
+    fn window(&self) -> Harness<'static, App> {
+        let app = App::new(self.atelier.clone(), None);
+        Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+            |ui, app: &mut App| {
+                app.tick(ui.ctx());
+                app.draw(ui);
+            },
+            app,
+        )
+    }
+
+    fn cli_runs(&self) -> Vec<Value> {
+        fs::read_to_string(&self.cli_log).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.atelier.shutdown();
+        let _ = fs::remove_dir_all(&self.top);
+    }
+}
+
+fn frames(window: &mut Harness<'_, App>) {
+    for _ in 0..4 {
+        window.step();
+    }
+}
+
+fn click(window: &mut Harness<'_, App>, label: &str) {
+    window.get_by_label(label).click();
+    frames(window);
+}
+
+fn wait_until(window: &mut Harness<'_, App>, what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        window.step();
+        if check() {
+            frames(window);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+#[test]
+fn it_opens_with_nothing_running() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Rien d'ouvert").is_some());
+    assert!(window.query_by_label("Demo").is_some(), "the current project");
+    assert_eq!(world.atelier.backend.kind(), "off", "the model waits to be asked");
+    window.get_all_by_label("Modèle").next().unwrap().click(); // the tab comes first, then the field
+    frames(&mut window);
+    assert!(window.query_by_label("Lancer le modèle").is_some());
+    assert!(window.query_by_label("Vitesse : 0.0 tok/s").is_some(), "not -0.0");
+}
+
+#[test]
+fn a_new_task_starts_from_its_dialog() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Nouvelle tâche");
+    assert!(window.query_by_label_contains("sa propre branche").is_some());
+    window.get_by_role(Role::MultilineTextInput).focus();
+    frames(&mut window);
+    window.get_by_role(Role::MultilineTextInput).type_text("Fix the shop");
+    frames(&mut window);
+    click(&mut window, "Lancer");
+    wait_until(&mut window, "the session to start", || !world.cli_runs().is_empty());
+    let run = world.cli_runs()[0].clone();
+    assert_eq!(run["argv"].as_array().unwrap().last().unwrap(), "Fix the shop");
+    assert!(run["cwd"].as_str().unwrap().ends_with("tache-1"));
+    assert!(git(&["branch", "--list", "atelier/*"], &world.repo).unwrap().contains("atelier/"));
+    wait_until(&mut window, "its panel to appear", || !world.atelier.terminals().is_empty());
+    assert!(window.query_by_label("Changements").is_some());
+    assert!(window.query_by_label("Pause").is_some());
+    click(&mut window, "Pause");
+    assert!(world.atelier.terminals().is_empty(), "the session closes");
+    frames(&mut window);
+    assert!(window.query_by_label_contains("en pause").is_some(), "the task is still listed");
+}
+
+#[test]
+fn cancelling_a_dialog_does_nothing() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Nouvelle tâche");
+    click(&mut window, "Annuler");
+    frames(&mut window);
+    assert!(window.query_by_label_contains("sa propre branche").is_none());
+    assert_eq!(world.cli_runs().len(), 0);
+}
+
+#[test]
+fn a_new_agent_says_so_when_the_model_is_off() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Nouvel agent");
+    window.get_by_role(Role::MultilineTextInput).focus();
+    frames(&mut window);
+    window.get_by_role(Role::MultilineTextInput).type_text("A small thing");
+    frames(&mut window);
+    click(&mut window, "Lancer");
+    // The refusal comes back from a background thread.
+    for _ in 0..100 {
+        window.step();
+        if window.query_by_label_contains("modèle local est arrêté").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(window.query_by_label_contains("modèle local est arrêté").is_some());
+    assert!(world.atelier.agents().is_empty());
+}
+
+#[test]
+fn a_session_libre_and_a_missing_program() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("account", "gemini").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Session libre");
+    assert!(window.query_by_label_contains("Gemini CLI n'est pas installé").is_some(), "said in the window");
+    world.atelier.change_setting("account", "claude").unwrap();
+    frames(&mut window);
+    window.step();
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    click(&mut window, "Session libre");
+    wait_until(&mut window, "the session", || !world.cli_runs().is_empty());
+    assert!(world.cli_runs()[0]["cwd"].as_str().unwrap().ends_with("conductor"));
+    assert!(window.query_by_label("Fermer").is_some());
+    click(&mut window, "Fermer");
+    assert!(world.atelier.terminals().is_empty());
+}
+
+#[test]
+fn the_keyboard_reaches_a_real_terminal() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let terminal = world.atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    window.event(egui::Event::Text("echo typed-in-window-$((40+2))".to_owned()));
+    window.step();
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the command's output", || terminal.screen_text().contains("typed-in-window-42"));
+    // Bash takes a paste as one block: it waits for Enter, as in any terminal.
+    window.event(egui::Event::Paste("echo pasted-text".to_owned()));
+    window.step();
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the pasted command's output", || {
+        let screen = terminal.screen_text();
+        screen.lines().any(|line| line.trim() == "pasted-text")
+    });
+    assert!(terminal.alive());
+    window.event(egui::Event::Text("exit".to_owned()));
+    window.step();
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the shell's end", || !terminal.alive());
+}
+
+#[test]
+fn accounts_from_the_window() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Ajouter un compte");
+    assert!(window.query_by_label_contains("ne voit jamais ton mot de passe").is_some());
+    window.get_by_role(Role::TextInput).focus();
+    frames(&mut window);
+    window.get_by_role(Role::TextInput).type_text("Mon second");
+    frames(&mut window);
+    click(&mut window, "Ajouter");
+    assert_eq!(world.atelier.accounts().len(), 3);
+    assert_eq!(world.atelier.accounts()[2].name, "Mon second");
+}
+
+#[test]
+fn removing_a_project_asks_first_and_leaves_its_folder() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Projets");
+    click(&mut window, "Retirer");
+    assert!(window.query_by_label_contains("Son dossier n'est pas touché").is_some());
+    click(&mut window, "Annuler");
+    assert!(world.atelier.active_project().is_some(), "still there");
+    click(&mut window, "Retirer");
+    click(&mut window, "Oui");
+    wait_until(&mut window, "the project to go", || world.atelier.active_project().is_none());
+    assert!(world.repo.join("readme.txt").is_file());
+}
+
+#[test]
+fn a_folder_without_git_is_only_prepared_after_asking() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let plain = world.top.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Projets");
+    click(&mut window, "Ajouter un dossier");
+    let inputs = window.get_all_by_role(Role::TextInput).collect::<Vec<_>>();
+    inputs[0].focus();
+    drop(inputs);
+    frames(&mut window);
+    window.get_all_by_role(Role::TextInput).next().unwrap().type_text(&plain.to_string_lossy());
+    frames(&mut window);
+    click(&mut window, "Ajouter");
+    assert!(window.query_by_label_contains("Le préparer ?").is_some());
+    assert!(!plain.join(".git").exists(), "nothing before the answer");
+    click(&mut window, "Oui, le préparer");
+    assert!(plain.join(".git").exists());
+    assert_eq!(world.atelier.active_project().as_deref(), Some("plain"), "named after its folder, and current");
+}

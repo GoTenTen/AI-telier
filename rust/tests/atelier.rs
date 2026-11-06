@@ -1,0 +1,716 @@
+//! The whole Atelier, without its window: real git, real consoles, real HTTP
+//! and MCP, with stand-ins for OpenCode, Claude Code and Gemini CLI.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use atelier::atelier::{Atelier, Options, Problem};
+use atelier::config::{self, Paths};
+use atelier::http::{Route, request, serve};
+use atelier::mcp::Mcp;
+use atelier::system::{git, random_id};
+use serde_json::{Value, json};
+
+// The fake OpenCode finds its scenario in the environment, which all tests share.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn example(name: &str) -> PathBuf {
+    let test_exe = std::env::current_exe().unwrap(); // target/debug/deps/atelier-xxx.exe
+    test_exe.parent().unwrap().parent().unwrap().join("examples").join(format!("{name}.exe"))
+}
+
+fn tool_use(tool: &str, output: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "part": {"tool": tool, "state": {"input": input, "output": output}}})
+}
+
+fn text(words: &str) -> Value {
+    json!({"type": "text", "part": {"text": words}})
+}
+
+struct World {
+    top: PathBuf,
+    repo: PathBuf,
+    atelier: Arc<Atelier>,
+    scenario: PathBuf,
+    cli_log: PathBuf,
+    port: u16,
+    helped: Arc<Mutex<Vec<String>>>,
+}
+
+impl World {
+    fn new(extra: Value) -> Self {
+        let top = std::env::temp_dir().join(format!("atelier-world-{}", random_id()));
+        let repo = top.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@t"]] {
+            git(&args, &repo).unwrap();
+        }
+        fs::write(repo.join("readme.txt"), "hello").unwrap();
+        git(&["add", "-A"], &repo).unwrap();
+        git(&["commit", "-q", "-m", "start"], &repo).unwrap();
+        let paths = Paths::under(&top.join("home"));
+        let fake_cli = example("fake_cli");
+        let mut stored = json!({
+            "projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
+            "claude": fake_cli.to_string_lossy(),
+            "gemini": fake_cli.to_string_lossy(),
+        });
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            stored[key] = value.clone();
+        }
+        config::write(&paths.data.join("config.json"), &stored).unwrap();
+        let scenario = top.join("scenario.json");
+        let cli_log = top.join("cli.jsonl");
+        // SAFETY: the tests that use the environment run one at a time (one_at_a_time).
+        unsafe {
+            std::env::set_var("FAKE_OPENCODE", &scenario);
+            std::env::set_var("FAKE_CLI_LOG", &cli_log);
+        }
+        let helped = Arc::new(Mutex::new(Vec::new()));
+        let asked = helped.clone();
+        let options = Options {
+            opencode: Some(vec![example("fake_opencode").to_string_lossy().into_owned()]),
+            helper: Some(Arc::new(move |question: &str| {
+                asked.lock().unwrap().push(question.to_owned());
+                Ok("look at line 3".to_owned())
+            })),
+            rojo_answers: Arc::new(|| false),
+            studio_open: Arc::new(|| false),
+            exe: PathBuf::from(r"C:\fake\atelier.exe"),
+        };
+        let atelier = Atelier::new(paths, options);
+        atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
+        let route: Arc<Route> = {
+            let atelier = atelier.clone();
+            Arc::new(move |method, parts, body| atelier.route(method, parts, body))
+        };
+        let port = serve(0, route).unwrap().port;
+        atelier.port.store(port, std::sync::atomic::Ordering::SeqCst);
+        let world = Self { top, repo, atelier, scenario, cli_log, port, helped };
+        world.scenario_is(&[json!([text("made it")])]);
+        world
+    }
+
+    fn scenario_is(&self, runs: &[Value]) {
+        fs::write(&self.scenario, Value::Array(runs.to_vec()).to_string()).unwrap();
+        let _ = fs::remove_file(format!("{}.calls", self.scenario.display()));
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        fs::read_to_string(format!("{}.calls", self.scenario.display())).unwrap_or_default()
+            .lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn cli_runs(&self) -> Vec<Value> {
+        fs::read_to_string(&self.cli_log).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn wait_cli_runs(&self, count: usize) -> Vec<Value> {
+        wait_until("the program to start", || self.cli_runs().len() >= count);
+        self.cli_runs()
+    }
+
+    fn call(&self, path: &str, body: Option<Value>) -> (u16, Value) {
+        let text = body.map(|b| b.to_string());
+        let (status, answer) = request(&format!("http://127.0.0.1:{}{path}", self.port), text.as_deref(), Duration::from_secs(30)).unwrap();
+        (status, serde_json::from_str(&answer).unwrap())
+    }
+
+    fn spawn(&self, task: &str) -> String {
+        let agent = self.atelier.spawn(task, Some("Demo"), None, Some("A title")).unwrap();
+        agent.setup.ident.clone()
+    }
+
+    fn wait_agent(&self, ident: &str) -> String {
+        let mut status = String::new();
+        wait_until("the agent to end", || {
+            status = self.atelier.agent(ident).unwrap().status();
+            // Its commit comes a moment after its status: wait for the saved log too.
+            !matches!(status.as_str(), "queued" | "running")
+                && self.atelier.paths.data.join("agents").join(format!("{ident}.json")).is_file()
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        status
+    }
+
+    fn mcp(&self, task: Option<&str>) -> Mcp {
+        Mcp { port: self.port, task: task.map(str::to_owned) }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.atelier.shutdown();
+        let _ = fs::remove_dir_all(&self.top);
+    }
+}
+
+fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if check() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+fn branches(repo: &Path) -> String {
+    git(&["branch", "--list", "atelier/*"], repo).unwrap()
+}
+
+// --- Agents ------------------------------------------------------------------
+
+#[test]
+fn an_agent_works_on_its_own_branch() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([tool_use("write", "ok", json!({"filePath": "made.txt"})), {"write": "made.txt", "content": "by the agent"}, text("made it")])]);
+    let ident = world.spawn("make a file");
+    assert_eq!(world.wait_agent(&ident), "done");
+    let view = world.atelier.agent(&ident).unwrap().view();
+    assert_eq!((view["title"].as_str(), view["summary"].as_str()), (Some("A title"), Some("made it")));
+    let branch = format!("atelier/{ident}");
+    assert!(branches(&world.repo).contains(&branch));
+    assert!(git(&["show", "--stat", &branch], &world.repo).unwrap().contains("made.txt"));
+    assert!(!world.repo.join("made.txt").exists(), "the project's own folder stays untouched");
+    assert!(world.atelier.agent_diff(&ident).unwrap().contains("made.txt"));
+    let call = &world.calls()[0];
+    assert_eq!(call["pwd"].as_str().unwrap(), call["cwd"].as_str().unwrap(), "OpenCode takes its folder from PWD");
+    assert_eq!(call["argv"].as_array().unwrap()[0..5], [json!("run"), json!("--model"), json!("local/agent"), json!("--format"), json!("json")]);
+}
+
+#[test]
+fn discarding_an_agent_leaves_nothing() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let ident = world.spawn("make a file");
+    world.wait_agent(&ident);
+    let root = world.atelier.agent(&ident).unwrap().setup.root.clone();
+    assert!(root.is_dir());
+    let (status, _) = world.call(&format!("/api/agent/{ident}/discard"), Some(json!({})));
+    assert_eq!(status, 200);
+    assert_eq!(branches(&world.repo).trim(), "");
+    assert!(!root.exists());
+    assert_eq!(world.call(&format!("/api/agent/{ident}"), None), (404, json!({"error": "no such agent"})));
+}
+
+#[test]
+fn going_round_in_circles_asks_for_help_then_carries_on() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let read = tool_use("read", "text", json!({"filePath": "C:/w/A.luau"}));
+    world.scenario_is(&[json!([read, read, read, {"sleep": 30}]), json!([text("fixed it")])]);
+    let ident = world.spawn("fix it");
+    assert_eq!(world.wait_agent(&ident), "done");
+    let agent = world.atelier.agent(&ident).unwrap();
+    assert_eq!(agent.view()["helps"], 1);
+    let questions = world.helped.lock().unwrap().clone();
+    assert!(questions[0].contains("read A.luau 3 times"), "{}", questions[0]);
+    assert!(questions[0].contains("fix it"), "the question holds the task");
+    let calls = world.calls();
+    assert_eq!(calls.len(), 2);
+    let second: Vec<&str> = calls[1]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(second.windows(2).any(|w| w == ["--session", "ses_fake"]), "the same session goes on: {second:?}");
+    assert!(second.last().unwrap().contains("look at line 3"), "the advice is its next message");
+}
+
+#[test]
+fn the_model_asking_for_help_gets_an_answer() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([text("I tried.\nHELP: why nil?")]), json!([text("ok now")])]);
+    let ident = world.spawn("fix it");
+    assert_eq!(world.wait_agent(&ident), "done");
+    assert!(world.helped.lock().unwrap()[0].contains("it asked: why nil?"));
+}
+
+#[test]
+fn no_help_left_fails() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let ask = json!([text("HELP: again?")]);
+    world.scenario_is(&[ask.clone(), ask.clone(), ask.clone(), ask]);
+    let ident = world.spawn("fix it");
+    assert_eq!(world.wait_agent(&ident), "failed");
+    let agent = world.atelier.agent(&ident).unwrap();
+    assert_eq!(agent.view()["helps"], 3, "three questions at most");
+    assert!(agent.events().last().unwrap().text.contains("no help left"));
+}
+
+#[test]
+fn opencode_crashing_fails_and_is_logged() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!(["not json at all", {"type": "error", "error": {"name": "Boom"}}, {"exit": 3}])]);
+    let ident = world.spawn("x");
+    assert_eq!(world.wait_agent(&ident), "failed");
+    let log: Vec<String> = world.atelier.agent(&ident).unwrap().events().iter().map(|e| e.text.clone()).collect();
+    assert!(log.iter().any(|l| l == "not json at all"));
+    assert!(log.iter().any(|l| l.contains("Boom")));
+    assert!(log.last().unwrap().contains("code 3"));
+}
+
+#[test]
+fn stopping_an_agent_ends_it_at_once() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([{"sleep": 60}])]);
+    let ident = world.spawn("slow");
+    wait_until("it to run", || !world.calls().is_empty());
+    let started = std::time::Instant::now();
+    assert_eq!(world.call(&format!("/api/agent/{ident}/stop"), Some(json!({}))).0, 200);
+    assert_eq!(world.wait_agent(&ident), "stopped");
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn agents_take_turns_on_the_card() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([{"sleep": 1.5}, text("first")]), json!([text("second")])]);
+    let first = world.spawn("one");
+    wait_until("the first to run", || !world.calls().is_empty());
+    let second = world.spawn("two");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(world.atelier.agent(&second).unwrap().status(), "queued", "one at a time");
+    assert_eq!(world.wait_agent(&first), "done");
+    assert_eq!(world.wait_agent(&second), "done");
+}
+
+#[test]
+fn opencode_gets_the_local_model_and_little_else() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"projects": {"Game": {"path": "C:/x", "test": ["bash", "./tools/test.sh"], "serve": ["rojo", "serve"]}, "Notes": {"path": "C:/y", "test": null}}}));
+    let env = world.atelier.opencode_env("x1", "Game");
+    let config: Value = serde_json::from_str(&fs::read_to_string(&env["OPENCODE_CONFIG"]).unwrap()).unwrap();
+    assert_eq!(config["model"], "local/agent");
+    assert_eq!(config["provider"]["local"]["options"]["baseURL"], "http://127.0.0.1:8080/v1");
+    assert_eq!(config["provider"]["local"]["models"]["agent"]["limit"]["context"], 81920 * 4 / 5, "a margin: OpenCode counts behind llama.cpp");
+    assert_eq!(config["permission"]["bash"], json!({"*": "deny", "./tools/test.sh": "allow", "bash ./tools/test.sh": "allow"}));
+    assert_eq!((&config["permission"]["webfetch"], &config["permission"]["external_directory"]), (&json!("deny"), &json!("deny")));
+    let notes: Vec<&str> = config["instructions"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+    assert!(notes[0].ends_with("agent.md") && notes[1].ends_with("luau.md"));
+    assert!(notes.iter().all(|n| Path::new(n).is_file()));
+    assert!(!env.keys().any(|k| k.starts_with("CLAUDE")), "a Claude session's markers stay out");
+    assert!(env["XDG_DATA_HOME"].starts_with(&*world.atelier.paths.data.to_string_lossy()));
+    assert_eq!(env["OPENCODE_DISABLE_AUTOUPDATE"], "1");
+    if let Some(bash) = atelier::system::git_bash() {
+        // Without these OpenCode uses PowerShell, where `bash ./tools/test.sh` does not exist.
+        assert_eq!(env["SHELL"], bash.to_string_lossy());
+        assert_eq!(env["OPENCODE_GIT_BASH_PATH"], bash.to_string_lossy());
+    }
+    let env = world.atelier.opencode_env("x2", "Notes");
+    let config: Value = serde_json::from_str(&fs::read_to_string(&env["OPENCODE_CONFIG"]).unwrap()).unwrap();
+    assert_eq!(config["permission"]["bash"], json!({"*": "deny"}));
+    assert_eq!(config["instructions"].as_array().unwrap().len(), 1, "the Luau notes only for a Roblox project");
+}
+
+// --- The model ---------------------------------------------------------------
+
+#[test]
+fn the_model_waits_for_the_players_choice() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.atelier.backend.pretend("off", "");
+    assert_eq!(world.call("/api/state", None).1["model"]["kind"], "off");
+    let (status, refused) = world.call("/api/agents", Some(json!({"task": "x", "project": "Demo"})));
+    assert_eq!(status, 400);
+    assert!(refused["error"].as_str().unwrap().contains("modèle local est arrêté"));
+    assert!(world.atelier.agents().is_empty(), "no agent, no copy");
+    assert_eq!(branches(&world.repo).trim(), "");
+}
+
+#[test]
+fn the_model_does_not_stop_under_a_working_agent() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([{"sleep": 1.5}, text("late")])]);
+    let ident = world.spawn("slow");
+    assert!(world.atelier.stop_model().unwrap_err().to_string().contains("agent local travaille"));
+    assert!(world.atelier.backend.ready());
+    world.wait_agent(&ident);
+    assert_eq!(world.atelier.stop_model().unwrap()["kind"], "off");
+}
+
+// --- wait_agent, through the real tool ---------------------------------------
+
+#[test]
+fn wait_agent_returns_when_an_agent_fails() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!(["not json at all", {"exit": 3}])]);
+    let ident = world.spawn("doomed");
+    let started = std::time::Instant::now();
+    let view = world.mcp(None).run_tool("wait_agent", &json!({"id": ident, "minutes": 0.5}));
+    assert!(started.elapsed().as_secs() < 20, "as soon as it stops, not after the whole wait");
+    assert_eq!(view["status"], "failed");
+    assert!(view["last"].to_string().contains("code 3"), "the end of its log says why");
+    assert!(view.get("note").is_none());
+    let branch = format!("atelier/{ident}");
+    assert_eq!(git(&["rev-parse", &branch], &world.repo), git(&["rev-parse", "HEAD"], &world.repo),
+               "no commit on its branch: watching for one would never end");
+}
+
+#[test]
+fn wait_agent_says_when_the_agent_still_works() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([{"sleep": 4}, text("late")])]);
+    let ident = world.spawn("slow");
+    let mcp = world.mcp(None);
+    let view = mcp.run_tool("wait_agent", &json!({"id": ident, "minutes": 0.02}));
+    assert!(view["note"].as_str().unwrap().contains("call wait_agent again"));
+    assert_eq!(mcp.run_tool("wait_agent", &json!({"id": ident, "minutes": 1}))["status"], "done");
+    assert_eq!(mcp.run_tool("wait_agent", &json!({"id": "nope"})), json!({"error": "no such agent"}));
+}
+
+// --- Tasks -------------------------------------------------------------------
+
+#[test]
+fn tasks_run_side_by_side_on_their_own_branches() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let one = world.atelier.start_task("First task\nwith & details | \"quotes\"", Some("Demo"), Vec::new(), None).unwrap();
+    let two = world.atelier.start_task("Second task", Some("Demo"), Vec::new(), None).unwrap();
+    assert_eq!(one["title"], "First task");
+    assert_eq!(one["base_branch"], "main");
+    assert_eq!(one["running"], true);
+    assert_ne!(one["branch"], two["branch"]);
+    let runs = world.wait_cli_runs(2);
+    let folders: Vec<&str> = runs.iter().map(|r| r["cwd"].as_str().unwrap()).collect();
+    assert_ne!(folders[0], folders[1], "each its own copy");
+    assert!(folders.iter().any(|f| f.ends_with("tache-1")) && folders.iter().any(|f| f.ends_with("tache-2")), "{folders:?}");
+    let first: Vec<&str> = runs.iter().find(|r| r["cwd"].as_str().unwrap().ends_with("tache-1")).unwrap()["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(*first.last().unwrap(), "First task\nwith & details | \"quotes\"", "the task arrives whole, whatever is in it");
+    assert_eq!(first[first.len() - 2], "--", "after a marker: --add-dir would swallow it");
+    let brief = first[first.iter().position(|a| *a == "--append-system-prompt").unwrap() + 1];
+    assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
+    let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len(), "these tools only: {allowed}");
+    assert!(allowed.contains("mcp__atelier__wait_agent"));
+    let tools_file = first[first.iter().position(|a| *a == "--mcp-config").unwrap() + 1];
+    let tools: Value = serde_json::from_str(&fs::read_to_string(tools_file).unwrap()).unwrap();
+    assert_eq!(tools["mcpServers"]["atelier"]["command"], r"C:\fake\atelier.exe");
+    let args: Vec<&str> = tools["mcpServers"]["atelier"]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(args, ["--mcp", "--port", &world.port.to_string(), "--task", one["id"].as_str().unwrap()]);
+}
+
+#[test]
+fn a_task_pauses_resumes_and_keeps_its_time() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("A task", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = task["id"].as_str().unwrap();
+    world.wait_cli_runs(1);
+    let terminal = task["terminal"].as_str().unwrap().to_owned();
+    world.atelier.close_terminal(&terminal);
+    let paused = world.atelier.task_view(ident).unwrap();
+    assert_eq!((&paused["running"], &paused["terminal"]), (&json!(false), &Value::Null));
+    let stored: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+    assert!(stored[0].get("terminal").is_none(), "a running panel is not for the next start");
+    let resumed = world.atelier.resume_task(ident).unwrap();
+    assert_eq!(resumed["running"], true);
+    let runs = world.wait_cli_runs(2);
+    let argv = runs[1]["argv"].to_string();
+    assert!(argv.contains("--continue"), "{argv}");
+    assert_eq!(runs[1]["argv"].as_array().unwrap().last().unwrap(), "--continue", "the task is not sent twice");
+    world.atelier.resume_task(ident).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.cli_runs().len(), 2, "already open: no second session");
+}
+
+#[test]
+fn a_task_survives_a_restart() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("A task", Some("Demo"), Vec::new(), None).unwrap();
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    let view = again.task_view(task["id"].as_str().unwrap()).unwrap();
+    assert_eq!((&view["task"], &view["running"]), (&json!("A task"), &json!(false)));
+}
+
+#[test]
+fn deleting_a_task_removes_its_copy_branch_agents_and_images() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let task = world.atelier.start_task("Look", Some("Demo"), vec![png.clone()], None).unwrap();
+    let ident = task["id"].as_str().unwrap().to_owned();
+    let runs = world.wait_cli_runs(1);
+    let argv = runs[0]["argv"].to_string();
+    assert!(argv.contains("--add-dir") && argv.contains("image-1.png"), "{argv}");
+    let image = world.atelier.images_folder(&ident).join("image-1.png");
+    assert_eq!(fs::read(&image).unwrap(), png);
+    let copy = world.repo.parent().unwrap().join("home").join("work").join("tache-1");
+    assert!(!git(&["status", "--porcelain"], &copy).unwrap().contains("image"), "the images stay out of the copy");
+    let agent = world.call("/api/agents", Some(json!({"task": "help", "parent": ident, "title": "Helper"}))).1;
+    assert_eq!(agent["parent"], ident.as_str());
+    world.wait_agent(agent["id"].as_str().unwrap());
+    assert!(branches(&world.repo).contains(agent["id"].as_str().unwrap()), "an agent's branch from the task's");
+    world.atelier.discard_task(&ident).unwrap();
+    assert_eq!(branches(&world.repo).trim(), "");
+    assert!(!copy.exists() && !image.exists());
+    assert!(world.atelier.agents().is_empty());
+    assert_eq!(world.atelier.task_view(&ident), Err(Problem::NotFound));
+}
+
+#[test]
+fn bad_images_make_no_copy() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    assert!(world.atelier.start_task("Look", Some("Demo"), vec![b"not an image".to_vec()], None).is_err());
+    assert_eq!(branches(&world.repo).trim(), "");
+}
+
+#[test]
+fn task_changes_show_commits_and_new_files() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("A task", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = task["id"].as_str().unwrap();
+    let copy = world.repo.parent().unwrap().join("home").join("work").join("tache-1");
+    fs::write(copy.join("committed.txt"), "one").unwrap();
+    git(&["add", "-A"], &copy).unwrap();
+    git(&["commit", "-q", "-m", "Add one"], &copy).unwrap();
+    fs::write(copy.join("loose.txt"), "two").unwrap();
+    let diff = world.call(&format!("/api/task/{ident}/diff"), None).1["diff"].as_str().unwrap().to_owned();
+    assert!(diff.contains("Add one") && diff.contains("committed.txt") && diff.contains("loose.txt"), "{diff}");
+    world.atelier.refresh_stats();
+    let view = world.atelier.task_view(ident).unwrap();
+    assert_eq!((view["commits"].as_i64(), view["changes"].as_i64()), (Some(1), Some(1)));
+}
+
+#[test]
+fn gemini_gets_its_task_through_a_file_and_its_tools_out_of_git() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Fix & test | this", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    assert_eq!(task["account"], "gemini");
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let at = argv.iter().position(|a| *a == "-i").unwrap();
+    assert!(!argv[at + 1].contains('&'), "cmd.exe never sees the task's text: {}", argv[at + 1]);
+    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
+    let written = fs::read_to_string(prompt).unwrap();
+    assert!(written.contains("Fix & test | this") && written.contains("spawn_agent"));
+    let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
+    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["mcpServers"]["atelier"]["args"][0], "--mcp");
+    assert_eq!(git(&["status", "--porcelain"], &copy).unwrap().trim(), "", "nothing to commit by mistake");
+    world.atelier.close_terminal(task["terminal"].as_str().unwrap());
+    world.atelier.resume_task(task["id"].as_str().unwrap()).unwrap();
+    let runs = world.wait_cli_runs(2);
+    assert!(runs[1]["argv"].to_string().contains("\"--resume\",\"latest\""));
+}
+
+#[test]
+fn gemini_missing_says_so_before_making_a_copy() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": ""}));
+    let refused = world.atelier.start_task("x", Some("Demo"), Vec::new(), Some("gemini")).unwrap_err();
+    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    assert_eq!(branches(&world.repo).trim(), "");
+}
+
+#[test]
+fn each_account_logs_in_from_its_own_folder() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    assert_eq!(atelier.accounts().len(), 2);
+    let second = atelier.add_account("Mon second", "gemini").unwrap();
+    assert!(second.home.as_ref().unwrap().is_dir());
+    assert!(atelier.add_account("Mon second", "gemini").is_err(), "the same name twice");
+    assert!(atelier.add_account("x", "codex").is_err());
+    assert!(atelier.add_account("", "claude").is_err());
+    let claude = atelier.add_account("Claude bis", "claude").unwrap();
+    let terminal = atelier.open_free_session(&claude.id).unwrap();
+    let runs = world.wait_cli_runs(1);
+    assert_eq!(runs[0]["home"].as_str().map(PathBuf::from), claude.home, "its own login");
+    atelier.close_terminal(&terminal.id);
+    atelier.open_free_session("claude").unwrap();
+    assert_eq!(world.wait_cli_runs(2)[1]["home"], Value::Null, "the usual account: the usual login");
+    let task = atelier.start_task("t", Some("Demo"), Vec::new(), Some(&second.id)).unwrap();
+    assert_eq!(world.wait_cli_runs(3)[2]["gemini_home"].as_str().map(PathBuf::from), second.home);
+    assert!(atelier.remove_account(&second.id).is_err(), "its tasks first");
+    atelier.discard_task(task["id"].as_str().unwrap()).unwrap();
+    let home = second.home.clone().unwrap();
+    atelier.remove_account(&second.id).unwrap();
+    assert!(!home.exists());
+    assert!(atelier.remove_account("claude").is_err(), "the usual account stays");
+    let stored = config::load(&atelier.paths);
+    assert_eq!(stored["accounts"].as_array().unwrap().len(), 1, "kept for the next start");
+}
+
+#[test]
+fn a_free_session_opens_with_the_conductors_instructions_and_tools() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"settings": {"claude_model": "sonnet", "claude_effort": "high", "agent_effort": "medium", "project": "", "account": "claude"}}));
+    let terminal = world.atelier.open_free_session("claude").unwrap();
+    assert_eq!(terminal.view()["model"], "sonnet");
+    let runs = world.wait_cli_runs(1);
+    assert_eq!(runs[0]["argv"], json!(["--model", "sonnet", "--effort", "high"]));
+    let folder = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
+    let rules = fs::read_to_string(folder.join("CLAUDE.md")).unwrap();
+    assert!(rules.contains("chef d'orchestre") && rules.contains("wait_agent") && !rules.contains("Atelier.pyw"));
+    let tools: Value = serde_json::from_str(&fs::read_to_string(folder.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(tools["mcpServers"]["atelier"]["args"][0], "--mcp");
+    assert!(tools["mcpServers"]["atelier"]["args"].to_string().contains(&world.port.to_string()));
+}
+
+#[test]
+fn a_shell_and_a_missing_claude() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"claude": "C:/no/such/claude.exe"}));
+    assert!(world.atelier.open_free_session("claude").err().unwrap().to_string().contains("not installed"));
+    assert!(world.atelier.start_task("x", Some("Demo"), Vec::new(), None).is_err());
+    assert_eq!(branches(&world.repo).trim(), "");
+    let shell = world.atelier.open_shell().unwrap();
+    assert_eq!(shell.view()["kind"], "shell");
+    assert_eq!(world.atelier.state()["terminals"].as_array().unwrap().len(), 1);
+    world.atelier.close_terminal(&shell.id);
+    assert!(world.atelier.terminals().is_empty());
+}
+
+// --- Settings and projects ---------------------------------------------------
+
+#[test]
+fn settings_are_checked_and_kept() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    atelier.change_setting("claude_model", "sonnet").unwrap();
+    atelier.change_setting("agent_effort", "low").unwrap();
+    assert!(atelier.change_setting("claude_model", "gpt").is_err());
+    assert!(atelier.change_setting("port", "1").is_err());
+    assert!(atelier.change_setting("project", "Nope").is_err());
+    assert!(atelier.change_setting("account", "nobody").is_err());
+    let stored = config::load(&atelier.paths);
+    assert_eq!(stored["settings"]["claude_model"], "sonnet");
+    let ident = world.spawn("quick");
+    assert_eq!(atelier.agent(&ident).unwrap().view()["limit"], 10, "effort low: 10 minutes");
+    world.wait_agent(&ident);
+}
+
+#[test]
+fn projects_are_any_folder() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let plain = world.top.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join("file.txt"), "x").unwrap();
+    let shown = plain.to_string_lossy().into_owned();
+    assert!(matches!(atelier.add_project("Plain", &shown, "", false, false), Err(Problem::NeedsGit(_))), "asks first");
+    assert!(!plain.join(".git").exists(), "nothing done before the answer");
+    atelier.add_project("Plain", &format!("\"{shown}\""), "bash ./t.sh", true, true).unwrap();
+    assert!(plain.join(".git").exists());
+    assert!(git(&["log", "--oneline"], &plain).unwrap().contains("Start with the Atelier"));
+    assert_eq!(atelier.active_project().as_deref(), Some("Plain"), "the new one is the current one");
+    let stored = config::load(&atelier.paths);
+    assert_eq!(stored["projects"]["Plain"]["test"], "bash ./t.sh");
+    assert_eq!(stored["projects"]["Plain"]["serve"], json!(["rojo", "serve"]));
+    assert!(atelier.add_project("Plain", &shown, "", false, false).unwrap_err().to_string().contains("already a project"));
+    assert!(atelier.add_project("Other", &shown, "", false, false).unwrap_err().to_string().contains("already the project Plain"));
+    assert!(atelier.add_project("Bad/Name", &shown, "", false, false).is_err());
+    assert!(atelier.add_project("Nowhere", r"C:\no\such\folder", "", false, false).is_err());
+    assert!(atelier.add_project("Relative", "some/folder", "", false, false).is_err());
+    let inner = plain.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    assert!(atelier.add_project("Inner", &inner.to_string_lossy(), "", false, false).is_err(), "inside a repository: the repository");
+    atelier.remove_project("Plain").unwrap();
+    assert!(plain.join("file.txt").is_file(), "its folder is left as it is");
+    assert_eq!(atelier.active_project().as_deref(), Some("Demo"));
+    let task = atelier.start_task("t", Some("Demo"), Vec::new(), None).unwrap();
+    assert!(atelier.remove_project("Demo").unwrap_err().to_string().contains("tâches"));
+    atelier.discard_task(task["id"].as_str().unwrap()).unwrap();
+    assert!(atelier.remove_project("Nope").is_err());
+}
+
+#[test]
+fn the_project_card() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    fs::write(world.repo.join("new.txt"), "x").unwrap();
+    let view = world.atelier.project_view("Demo").unwrap();
+    assert_eq!((view["branch"].as_str(), view["changes"].as_i64(), view["roblox"].as_bool()), (Some("main"), Some(1), Some(false)));
+    assert_eq!(view["rojo"]["running"], false);
+    assert!(world.atelier.run_project_tests("Demo").is_err(), "no test command");
+}
+
+// --- The tools over HTTP and stdio -------------------------------------------
+
+#[test]
+fn bad_requests() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    assert_eq!(world.call("/api/nope", None).0, 404);
+    assert_eq!(world.call("/api/agents", Some(json!({"task": "   ", "project": "Demo"}))).0, 400);
+    assert_eq!(world.call("/api/agents", Some(json!({"task": "x", "project": "Nope"}))).0, 400);
+    assert_eq!(world.call("/api/agents", Some(json!({"task": "x", "parent": "nope"}))).0, 400);
+    assert_eq!(world.call("/api/agent/nope/status", None).0, 404);
+    assert_eq!(world.call("/api/task/nope/diff", None).0, 404);
+}
+
+#[test]
+fn a_task_only_sees_its_own_agents() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("t", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = task["id"].as_str().unwrap();
+    let mine = world.mcp(Some(ident)).run_tool("spawn_agent", &json!({"title": "Mine", "task": "do it", "project": "Other"}));
+    assert_eq!(mine["parent"], ident, "its project and its branch, whatever was asked");
+    world.wait_agent(mine["id"].as_str().unwrap());
+    let other = world.spawn("not for the task");
+    world.wait_agent(&other);
+    let seen = world.mcp(Some(ident)).run_tool("list_agents", &json!({}));
+    assert_eq!(seen.as_array().unwrap().len(), 1);
+    assert_eq!(seen[0]["title"], "Mine");
+    assert_eq!(world.mcp(None).run_tool("list_agents", &json!({})).as_array().unwrap().len(), 2);
+    assert!(world.mcp(None).run_tool("list_tasks", &json!({}))[0]["branch"].is_string());
+}
+
+#[test]
+fn the_real_program_speaks_mcp_on_its_console_streams() {
+    // The program has no console window of its own: its streams must still work,
+    // or no conductor would ever get its tools.
+    let _guard = one_at_a_time();
+    let exe = env!("CARGO_BIN_EXE_atelier");
+    let mut child = Command::new(exe).args(["--mcp", "--port", "1", "--task", "t1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"list_agents","arguments":{{}}}}}}"#).unwrap();
+        writeln!(stdin, "not json").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8_lossy(&output.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 4, "one reply per question, none for the notification");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "atelier");
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), atelier::mcp::AGENT_TOOLS.len());
+    assert_eq!(replies[2]["result"]["isError"], true, "the Atelier is not running on port 1");
+    assert_eq!(replies[3]["error"]["code"], -32603);
+}
+
+#[test]
+fn asking_claude_uses_the_real_path_with_a_stand_in() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"helper_model": "opus"}));
+    let answer = world.atelier.ask_claude("why nil?").unwrap();
+    assert_eq!(answer.trim(), "answer to: why nil?", "the question goes on stdin");
+    let run = &world.cli_runs()[0];
+    assert_eq!(run["argv"], json!(["-p", "--model", "opus"]));
+    assert!(run["cwd"].as_str().unwrap().ends_with("help"), "away from any CLAUDE.md");
+    let broken = World::new(json!({"claude": "C:/no/such.exe"}));
+    assert!(broken.atelier.ask_claude("x").unwrap_err().contains("not installed"));
+}

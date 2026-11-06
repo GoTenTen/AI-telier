@@ -1,5 +1,14 @@
 # Atelier
 
+> **Version Rust, sans navigateur** : le dossier `rust/` contient l'app native
+> (un seul `atelier.exe`, environ 100 Mo de mémoire avec deux terminaux, contre
+> environ 700 Mo pour la version Python et sa fenêtre Edge). Elle fait tout ce
+> que décrit ce fichier, gère Claude Code et Gemini CLI, et plusieurs comptes.
+> Compiler : `cd rust && cargo build --release`. Tests : `cargo test`, et le
+> vrai essai de bout en bout : `cargo test --test real -- --ignored --nocapture`.
+> Ses données sont dans `.atelierpp` du profil ; au premier lancement elle
+> reprend les projets et les tâches de la version Python.
+
 Des agents locaux (OpenCode avec le modèle Bonsai 2 27B, sur ta carte
 graphique) qui travaillent sur un projet, chacun dans sa copie et sa
 branche, avec Claude Code comme chef d'orchestre.

@@ -1,0 +1,15 @@
+//! The Atelier: Claude Code, Gemini CLI and local model agents side by side,
+//! each in its own copy of a project, in one small native window.
+
+pub mod atelier;
+pub mod backend;
+pub mod claude_info;
+pub mod config;
+pub mod http;
+pub mod mcp;
+pub mod opencode;
+pub mod projects;
+pub mod system;
+pub mod terminal;
+pub mod ui;
+pub mod view;

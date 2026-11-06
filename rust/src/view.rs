@@ -1,5 +1,8 @@
-//! Draws one terminal and turns the keyboard into what its program expects.
+//! Draws one terminal and turns the mouse and keyboard into what its program expects.
 
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
@@ -9,15 +12,9 @@ use egui::{Color32, Event, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, p
 use crate::terminal::{Size, Terminal};
 
 const FONT_SIZE: f32 = 13.0;
-const TITLE_HEIGHT: f32 = 24.0;
-const BACKGROUND: Color32 = Color32::from_rgb(16, 18, 24);
+pub const BACKGROUND: Color32 = Color32::from_rgb(16, 18, 24);
 const FOREGROUND: Color32 = Color32::from_rgb(220, 222, 228);
-
-pub enum Action {
-    None,
-    Focus,
-    Close,
-}
+const SELECTED: Color32 = Color32::from_rgb(60, 80, 130);
 
 const ANSI: [(u8, u8, u8); 16] = [
     (29, 31, 38), (224, 108, 117), (152, 195, 121), (229, 192, 123),
@@ -65,83 +62,111 @@ struct Run {
     cells: usize,
 }
 
-pub fn panel(ui: &mut egui::Ui, terminal: &mut Terminal, rect: Rect, focused: bool) -> Action {
-    let mut action = Action::None;
+/// The terminal's screen, in `rect`. Returns true when it was clicked.
+pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool) -> bool {
     let font = FontId::monospace(FONT_SIZE);
     let (cell_w, cell_h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
-    let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_HEIGHT));
-    let body = Rect::from_min_max(pos2(rect.left(), title.bottom()), rect.max);
     let size = Size {
-        columns: ((body.width() - 8.0) / cell_w).floor().max(10.0) as usize,
-        lines: ((body.height() - 6.0) / cell_h).floor().max(3.0) as usize,
+        columns: ((rect.width() - 8.0) / cell_w).floor().max(10.0) as usize,
+        lines: ((rect.height() - 6.0) / cell_h).floor().max(3.0) as usize,
     };
     terminal.resize(size, (cell_w.ceil() as u16, cell_h.ceil() as u16));
-
-    let id = egui::Id::new(("terminal", &terminal.title, rect.left() as i32));
-    let response = ui.interact(rect, id, Sense::click());
+    let origin = rect.min + vec2(4.0, 2.0);
+    let response = ui.interact(rect, egui::Id::new(("screen", &terminal.id)), Sense::click_and_drag());
+    let clicked = response.clicked() || response.drag_started();
+    if clicked || (focused && !response.has_focus()) {
+        response.request_focus();
+    }
+    let point_at = |pos: Pos2, display_offset: i32| {
+        let column = (((pos.x - origin.x) / cell_w).floor().max(0.0) as usize).min(size.columns - 1);
+        let row = (((pos.y - origin.y) / cell_h).floor().max(0.0) as i32).min(size.lines as i32 - 1);
+        Point::new(Line(row - display_offset), Column(column))
+    };
+    if let Some(pos) = response.interact_pointer_pos() {
+        let mut term = terminal.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        if response.drag_started() {
+            term.selection = Some(Selection::new(SelectionType::Simple, point_at(pos, offset), Side::Left));
+        } else if response.dragged() {
+            let point = point_at(pos, offset);
+            if let Some(selection) = term.selection.as_mut() {
+                selection.update(point, Side::Right);
+            }
+        }
+    }
     if response.clicked() {
-        response.request_focus();
-        action = Action::Focus;
+        terminal.term.lock().selection = None;
     }
-    if focused && !response.has_focus() {
-        response.request_focus();
+    if response.secondary_clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, BACKGROUND);
-    let accent = if focused { Color32::from_rgb(110, 140, 255) } else { Color32::from_gray(60) };
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, accent), StrokeKind::Inside);
-    painter.text(title.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &terminal.title,
-                 FontId::proportional(13.0), FOREGROUND);
-    let close = Rect::from_min_size(title.right_top() - vec2(58.0, -2.0), vec2(54.0, TITLE_HEIGHT - 4.0));
-    let close_button = ui.interact(close, id.with("close"), Sense::click());
-    painter.text(close.center(), egui::Align2::CENTER_CENTER, "Fermer", FontId::proportional(12.0),
-                 if close_button.hovered() { Color32::WHITE } else { Color32::from_gray(150) });
-    if close_button.clicked() {
-        return Action::Close;
-    }
-
     if response.has_focus() {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(response.id, egui::EventFilter {
                 tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true,
             })
         });
-        let app_cursor = terminal.term.lock().mode().contains(TermMode::APP_CURSOR);
-        let events = ui.input(|input| input.events.clone());
-        for event in events {
-            if let Some(bytes) = bytes_for(&event, app_cursor) {
-                terminal.term.lock().scroll_display(alacritty_terminal::grid::Scroll::Bottom);
-                terminal.write(bytes);
-            }
-        }
+        keyboard(ui, terminal);
     }
     if response.hovered() {
         let wheel = ui.input(|input| input.smooth_scroll_delta().y);
-        if wheel != 0.0 {
-            terminal.scroll((wheel / cell_h).round() as i32);
+        let lines = (wheel / cell_h).round() as i32;
+        if lines != 0 {
+            let alternate = terminal.term.lock().mode().contains(TermMode::ALT_SCREEN);
+            if alternate { // a full-screen program has no history: it scrolls itself
+                let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                terminal.write(key.repeat(lines.unsigned_abs() as usize));
+            } else {
+                terminal.scroll(lines);
+            }
         }
     }
-    draw(&painter, terminal, body, cell_w, cell_h, &font, focused);
-    action
+    draw(&ui.painter_at(rect), terminal, origin, cell_w, cell_h, &font, focused);
+    clicked
 }
 
-fn draw(painter: &egui::Painter, terminal: &Terminal, body: Rect, cell_w: f32, cell_h: f32, font: &FontId, focused: bool) {
-    let origin: Pos2 = body.min + vec2(4.0, 2.0);
+fn keyboard(ui: &mut egui::Ui, terminal: &Terminal) {
+    let mode = *terminal.term.lock().mode();
+    let events = ui.input(|input| input.events.clone());
+    for event in events {
+        // Ctrl+C with text selected copies it; with nothing selected it interrupts.
+        if matches!(event, Event::Copy) {
+            let selected = {
+                let mut term = terminal.term.lock();
+                let text = term.selection_to_string().filter(|text| !text.is_empty());
+                if text.is_some() {
+                    term.selection = None;
+                }
+                text
+            };
+            if let Some(text) = selected {
+                ui.ctx().copy_text(text);
+                continue;
+            }
+        }
+        if let Some(bytes) = bytes_for(&event, mode.contains(TermMode::APP_CURSOR), mode.contains(TermMode::BRACKETED_PASTE)) {
+            terminal.term.lock().scroll_display(Scroll::Bottom);
+            terminal.write(bytes);
+        }
+    }
+}
+
+fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32, cell_h: f32, font: &FontId, focused: bool) {
     let term = terminal.term.lock();
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let cursor = content.cursor;
-    let mut rows: Vec<Vec<Run>> = Vec::new();
-    let mut row_numbers: Vec<i32> = Vec::new();
+    let selection = content.selection;
+    let mode = content.mode;
+    let mut rows: Vec<(i32, Vec<Run>)> = Vec::new();
     for item in content.display_iter {
         let cell = item.cell;
         if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
         let row = item.point.line.0 + offset;
-        if row_numbers.last() != Some(&row) {
-            row_numbers.push(row);
-            rows.push(Vec::new());
+        if rows.last().map(|r| r.0) != Some(row) {
+            rows.push((row, Vec::new()));
         }
         let (mut fg, mut bg) = (colour(cell.fg, FOREGROUND), colour(cell.bg, BACKGROUND));
         if cell.flags.contains(Flags::INVERSE) {
@@ -150,30 +175,28 @@ fn draw(painter: &egui::Painter, terminal: &Terminal, body: Rect, cell_w: f32, c
         if cell.flags.contains(Flags::DIM) {
             fg = fg.gamma_multiply(0.7);
         }
+        if selection.is_some_and(|range| range.contains(item.point)) {
+            bg = SELECTED;
+        }
         let wide = cell.flags.contains(Flags::WIDE_CHAR);
-        let runs = rows.last_mut().expect("a row was just pushed");
+        let runs = &mut rows.last_mut().expect("a row was just pushed").1;
         match runs.last_mut() {
-            // Wide glyphs get a run of their own: they must sit on the grid.
-            Some(run) if !wide && run.fg == fg && run.bg == bg && run.column + run.cells == item.point.column.0 => {
+            // Only plain letters share a run: a symbol from a fallback font has
+            // its own width, and would push what follows off the grid.
+            Some(run) if cell.c.is_ascii() && run.text.is_ascii() && !wide
+                && run.fg == fg && run.bg == bg && run.column + run.cells == item.point.column.0 => {
                 run.text.push(cell.c);
                 run.cells += 1;
             }
-            _ => runs.push(Run {
-                column: item.point.column.0,
-                text: cell.c.to_string(),
-                fg,
-                bg,
-                cells: if wide { 2 } else { 1 },
-            }),
+            _ => runs.push(Run { column: item.point.column.0, text: cell.c.to_string(), fg, bg, cells: if wide { 2 } else { 1 } }),
         }
     }
-    for (row, runs) in row_numbers.iter().zip(&rows) {
+    for (row, runs) in &rows {
         let y = origin.y + *row as f32 * cell_h;
         for run in runs {
             let x = origin.x + run.column as f32 * cell_w;
             if run.bg != BACKGROUND {
-                let size = vec2(run.cells as f32 * cell_w, cell_h);
-                painter.rect_filled(Rect::from_min_size(pos2(x, y), size), 0.0, run.bg);
+                painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(run.cells as f32 * cell_w, cell_h)), 0.0, run.bg);
             }
             let text = run.text.trim_end();
             if !text.is_empty() {
@@ -182,22 +205,26 @@ fn draw(painter: &egui::Painter, terminal: &Terminal, body: Rect, cell_w: f32, c
         }
     }
     let row = cursor.point.line.0 + offset;
-    if row >= 0 && content.mode.contains(TermMode::SHOW_CURSOR) {
+    if row >= 0 && mode.contains(TermMode::SHOW_CURSOR) {
         let at = pos2(origin.x + cursor.point.column.0 as f32 * cell_w, origin.y + row as f32 * cell_h);
-        let box_ = Rect::from_min_size(at, vec2(cell_w, cell_h));
+        let shape = Rect::from_min_size(at, vec2(cell_w, cell_h));
         if focused {
-            painter.rect_filled(box_, 0.0, FOREGROUND.gamma_multiply(0.45));
+            painter.rect_filled(shape, 0.0, FOREGROUND.gamma_multiply(0.45));
         } else {
-            painter.rect_stroke(box_, 0.0, Stroke::new(1.0, FOREGROUND.gamma_multiply(0.5)), StrokeKind::Inside);
+            painter.rect_stroke(shape, 0.0, Stroke::new(1.0, FOREGROUND.gamma_multiply(0.5)), StrokeKind::Inside);
         }
     }
 }
 
 /// What one keyboard event sends to the program, as a real terminal would.
-pub fn bytes_for(event: &Event, app_cursor: bool) -> Option<Vec<u8>> {
+pub fn bytes_for(event: &Event, app_cursor: bool, bracketed_paste: bool) -> Option<Vec<u8>> {
     match event {
         Event::Text(text) => Some(text.as_bytes().to_vec()),
-        Event::Paste(text) => Some(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()),
+        Event::Paste(text) => {
+            let body = text.replace("\r\n", "\r").replace('\n', "\r");
+            // A program in this mode takes a paste as one block, not as typed lines.
+            Some(if bracketed_paste { format!("\x1b[200~{body}\x1b[201~") } else { body }.into_bytes())
+        }
         // egui reads these two chords as clipboard commands; to a program they are control keys.
         Event::Copy => Some(vec![0x03]),
         Event::Cut => Some(vec![0x18]),
@@ -211,6 +238,7 @@ fn key_bytes(key: Key, modifiers: egui::Modifiers, app_cursor: bool) -> Option<V
         let lead = if app_cursor { "\x1bO" } else { "\x1b[" };
         Some(format!("{lead}{letter}").into_bytes())
     };
+    // Ctrl+Alt is AltGr on a French keyboard: it types @, # or €, which arrive as text.
     if modifiers.ctrl && !modifiers.alt {
         let name = key.name();
         if name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic() {
@@ -237,12 +265,21 @@ fn key_bytes(key: Key, modifiers: egui::Modifiers, app_cursor: bool) -> Option<V
     }
 }
 
-/// Saves a picture as an uncompressed PNG: only the probe uses it, no need for a library.
-pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
+/// Saves a picture as an uncompressed PNG, without a library.
+pub fn encode_png(image: &egui::ColorImage) -> Vec<u8> {
+    let (width, height) = (image.size[0], image.size[1]);
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in &image.pixels {
+        rgba.extend(pixel.to_srgba_unmultiplied());
+    }
+    png_from_rgba(width, height, &rgba)
+}
+
+pub fn png_from_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     fn crc(data: &[u8]) -> u32 {
         let mut value = !0u32;
         for byte in data {
-            value ^= *byte as u32;
+            value ^= u32::from(*byte);
             for _ in 0..8 {
                 value = if value & 1 == 1 { (value >> 1) ^ 0xEDB8_8320 } else { value >> 1 };
             }
@@ -256,13 +293,10 @@ pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Re
         out.extend(&body);
         out.extend(crc(&body).to_be_bytes());
     }
-    let (width, height) = (image.size[0], image.size[1]);
-    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
-    for row in image.pixels.chunks(width) {
+    let mut raw = Vec::with_capacity((width * 4 + 1) * height);
+    for row in rgba.chunks(width * 4) {
         raw.push(0);
-        for pixel in row {
-            raw.extend([pixel.r(), pixel.g(), pixel.b()]);
-        }
+        raw.extend(row);
     }
     let mut zlib = vec![0x78, 0x01];
     let mut blocks = raw.chunks(65535).peekable();
@@ -274,7 +308,7 @@ pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Re
     }
     let (mut a, mut b) = (1u32, 0u32);
     for byte in &raw {
-        a = (a + *byte as u32) % 65521;
+        a = (a + u32::from(*byte)) % 65521;
         b = (b + a) % 65521;
     }
     zlib.extend(((b << 16) | a).to_be_bytes());
@@ -282,11 +316,11 @@ pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Re
     let mut header = Vec::new();
     header.extend((width as u32).to_be_bytes());
     header.extend((height as u32).to_be_bytes());
-    header.extend([8, 2, 0, 0, 0]);
+    header.extend([8, 6, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &header);
     chunk(&mut out, b"IDAT", &zlib);
     chunk(&mut out, b"IEND", &[]);
-    std::fs::write(path, out)
+    out
 }
 
 #[cfg(test)]
@@ -297,24 +331,36 @@ mod tests {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
     }
 
+    fn bytes(event: &Event) -> Option<Vec<u8>> {
+        bytes_for(event, false, false)
+    }
+
     #[test]
     fn control_keys_reach_the_program() {
-        assert_eq!(bytes_for(&Event::Copy, false), Some(vec![3]), "Ctrl+C interrupts, it does not copy");
-        assert_eq!(bytes_for(&key(Key::D, egui::Modifiers::CTRL), false), Some(vec![4]));
-        assert_eq!(bytes_for(&key(Key::Enter, egui::Modifiers::NONE), false), Some(b"\r".to_vec()));
-        assert_eq!(bytes_for(&key(Key::Tab, egui::Modifiers::SHIFT), false), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(bytes(&Event::Copy), Some(vec![3]), "Ctrl+C interrupts when nothing is selected");
+        assert_eq!(bytes(&key(Key::D, egui::Modifiers::CTRL)), Some(vec![4]));
+        assert_eq!(bytes(&key(Key::Enter, egui::Modifiers::NONE)), Some(b"\r".to_vec()));
+        assert_eq!(bytes(&key(Key::Tab, egui::Modifiers::SHIFT)), Some(b"\x1b[Z".to_vec()));
+    }
+
+    #[test]
+    fn altgr_is_not_a_control_key() {
+        let altgr = egui::Modifiers { ctrl: true, alt: true, ..Default::default() };
+        assert_eq!(bytes(&key(Key::E, altgr)), None, "AltGr+E is €, which comes as text");
+        assert_eq!(bytes(&Event::Text("€".to_owned())), Some("€".as_bytes().to_vec()));
     }
 
     #[test]
     fn arrows_follow_the_programs_mode() {
-        assert_eq!(bytes_for(&key(Key::ArrowUp, egui::Modifiers::NONE), false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(bytes_for(&key(Key::ArrowUp, egui::Modifiers::NONE), true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(bytes_for(&key(Key::ArrowUp, egui::Modifiers::NONE), false, false), Some(b"\x1b[A".to_vec()));
+        assert_eq!(bytes_for(&key(Key::ArrowUp, egui::Modifiers::NONE), true, false), Some(b"\x1bOA".to_vec()));
     }
 
     #[test]
     fn a_paste_uses_the_terminals_line_ending() {
         let paste = Event::Paste("a\r\nb\nc".to_owned());
-        assert_eq!(bytes_for(&paste, false), Some(b"a\rb\rc".to_vec()));
+        assert_eq!(bytes(&paste), Some(b"a\rb\rc".to_vec()));
+        assert_eq!(bytes_for(&paste, false, true), Some(b"\x1b[200~a\rb\rc\x1b[201~".to_vec()), "one block for Claude Code");
     }
 
     #[test]
@@ -326,5 +372,13 @@ mod tests {
         assert_eq!(colour(Color::Named(NamedColor::Foreground), FOREGROUND), FOREGROUND);
         assert_eq!(colour(Color::Named(NamedColor::Red), FOREGROUND), indexed(1));
         assert_eq!(colour(Color::Named(NamedColor::BrightRed), FOREGROUND), indexed(9));
+    }
+
+    #[test]
+    fn a_png_has_its_signature_and_size() {
+        let png = png_from_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
+        assert_eq!(crate::atelier::image_kind(&png), Some("png"));
     }
 }

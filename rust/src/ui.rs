@@ -1,0 +1,1088 @@
+//! The window: the side panel, the panels of terminals and agents, the dialogs.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui;
+use egui::{Align, Color32, Layout, RichText, Sense, vec2};
+use serde_json::Value;
+
+use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MODELS, IMAGE_COUNT, Problem, image_kind};
+use crate::opencode::Agent;
+use crate::terminal::Terminal;
+use crate::view;
+
+const PANEL_MIN: f32 = 460.0;
+const SIDE: f32 = 280.0;
+const OK: Color32 = Color32::from_rgb(106, 190, 120);
+const RUN: Color32 = Color32::from_rgb(110, 140, 255);
+const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
+const BAD: Color32 = Color32::from_rgb(230, 110, 100);
+const OFF: Color32 = Color32::from_gray(90);
+
+pub struct Probe {
+    pub out: PathBuf,
+    pub until: Instant,
+    pub asked: bool,
+    pub tab: Option<String>,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Work,
+    Projects,
+    Model,
+}
+
+enum Dialog {
+    None,
+    NewAgent { project: String, title: String, task: String },
+    NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
+    AddProject { path: String, name: String, named: bool, test: String, roblox: bool },
+    OfferGit { path: String, name: String, test: String, roblox: bool },
+    AddAccount { name: String, provider: String },
+    Text { title: String, text: String },
+    Confirm { text: String, yes: Box<dyn FnOnce(&Arc<Atelier>) -> Result<(), String> + Send> },
+}
+
+pub struct App {
+    atelier: Arc<Atelier>,
+    state: Value,
+    read_at: Instant,
+    tab: Tab,
+    dialog: Dialog,
+    notice: String,
+    focused: Option<String>,
+    reveal: Option<String>,
+    project_view: Value,
+    project_read: Instant,
+    waiting: Vec<String>,
+    probe: Option<Probe>,
+    done_tx: Sender<Result<(), String>>,
+    done_rx: Receiver<Result<(), String>>,
+}
+
+/// 45 s, 3 min 20, 12 min, 1 h 05
+pub fn duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 10 {
+        return format!("{minutes} min {:02}", seconds % 60);
+    }
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    format!("{} h {:02}", minutes / 60, minutes % 60)
+}
+
+/// hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M -> Ornith-1.5-9B · Q5_K_M
+pub fn short_model(name: &str) -> String {
+    let (path, tag) = name.split_once(':').unwrap_or((name, ""));
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let base = base.strip_suffix("-GGUF").or_else(|| base.strip_suffix("-gguf")).unwrap_or(base);
+    if tag.is_empty() { base.to_owned() } else { format!("{base} · {tag}") }
+}
+
+/// The folder's own name, to offer as the project's.
+pub fn folder_name(path: &str) -> String {
+    path.trim().trim_matches('"').trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
+}
+
+fn status_label(status: &str) -> &str {
+    match status {
+        "queued" => "en attente",
+        "running" => "en cours",
+        "done" => "fini",
+        "failed" => "échec",
+        "stopped" => "arrêté",
+        other => other,
+    }
+}
+
+fn status_colour(status: &str) -> Color32 {
+    match status {
+        "running" => RUN,
+        "done" => OK,
+        "failed" | "stopped" => BAD,
+        _ => OFF,
+    }
+}
+
+fn dot(ui: &mut egui::Ui, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, colour);
+}
+
+fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, Color32::from_gray(50));
+    let mut filled = rect;
+    filled.set_width(rect.width() * share.clamp(0.0, 1.0));
+    ui.painter().rect_filled(filled, 2.0, colour);
+}
+
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+    ui.add_space(6.0);
+}
+
+fn wide(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add_sized([ui.available_width(), 26.0], egui::Button::new(label)).clicked()
+}
+
+fn pick(ui: &mut egui::Ui, id: &str, value: &str, options: &[(String, String)]) -> Option<String> {
+    let shown = options.iter().find(|o| o.0 == value).map(|o| o.1.clone()).unwrap_or_else(|| value.to_owned());
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(ui.available_width().min(170.0)).show_ui(ui, |ui| {
+        for (key, label) in options {
+            if ui.selectable_label(key == value, label).clicked() {
+                chosen = Some(key.clone());
+            }
+        }
+    });
+    chosen
+}
+
+fn owned(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+}
+
+impl App {
+    pub fn new(atelier: Arc<Atelier>, probe: Option<Probe>) -> Self {
+        let (done_tx, done_rx) = channel();
+        let state = atelier.state();
+        let tab = match probe.as_ref().and_then(|p| p.tab.as_deref()) {
+            Some("projects") => Tab::Projects,
+            Some("model") => Tab::Model,
+            _ => Tab::Work,
+        };
+        // A probe can open things, to see them without clicking.
+        if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("shell") {
+            let _ = atelier.open_shell();
+            let _ = atelier.open_shell();
+        }
+        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None,
+               project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               probe, done_tx, done_rx }
+    }
+
+    /// Git and folders take a moment: slow actions leave the window's thread.
+    fn in_background(&self, ctx: &egui::Context, work: impl FnOnce(&Arc<Atelier>) -> Result<(), String> + Send + 'static) {
+        let (atelier, tx, ctx) = (self.atelier.clone(), self.done_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&atelier));
+            ctx.request_repaint();
+        });
+    }
+
+    fn account_options(&self) -> Vec<(String, String)> {
+        self.atelier.accounts().iter().map(|a: &Account| (a.id.clone(), a.name.clone())).collect()
+    }
+
+    fn project_options(&self) -> Vec<(String, String)> {
+        self.state["project_list"].as_array().into_iter().flatten()
+            .filter_map(|p| p["name"].as_str().map(|n| (n.to_owned(), n.to_owned()))).collect()
+    }
+
+    fn current_project(&self) -> String {
+        self.state["project"].as_str().unwrap_or("").to_owned()
+    }
+
+    fn side(&mut self, ui: &mut egui::Ui) {
+        let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
+        ui.horizontal(|ui| {
+            ui.heading("Atelier");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
+            });
+        });
+        let current = self.current_project();
+        let path = self.state["project_list"].as_array().into_iter().flatten()
+            .find(|p| p["name"] == current.as_str()).and_then(|p| p["path"].as_str()).unwrap_or("Ajoute un dossier dans Projets").to_owned();
+        let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
+        if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(RichText::new(label).strong())).clicked() {
+            self.tab = Tab::Projects;
+        }
+        ui.add(egui::Label::new(RichText::new(path).small().weak()).truncate());
+        ui.add_space(4.0);
+        ui.columns(3, |columns| {
+            let waiting = self.waiting.len();
+            let work = if waiting > 0 { format!("Travail ({waiting})") } else { "Travail".to_owned() };
+            for (column, (tab, label)) in columns.iter_mut().zip([(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Model, "Modèle".to_owned())]) {
+                column.vertical_centered_justified(|ui| {
+                    if ui.selectable_label(self.tab == tab, label).clicked() {
+                        self.tab = tab;
+                    }
+                });
+            }
+        });
+        ui.separator();
+        let footer = 118.0;
+        egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
+            match self.tab {
+                Tab::Work => self.work_tab(ui),
+                Tab::Projects => self.projects_tab(ui),
+                Tab::Model => self.model_tab(ui),
+            }
+        });
+        self.footer(ui);
+    }
+
+    fn work_tab(&mut self, ui: &mut egui::Ui) {
+        let settings = self.state["settings"].clone();
+        let ctx = ui.ctx().clone();
+        card(ui, |ui| {
+            ui.strong("Sessions d'IA");
+            let accounts = self.account_options();
+            let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
+            ui.horizontal(|ui| {
+                ui.label("Compte");
+                if let Some(value) = pick(ui, "account", &chosen, &accounts) {
+                    self.setting("account", &value);
+                }
+            });
+            if chosen.starts_with("claude") {
+                ui.horizontal(|ui| {
+                    ui.label("Modèle");
+                    if let Some(value) = pick(ui, "claude_model", settings["claude_model"].as_str().unwrap_or(""), &owned(&CLAUDE_MODELS)) {
+                        self.setting("claude_model", &value);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Effort");
+                    if let Some(value) = pick(ui, "claude_effort", settings["claude_effort"].as_str().unwrap_or(""), &owned(&CLAUDE_EFFORTS)) {
+                        self.setting("claude_effort", &value);
+                    }
+                });
+            }
+            if wide(ui, "Nouvelle tâche") {
+                self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
+            }
+            if wide(ui, "Session libre") {
+                match self.atelier.open_free_session(&chosen) {
+                    Ok(terminal) => self.reveal_terminal(&terminal.id),
+                    Err(problem) => self.notice = problem.to_string(),
+                }
+            }
+            if wide(ui, "Ajouter un compte") {
+                self.dialog = Dialog::AddAccount { name: String::new(), provider: "gemini".to_owned() };
+            }
+            let selected = self.atelier.accounts().into_iter().find(|a| a.id == chosen && a.home.is_some());
+            if let Some(account) = selected {
+                let name = account.name.clone();
+                if wide(ui, &format!("Retirer le compte {name}")) {
+                    let ident = account.id.clone();
+                    self.dialog = Dialog::Confirm {
+                        text: format!("Retirer le compte « {name} » et son dossier de connexion ?"),
+                        yes: Box::new(move |atelier| atelier.remove_account(&ident).map_err(|p| p.to_string())),
+                    };
+                }
+            }
+        });
+        card(ui, |ui| {
+            ui.strong("Agents locaux");
+            ui.weak("Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
+            let efforts: Vec<(String, String)> = AGENT_EFFORTS.iter().map(|(k, l, m)| ((*k).to_owned(), format!("{l} ({m} min)"))).collect();
+            ui.horizontal(|ui| {
+                ui.label("Effort");
+                if let Some(value) = pick(ui, "agent_effort", settings["agent_effort"].as_str().unwrap_or("medium"), &efforts) {
+                    self.setting("agent_effort", &value);
+                }
+            });
+            if wide(ui, "Nouvel agent") {
+                self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
+            }
+        });
+        card(ui, |ui| self.sessions(ui, &ctx));
+    }
+
+    fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.strong("En cours");
+        let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
+        let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
+        let mut empty = true;
+        for task in self.state["tasks"].as_array().cloned().unwrap_or_default() {
+            empty = false;
+            let terminal = by_id(&task["terminal"]);
+            let (colour, tag) = match terminal {
+                Some(t) if t["waiting"] == true => (WAIT, "t'attend".to_owned()),
+                Some(t) if t["working"] == true => (RUN, "travaille".to_owned()),
+                Some(_) => (OK, match task["commits"].as_i64().unwrap_or(0) {
+                    0 => "ouverte".to_owned(),
+                    1 => "1 commit".to_owned(),
+                    n => format!("{n} commits"),
+                }),
+                None => (OFF, "en pause".to_owned()),
+            };
+            let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
+            if self.row(ui, colour, task["title"].as_str().unwrap_or(""), &tag) {
+                match task["terminal"].as_str() {
+                    Some(id) => self.reveal_terminal(id),
+                    None => {
+                        let ident = task["id"].as_str().unwrap_or("").to_owned();
+                        match self.atelier.resume_task(&ident) {
+                            Ok(view) => {
+                                if let Some(id) = view["terminal"].as_str() {
+                                    self.reveal_terminal(id);
+                                }
+                                self.read_state();
+                            }
+                            Err(problem) => self.notice = problem.to_string(),
+                        }
+                    }
+                }
+            }
+        }
+        for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
+            empty = false;
+            let colour = if terminal["waiting"] == true { WAIT } else if terminal["working"] == true { RUN } else if terminal["alive"] == true { OK } else { BAD };
+            let tag = duration(terminal["worked"].as_i64().unwrap_or(0));
+            if self.row(ui, colour, terminal["title"].as_str().unwrap_or(""), &tag) {
+                self.reveal_terminal(terminal["id"].as_str().unwrap_or(""));
+            }
+        }
+        for agent in self.state["agents"].as_array().cloned().unwrap_or_default() {
+            empty = false;
+            let status = agent["status"].as_str().unwrap_or("");
+            let name = format!("{}{}", if agent["parent"].is_null() { "" } else { "↳ " }, agent["title"].as_str().unwrap_or(""));
+            let tag = format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)));
+            if self.row(ui, status_colour(status), &name, &tag) {
+                self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
+            }
+        }
+        if empty {
+            ui.weak("Rien pour l'instant.");
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    fn row(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> bool {
+        let response = ui.horizontal(|ui| {
+            dot(ui, colour);
+            ui.add(egui::Label::new(name).truncate().sense(Sense::click())).clicked()
+                | ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click())).clicked()
+        });
+        response.inner
+    }
+
+    fn reveal_terminal(&mut self, id: &str) {
+        self.focused = Some(id.to_owned());
+        self.reveal = Some(format!("t-{id}"));
+        for terminal in self.atelier.terminals() {
+            if terminal.id == id {
+                terminal.acknowledge();
+            }
+        }
+    }
+
+    fn setting(&mut self, key: &str, value: &str) {
+        if let Err(problem) = self.atelier.change_setting(key, value) {
+            self.notice = problem.to_string();
+        }
+        self.read_state();
+    }
+
+    fn projects_tab(&mut self, ui: &mut egui::Ui) {
+        let current = self.current_project();
+        if !current.is_empty() && self.project_read.elapsed().as_secs() >= 3 {
+            self.project_read = Instant::now();
+            if let Ok(view) = self.atelier.project_view(&current) {
+                self.project_view = view;
+            }
+        }
+        let view = self.project_view.clone();
+        let test = self.state["project_list"].as_array().into_iter().flatten()
+            .find(|p| p["name"] == current.as_str()).and_then(|p| p["test"].as_str()).unwrap_or("").to_owned();
+        let ctx = ui.ctx().clone();
+        if !current.is_empty() {
+            card(ui, |ui| {
+                ui.strong(&current);
+                ui.add(egui::Label::new(RichText::new(view["path"].as_str().unwrap_or("")).small().weak()).truncate());
+                let changes = view["changes"].as_i64().unwrap_or(0);
+                let branch = view["branch"].as_str().unwrap_or("…");
+                ui.label(if changes > 0 { format!("Branche : {branch} · {changes} modif.") } else { format!("Branche : {branch}") });
+                let tests = &view["tests"];
+                ui.horizontal(|ui| {
+                    let state = tests["state"].as_str().unwrap_or("");
+                    dot(ui, match state { "running" => RUN, "passed" => OK, "failed" => BAD, _ => OFF });
+                    let text = if test.is_empty() {
+                        "pas de commande de test".to_owned()
+                    } else if state.is_empty() {
+                        "pas encore lancés".to_owned()
+                    } else if state == "running" {
+                        "en cours…".to_owned()
+                    } else {
+                        format!("{} · {} s", tests["summary"].as_str().unwrap_or(""), tests["seconds"])
+                    };
+                    let finished = state == "passed" || state == "failed";
+                    if ui.add(egui::Label::new(format!("Tests : {text}")).truncate().sense(Sense::click())).clicked() && finished {
+                        self.dialog = Dialog::Text { title: "Tests".to_owned(), text: self.atelier.projects.output_of(&current) };
+                    }
+                });
+                if !test.is_empty() && ui.add_enabled(tests["state"] != "running", egui::Button::new("Tester")).clicked() {
+                    if let Err(problem) = self.atelier.run_project_tests(&current) {
+                        self.notice = problem.to_string();
+                    }
+                    self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                }
+                if view["roblox"] == true {
+                    let rojo = &view["rojo"];
+                    let (running, ours) = (rojo["running"] == true, rojo["ours"] == true);
+                    ui.horizontal(|ui| {
+                        dot(ui, if running { OK } else { OFF });
+                        ui.label(format!("Rojo : {}", if !running { "arrêté" } else if ours { "en marche" } else { "lancé ailleurs" }));
+                        if (!running || ours) && ui.button(if running { "Arrêter" } else { "Lancer" }).clicked() {
+                            if running {
+                                self.atelier.projects.stop_rojo(&current);
+                            } else if let Err(problem) = self.atelier.start_rojo(&current) {
+                                self.notice = problem.to_string();
+                            }
+                            self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let open = view["studio"] == true;
+                        dot(ui, if open { OK } else { OFF });
+                        ui.label(if open { "Studio : ouvert" } else { "Studio : fermé" });
+                    });
+                }
+            });
+        }
+        card(ui, |ui| {
+            ui.strong("Tous les projets");
+            for project in self.state["project_list"].as_array().cloned().unwrap_or_default() {
+                let name = project["name"].as_str().unwrap_or("").to_owned();
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(name == current, &name).clicked() && name != current {
+                        self.setting("project", &name);
+                        self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Retirer").clicked() {
+                            let target = name.clone();
+                            self.dialog = Dialog::Confirm {
+                                text: format!("Retirer « {name} » de l'Atelier ? Son dossier n'est pas touché."),
+                                yes: Box::new(move |atelier| atelier.remove_project(&target).map_err(|p| p.to_string())),
+                            };
+                        }
+                    });
+                });
+            }
+            if wide(ui, "Ajouter un dossier") {
+                self.dialog = Dialog::AddProject { path: String::new(), name: String::new(), named: false, test: String::new(), roblox: false };
+            }
+        });
+        ctx.request_repaint_after(std::time::Duration::from_secs(3));
+    }
+
+    fn model_tab(&mut self, ui: &mut egui::Ui) {
+        let model = self.state["model"].clone();
+        let kind = model["kind"].as_str().unwrap_or("off").to_owned();
+        card(ui, |ui| {
+            ui.strong("Modèle local");
+            ui.label(short_model(model["model"].as_str().unwrap_or("…")));
+            ui.weak(model["note"].as_str().unwrap_or(""));
+            let running = kind == "llama.cpp" || kind == "ollama";
+            let label = if running { "Arrêter le modèle" } else if kind == "starting" { "Démarrage…" } else { "Lancer le modèle" };
+            if ui.add_enabled(kind != "starting", egui::Button::new(label).min_size(vec2(ui.available_width(), 26.0))).clicked() {
+                if running {
+                    if let Err(problem) = self.atelier.stop_model() {
+                        self.notice = problem.to_string();
+                    }
+                } else {
+                    self.atelier.start_model();
+                }
+                self.read_state();
+            }
+            ui.label(format!("Vitesse : {} tok/s", self.state["speed"]));
+            let gpu = self.state["gpu"].clone();
+            if !gpu.is_null() {
+                let (used, total, load) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0), gpu["load"].as_f64().unwrap_or(0.0));
+                ui.label(format!("Mémoire carte : {:.1} / {:.0} Go", used / 1024.0, total / 1024.0));
+                bar(ui, (used / total) as f32, RUN);
+                ui.label(format!("Charge carte : {load} %"));
+                bar(ui, (load / 100.0) as f32, RUN);
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Terminal").clicked() {
+                    match self.atelier.open_shell() {
+                        Ok(terminal) => self.reveal_terminal(&terminal.id),
+                        Err(problem) => self.notice = problem.to_string(),
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(RichText::new("Arrêter").color(BAD)).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+            let gpu = self.state["gpu"].clone();
+            if !gpu.is_null() {
+                let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
+                ui.small(format!("Carte {:.1} / {:.0} Go", used / 1024.0, total / 1024.0));
+            }
+            if let Some(limits) = self.state["usage"]["limits"].as_array().cloned() {
+                for limit in limits.iter().rev() {
+                    let percent = limit["percent"].as_f64().unwrap_or(0.0);
+                    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK };
+                    let resets = limit["resets"].as_str().unwrap_or("");
+                    let text = if resets.is_empty() { format!("{} : {percent} %", limit["name"].as_str().unwrap_or("")) }
+                               else { format!("{} : {percent} % · repart {resets}", limit["name"].as_str().unwrap_or("")) };
+                    if ui.add(egui::Label::new(RichText::new(text).small().color(colour)).truncate().sense(Sense::click())).clicked() {
+                        self.atelier.refresh_usage();
+                    }
+                }
+            }
+            if !self.state["account"].is_null() {
+                ui.small(format!("Claude {}", self.state["account"]["plan"].as_str().unwrap_or("")));
+            }
+        });
+    }
+
+    fn panels(&mut self, ui: &mut egui::Ui) {
+        let terminals = self.atelier.terminals();
+        let agents = self.atelier.agents();
+        let count = terminals.len() + agents.len();
+        if count == 0 {
+            ui.centered_and_justified(|ui| {
+                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvel agent » : un agent local, gratuit, pour une petite tâche.");
+            });
+            return;
+        }
+        let height = ui.available_height();
+        let width = (ui.available_width() / count as f32).max(PANEL_MIN);
+        let reveal = self.reveal.take();
+        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for terminal in terminals {
+                    let reveal_me = reveal.as_deref() == Some(&format!("t-{}", terminal.id));
+                    let response = ui.allocate_ui_with_layout(vec2(width - 6.0, height), Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_size(vec2(width - 6.0, height));
+                        self.terminal_panel(ui, &terminal);
+                    }).response;
+                    if reveal_me {
+                        response.scroll_to_me(Some(Align::Min));
+                    }
+                }
+                for agent in agents {
+                    let reveal_me = reveal.as_deref() == Some(&format!("a-{}", agent.setup.ident));
+                    let response = ui.allocate_ui_with_layout(vec2(width - 6.0, height), Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_size(vec2(width - 6.0, height));
+                        self.agent_panel(ui, &agent);
+                    }).response;
+                    if reveal_me {
+                        response.scroll_to_me(Some(Align::Min));
+                    }
+                }
+            });
+        });
+    }
+
+    fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let view = terminal.view();
+        let colour = if view["waiting"] == true { WAIT } else if view["working"] == true { RUN } else if view["alive"] == true { OK } else { BAD };
+        let task_id = terminal.spec.task.clone();
+        let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
+        ui.horizontal(|ui| {
+            dot(ui, colour);
+            ui.add(egui::Label::new(RichText::new(&terminal.spec.title).strong()).truncate());
+        });
+        ui.horizontal_wrapped(|ui| {
+            let worked = task.as_ref().map(|t| t["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| view["worked"].as_i64().unwrap_or(0));
+            ui.small(duration(worked));
+            let live = view["live_model"].as_str().unwrap_or("");
+            if !live.is_empty() {
+                ui.small(live);
+            }
+            if terminal.spec.kind == "claude" {
+                for (key, command, options, hint) in [("model", "/model", &CLAUDE_MODELS[1..], "modèle…"), ("effort", "/effort", &CLAUDE_EFFORTS[1..], "effort…")] {
+                    // Switching a running session: type Claude Code's own commands into it.
+                    let id = format!("{key}-{}", terminal.id);
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt(id).selected_text(hint).width(84.0).show_ui(ui, |ui| {
+                        for (value, label) in options {
+                            if ui.selectable_label(false, *label).clicked() {
+                                chosen = Some(*value);
+                            }
+                        }
+                    });
+                    if let Some(value) = chosen {
+                        terminal.write(format!("{command} {value}\r").into_bytes());
+                        self.focused = Some(terminal.id.clone());
+                    }
+                }
+            }
+            if let Some(task) = &task {
+                let ident = task["id"].as_str().unwrap_or("").to_owned();
+                ui.small(task["branch"].as_str().unwrap_or(""));
+                if ui.small_button("Changements").clicked() {
+                    let tx_text = self.atelier.task_diff(&ident).unwrap_or_else(|p| p.to_string());
+                    self.dialog = Dialog::Text { title: "Changements de la tâche".to_owned(), text: tx_text };
+                }
+                let tests = &task["tests"];
+                let state = tests["state"].as_str().unwrap_or("");
+                if ui.add_enabled(state != "running", egui::Button::new("Tester").small()).clicked() {
+                    if let Err(problem) = self.atelier.run_task_tests(&ident) {
+                        self.notice = problem.to_string();
+                    }
+                    self.read_state();
+                }
+                if !state.is_empty() {
+                    let summary = tests["summary"].as_str().unwrap_or("");
+                    let (text, colour) = match state {
+                        "running" => ("tests en cours…", RUN),
+                        "passed" => (if summary.is_empty() { "tests ok" } else { summary }, OK),
+                        _ => (if summary.is_empty() { "tests en échec" } else { summary }, BAD),
+                    };
+                    if ui.add(egui::Label::new(RichText::new(text).small().color(colour)).sense(Sense::click())).clicked() {
+                        let text = self.atelier.task_tests_output(&ident).unwrap_or_default();
+                        self.dialog = Dialog::Text { title: "Tests de la tâche".to_owned(), text };
+                    }
+                }
+                if ui.small_button("Pause").clicked() {
+                    self.atelier.close_terminal(&terminal.id);
+                    self.read_state();
+                    return;
+                }
+                if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
+                    let target = ident.clone();
+                    self.dialog = Dialog::Confirm {
+                        text: "Supprimer cette tâche, sa copie et sa branche ? Son travail est perdu s'il n'a pas été fusionné.".to_owned(),
+                        yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
+                    };
+                }
+            } else if ui.small_button("Fermer").clicked() {
+                self.atelier.close_terminal(&terminal.id);
+                self.read_state();
+            }
+        });
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        ui.painter().rect_filled(rect, 4.0, view::BACKGROUND);
+        let focused = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
+        let edge = if focused { RUN } else { Color32::from_gray(60) };
+        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        if view::screen(ui, terminal, rect, focused) {
+            self.focused = Some(terminal.id.clone());
+            terminal.acknowledge();
+        }
+        if view["alive"] == false {
+            ui.painter().text(rect.right_bottom() - vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "[terminal fermé]",
+                              egui::FontId::proportional(12.0), Color32::GRAY);
+        }
+    }
+
+    fn agent_panel(&mut self, ui: &mut egui::Ui, agent: &Arc<Agent>) {
+        let view = agent.view();
+        let ident = agent.setup.ident.clone();
+        let status = view["status"].as_str().unwrap_or("");
+        ui.horizontal(|ui| {
+            dot(ui, status_colour(status));
+            ui.add(egui::Label::new(RichText::new(if agent.setup.title.is_empty() { "Agent local" } else { &agent.setup.title }).strong()).truncate());
+            if agent.setup.parent.is_some() {
+                ui.small("pour une tâche");
+            }
+        });
+        ui.add(egui::Label::new(RichText::new(crate::system::head(&agent.setup.task, 300)).small().weak()).wrap());
+        ui.horizontal_wrapped(|ui| {
+            ui.small(format!("{} · {} · {} tok/s · {} min max · aide {} / {}", status_label(status),
+                             duration(view["elapsed"].as_i64().unwrap_or(0)), view["speed"], view["limit"], view["helps"], view["max_helps"]));
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button("Changements").clicked() {
+                let text = self.atelier.agent_diff(&ident).unwrap_or_else(|p| p.to_string());
+                self.dialog = Dialog::Text { title: "Changements".to_owned(), text };
+            }
+            if ui.small_button("Arrêter").clicked() {
+                let working = agent.clone();
+                std::thread::spawn(move || working.stop());
+            }
+            if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
+                let target = ident.clone();
+                self.dialog = Dialog::Confirm {
+                    text: "Supprimer cet agent, sa copie de travail et sa branche ?".to_owned(),
+                    yes: Box::new(move |atelier| atelier.discard(&target).map_err(|p| p.to_string())),
+                };
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt(("log", &ident)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+            let events = agent.events();
+            for event in &events[events.len().saturating_sub(200)..] {
+                let (lead, colour) = match event.kind.as_str() {
+                    "tool" => ("→ ", Color32::from_rgb(150, 180, 255)),
+                    "result" => ("  ", Color32::GRAY),
+                    "help" => ("", WAIT),
+                    "status" => ("", Color32::WHITE),
+                    _ => ("", Color32::LIGHT_GRAY),
+                };
+                ui.add(egui::Label::new(RichText::new(format!("{lead}{}", event.text)).small().color(colour)).wrap());
+            }
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let mut dialog = std::mem::replace(&mut self.dialog, Dialog::None);
+        let mut keep = true;
+        let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
+        let projects = self.project_options();
+        let accounts = self.account_options();
+        egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+            ui.set_width(620.0);
+            match &mut dialog {
+                Dialog::None => {}
+                Dialog::NewAgent { project, title, task } => {
+                    ui.heading("Nouvel agent");
+                    ui.weak("Une tâche précise et petite marche mieux qu'une grande tâche floue.");
+                    if let Some(value) = pick(ui, "agent-project", project, &projects) {
+                        *project = value;
+                    }
+                    ui.add(egui::TextEdit::singleline(title).char_limit(60).hint_text("Titre (facultatif) : ce qu'on verra sur sa colonne").desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"));
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Lancer").clicked() {
+                            let (task, project, title) = (task.clone(), project.clone(), title.clone());
+                            self.in_background(ctx, move |atelier| {
+                                atelier.spawn(&task, Some(&project), None, Some(&title)).map(|_| ()).map_err(|p| p.to_string())
+                            });
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::NewTask { project, account, task, images } => {
+                    ui.heading("Nouvelle tâche");
+                    ui.weak("Une IA s'en charge dans sa propre copie du projet, sur sa propre branche : lance-en plusieurs, elles avancent en même temps sans se gêner.");
+                    ui.horizontal(|ui| {
+                        if let Some(value) = pick(ui, "task-project", project, &projects) {
+                            *project = value;
+                        }
+                        if let Some(value) = pick(ui, "task-account", account, &accounts) {
+                            *account = value;
+                        }
+                    });
+                    ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce qu'il faut faire. L'IA te posera ses questions dans son panneau."));
+                    ui.label("Images (facultatif) : glisse-les dans la fenêtre, ou :");
+                    ui.horizontal(|ui| {
+                        if ui.button("Choisir…").clicked()
+                            && let Some(files) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]).pick_files() {
+                            add_images(images, &files, &mut self.notice);
+                        }
+                        if ui.button("Coller").clicked() {
+                            match clipboard_png() {
+                                Ok(png) if images.len() < IMAGE_COUNT => images.push(("image collée".to_owned(), png)),
+                                Ok(_) => self.notice = format!("{IMAGE_COUNT} images au plus par tâche."),
+                                Err(problem) => self.notice = problem,
+                            }
+                        }
+                    });
+                    add_images(images, &dropped, &mut self.notice);
+                    let mut gone = None;
+                    for (index, (name, _)) in images.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.small(name);
+                            if ui.small_button("×").clicked() {
+                                gone = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = gone {
+                        images.remove(index);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Lancer").clicked() {
+                            let (task, project, account) = (task.clone(), project.clone(), account.clone());
+                            let raw: Vec<Vec<u8>> = images.iter().map(|i| i.1.clone()).collect();
+                            self.in_background(ctx, move |atelier| {
+                                atelier.start_task(&task, Some(&project), raw, Some(&account)).map(|_| ()).map_err(|p| p.to_string())
+                            });
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::AddProject { path, name, named, test, roblox } => {
+                    ui.heading("Ajouter un dossier");
+                    ui.weak("N'importe quel dossier de travail : un jeu, un site, des scripts…");
+                    ui.horizontal(|ui| {
+                        ui.label("Dossier");
+                        let edited = ui.add(egui::TextEdit::singleline(path).hint_text(r"C:\Dev\MonProjet").desired_width(440.0)).changed();
+                        let mut picked = false;
+                        if ui.button("Choisir…").clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            *path = folder.to_string_lossy().into_owned();
+                            picked = true;
+                        }
+                        if (edited || picked) && !*named {
+                            *name = folder_name(path);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Nom");
+                        if ui.add(egui::TextEdit::singleline(name).char_limit(40)).changed() {
+                            *named = !name.is_empty();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Commande de test (facultatif)");
+                        ui.add(egui::TextEdit::singleline(test).hint_text("bash ./tools/test.sh"));
+                    });
+                    ui.checkbox(roblox, "Projet Roblox (Rojo et Studio)");
+                    let mut next = None;
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Ajouter").clicked() {
+                            match self.atelier.add_project(name, path, test, *roblox, false) {
+                                Ok(()) => keep = false,
+                                Err(Problem::NeedsGit(_)) => next = Some(Dialog::OfferGit { path: path.clone(), name: name.clone(), test: test.clone(), roblox: *roblox }),
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
+                        }
+                    });
+                    if let Some(next) = next {
+                        dialog = next;
+                    }
+                }
+                Dialog::OfferGit { path, name, test, roblox } => {
+                    ui.heading("Préparer ce dossier ?");
+                    ui.label("Ce dossier n'est pas encore suivi par git, dont les tâches ont besoin pour travailler chacune sur sa copie.\n\nLe préparer ? (git init, puis un premier commit de ce qu'il contient ; rien n'est supprimé)");
+                    ui.horizontal(|ui| {
+                        if ui.button("Non").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Oui, le préparer").clicked() {
+                            if let Err(problem) = self.atelier.add_project(name, path, test, *roblox, true) {
+                                self.notice = problem.to_string();
+                            }
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::AddAccount { name, provider } => {
+                    ui.heading("Ajouter un compte");
+                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'Atelier ne voit jamais ton mot de passe.");
+                    ui.horizontal(|ui| {
+                        ui.label("Nom");
+                        ui.text_edit_singleline(name);
+                    });
+                    if let Some(value) = pick(ui, "provider", provider, &owned(&[("claude", "Claude Code"), ("gemini", "Gemini CLI")])) {
+                        *provider = value;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Ajouter").clicked() {
+                            match self.atelier.add_account(name, provider) {
+                                Ok(_) => keep = false,
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
+                        }
+                    });
+                }
+                Dialog::Text { title, text } => {
+                    ui.heading(title.as_str());
+                    egui::ScrollArea::both().max_height(520.0).stick_to_bottom(title.contains("Tests")).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().small()).extend());
+                    });
+                    if ui.button("Fermer").clicked() {
+                        keep = false;
+                    }
+                }
+                Dialog::Confirm { text, .. } => {
+                    ui.label(text.as_str());
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Oui").clicked() {
+                            keep = false;
+                            if let Dialog::Confirm { yes, .. } = std::mem::replace(&mut dialog, Dialog::None) {
+                                self.in_background(ctx, yes);
+                            }
+                        }
+                    });
+                }
+            }
+            if !self.notice.is_empty() {
+                ui.colored_label(BAD, &self.notice);
+            }
+        });
+        if keep {
+            self.dialog = dialog;
+        } else {
+            self.notice.clear();
+        }
+    }
+
+    fn read_state(&mut self) {
+        self.state = self.atelier.state();
+        self.read_at = Instant::now();
+    }
+
+    /// Sessions that worked and went quiet are waiting for you: say so in the
+    /// list and the title, with a sound and the taskbar when it just happened.
+    fn announce_waiting(&mut self, ctx: &egui::Context) {
+        let now_waiting: Vec<String> = self.state["terminals"].as_array().into_iter().flatten()
+            .filter(|t| t["waiting"] == true).filter_map(|t| t["id"].as_str().map(str::to_owned)).collect();
+        let fresh = now_waiting.iter().any(|id| !self.waiting.contains(id));
+        if fresh && self.probe.is_none() {
+            // SAFETY: MessageBeep only plays the system sound.
+            unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK) };
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        if now_waiting.len() != self.waiting.len() {
+            let title = if now_waiting.is_empty() { "Atelier".to_owned() } else { format!("({}) Atelier", now_waiting.len()) };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+        self.waiting = now_waiting;
+    }
+
+    fn take_picture(&mut self, ctx: &egui::Context) {
+        let Some(probe) = &mut self.probe else { return };
+        let shot = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = shot {
+            let _ = std::fs::write(&probe.out, view::encode_png(&image));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if !probe.asked && Instant::now() >= probe.until {
+            probe.asked = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}
+
+fn add_images(images: &mut Vec<(String, Vec<u8>)>, files: &[PathBuf], notice: &mut String) {
+    for file in files {
+        if images.len() >= IMAGE_COUNT {
+            *notice = format!("{IMAGE_COUNT} images au plus par tâche.");
+            return;
+        }
+        match std::fs::read(file) {
+            Ok(raw) if image_kind(&raw).is_some() => images.push((file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), raw)),
+            Ok(_) => *notice = "seulement des images PNG, JPEG, GIF et WebP".to_owned(),
+            Err(error) => *notice = error.to_string(),
+        }
+    }
+}
+
+fn clipboard_png() -> Result<Vec<u8>, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    let image = clipboard.get_image().map_err(|_| "pas d'image dans le presse-papiers".to_owned())?;
+    Ok(view::png_from_rgba(image.width, image.height, &image.bytes))
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.atelier.shutdown();
+    }
+}
+
+impl App {
+    /// What happens between frames: news from the background, the title, the probe's picture.
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        self.take_picture(ctx);
+        if self.atelier.show.swap(false, Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if let Ok(done) = self.done_rx.try_recv() {
+            match done {
+                Ok(()) => self.notice.clear(),
+                Err(problem) => self.notice = problem,
+            }
+            self.read_state();
+        }
+        if self.read_at.elapsed().as_millis() >= 1000 {
+            self.read_state();
+            self.announce_waiting(ctx);
+        }
+    }
+
+    /// One frame of the window.
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::Panel::left("side").exact_size(SIDE).show(ui, |ui| self.side(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
+                ui.horizontal(|ui| {
+                    ui.colored_label(BAD, &self.notice);
+                    if ui.small_button("×").clicked() {
+                        self.notice.clear();
+                    }
+                });
+            }
+            self.panels(ui);
+        });
+        self.dialogs(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_like_the_old_page() {
+        assert_eq!(duration(45), "45 s");
+        assert_eq!(duration(200), "3 min 20");
+        assert_eq!(duration(720), "12 min");
+        assert_eq!(duration(3900), "1 h 05");
+        assert_eq!(duration(-3), "0 s");
+    }
+
+    #[test]
+    fn model_names_are_short() {
+        assert_eq!(short_model("hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"), "Ornith-1.5-9B · Q5_K_M");
+        assert_eq!(short_model("Ternary-Bonsai-2-27B-PTQ1_0"), "Ternary-Bonsai-2-27B-PTQ1_0");
+    }
+
+    #[test]
+    fn a_folder_offers_its_name() {
+        assert_eq!(folder_name(r#""C:\Dev\MonProjet\""#), "MonProjet");
+        assert_eq!(folder_name("C:/Dev/Jeu"), "Jeu");
+    }
+
+    #[test]
+    fn labels_for_every_status() {
+        for (status, label) in [("queued", "en attente"), ("running", "en cours"), ("done", "fini"), ("failed", "échec"), ("stopped", "arrêté")] {
+            assert_eq!(status_label(status), label);
+        }
+    }
+}

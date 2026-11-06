@@ -1,0 +1,1349 @@
+//! The Atelier itself: projects, tasks (one AI session per task, side by side,
+//! each on its own branch), local agents, the model. The window (ui.rs) and the
+//! conductors' tools (route, then mcp.rs) both drive this.
+//!
+//! The only trace it leaves in a project is one git branch per task or agent,
+//! atelier/<id>.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::backend::Backend;
+use crate::claude_info;
+use crate::config::{self, Paths};
+use crate::mcp::AGENT_TOOLS;
+use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
+use crate::projects::{self, Projects, command_of};
+use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
+use crate::terminal::{Spec, Terminal, Wake};
+
+const AGENT_NOTES: &str = include_str!("../assets/agent.md");
+const LUAU_NOTES: &str = include_str!("../assets/luau.md");
+const CONDUCTOR: &str = include_str!("../assets/conductor.md");
+
+pub const CLAUDE_MODELS: [(&str, &str); 5] = [("", "par défaut"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5"), ("claude-fable-5-1", "Fable 5.1")];
+pub const CLAUDE_EFFORTS: [(&str, &str); 6] = [("", "par défaut"), ("low", "bas"), ("medium", "moyen"), ("high", "haut"), ("xhigh", "très haut"), ("max", "max")];
+// A local agent's effort is how many minutes it may work before giving up.
+pub const AGENT_EFFORTS: [(&str, &str, u32); 3] = [("low", "bas", 10), ("medium", "moyen", 30), ("high", "haut", 60)];
+
+const TITLE_LIMIT: usize = 60;
+const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
+pub const IMAGE_COUNT: usize = 10;
+const USAGE_EVERY: f64 = 300.0;
+
+pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
+discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \
+one at a time: the others wait their turn. The model only runs when the user starts it: if \
+spawn_agent says it is off, do that piece yourself, and never start it. Claude subagents (the Agent tool) spend the user's paid \
+quota: delegate to local agents first. \
+One local agent per major feature, in single file: never two at once. Spawn the next one only once \
+the previous one is done, reviewed and merged (or discarded), so each starts from the last result and \
+the history reads one feature after another. Give each a title of 3 to 6 words naming its feature: \
+the user reads it on the agent's column. Give each ONE precise piece of work: the files to read and \
+change, the expected result, and how to check it (it can run the project's tests). Its memory is \
+small: past about 3 files or 40 000 characters to understand, OpenCode sums up the conversation, the \
+agent forgets the files and reads them again, round and round, without writing (a 6-group test suite \
+over 8 files failed that way). Keep each piece to 1 or 2 files to change and few to read: split a big \
+piece into several agents (one test group each), and paste into its instructions the few signatures, \
+lines or values it needs instead of sending it to read long files. Write its \
+instructions in English. Commit your own work before spawning one: it starts from your branch's last \
+commit. Wait for an agent with wait_agent: it returns the moment the agent is done, failed or \
+stopped (call it again while it says the agent still works); never wait for a commit on its branch, \
+a failed agent makes none. When one is done, read agent_diff; if it is right, bring it in with \
+`git merge --no-edit atelier/<its id>`, then discard_agent; if it is wrong, discard it and do that \
+piece yourself. Use a Claude subagent only for a piece a local agent failed at, or one too big or too \
+subtle for a small model. In your final report, list the local agents by title and say what each did.";
+
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    NotFound,
+    Bad(String),
+    /// The folder is not a git repository with a commit yet: the window offers to make it one.
+    NeedsGit(String),
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Problem::Bad(text)
+    }
+}
+
+impl From<&str> for Problem {
+    fn from(text: &str) -> Self {
+        Problem::Bad(text.to_owned())
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Problem::NotFound => write!(f, "no such agent"),
+            Problem::Bad(text) | Problem::NeedsGit(text) => write!(f, "{text}"),
+        }
+    }
+}
+
+pub type Answer<T = Value> = Result<T, Problem>;
+
+fn bad<T>(text: impl Into<String>) -> Answer<T> {
+    Err(Problem::Bad(text.into()))
+}
+
+/// Who runs a session: a program and a signed-in account of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub provider: String, // claude, gemini
+    pub home: Option<PathBuf>,
+}
+
+impl Account {
+    fn env(&self) -> HashMap<String, String> {
+        let mut env = HashMap::new();
+        if let Some(home) = &self.home {
+            let key = if self.provider == "claude" { "CLAUDE_CONFIG_DIR" } else { "GEMINI_CLI_HOME" };
+            env.insert(key.to_owned(), home.to_string_lossy().into_owned());
+        }
+        env
+    }
+}
+
+struct Slots {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    fn take(&self) {
+        let mut free = self.free.lock().unwrap();
+        while *free == 0 {
+            free = self.freed.wait(free).unwrap();
+        }
+        *free -= 1;
+    }
+
+    fn give(&self) {
+        *self.free.lock().unwrap() += 1;
+        self.freed.notify_one();
+    }
+}
+
+#[derive(Default, Clone)]
+struct Stats {
+    commits: u64,
+    changes: u64,
+}
+
+pub struct Atelier {
+    pub paths: Paths,
+    config: Mutex<Value>,
+    pub backend: Backend,
+    pub projects: Projects,
+    opencode: Vec<String>,
+    helper: Helper,
+    agents: Mutex<Vec<Arc<Agent>>>,
+    slots: Slots,
+    terminals: Mutex<Vec<Arc<Terminal>>>,
+    tasks: Mutex<Vec<Value>>,
+    stats: Mutex<HashMap<String, Stats>>,
+    account: Mutex<Option<Value>>,
+    usage: Mutex<Option<Value>>,
+    usage_now: AtomicBool,
+    gpu: Mutex<(f64, Option<Value>)>,
+    wake: Mutex<Wake>,
+    pub port: AtomicU16,
+    pub show: AtomicBool,
+    exe: PathBuf,
+}
+
+pub struct Options {
+    pub opencode: Option<Vec<String>>,
+    pub helper: Option<Helper>,
+    pub rojo_answers: projects::Check,
+    pub studio_open: projects::Check,
+    pub exe: PathBuf,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            opencode: None,
+            helper: None,
+            rojo_answers: Arc::new(projects::rojo_answers),
+            studio_open: Arc::new(projects::studio_open),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("atelier.exe")),
+        }
+    }
+}
+
+impl Atelier {
+    pub fn new(paths: Paths, options: Options) -> Arc<Self> {
+        let config = config::load(&paths);
+        let backend = Backend::new(&config);
+        let parallel = config["llama"]["parallel"].as_u64().unwrap_or(1).max(1) as usize;
+        let opencode = options.opencode.unwrap_or_else(|| vec![config["opencode"].as_str().unwrap_or("").to_owned()]);
+        let tasks = load_tasks(&paths);
+        for (name, text) in [("agent.md", AGENT_NOTES), ("luau.md", LUAU_NOTES)] {
+            let folder = paths.data.join("notes");
+            let _ = fs::create_dir_all(&folder);
+            let _ = fs::write(folder.join(name), text);
+        }
+        Arc::new_cyclic(|me: &std::sync::Weak<Atelier>| {
+            let helper: Helper = options.helper.unwrap_or_else(|| {
+                let me = me.clone();
+                Arc::new(move |question: &str| match me.upgrade() {
+                    Some(atelier) => atelier.ask_claude(question),
+                    None => Err("the Atelier has stopped".to_owned()),
+                })
+            });
+            Self {
+                projects: Projects::new(&paths.data, options.rojo_answers, options.studio_open),
+                paths,
+                backend,
+                opencode,
+                helper,
+                agents: Mutex::new(Vec::new()),
+                slots: Slots { free: Mutex::new(parallel), freed: Condvar::new() },
+                terminals: Mutex::new(Vec::new()),
+                tasks: Mutex::new(tasks),
+                stats: Mutex::new(HashMap::new()),
+                account: Mutex::new(None),
+                usage: Mutex::new(None),
+                usage_now: AtomicBool::new(false),
+                gpu: Mutex::new((0.0, None)),
+                wake: Mutex::new(Arc::new(|| {})),
+                port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
+                show: AtomicBool::new(false),
+                exe: options.exe,
+                config: Mutex::new(config),
+            }
+        })
+    }
+
+    pub fn config(&self) -> Value {
+        self.config.lock().unwrap().clone()
+    }
+
+    pub fn set_wake(&self, wake: Wake) {
+        *self.wake.lock().unwrap() = wake;
+    }
+
+    fn wake(&self) {
+        let wake = self.wake.lock().unwrap().clone();
+        wake();
+    }
+
+    fn save_config(&self) {
+        let _ = config::write(&self.paths.data.join("config.json"), &self.config());
+    }
+
+    // --- The model -----------------------------------------------------------
+
+    /// The player's choice: the model takes the graphics card, so it never
+    /// starts by itself. Loading takes a while: in the background.
+    pub fn start_model(self: &Arc<Self>) -> Value {
+        if !self.backend.ready() && !self.backend.starting() {
+            self.backend.mark_starting();
+            let me = self.clone();
+            std::thread::spawn(move || {
+                me.backend.start();
+                me.wake();
+            });
+        }
+        self.backend.view()
+    }
+
+    pub fn stop_model(&self) -> Answer {
+        if self.backend.starting() {
+            return bad("le modèle est en train de démarrer : attends qu'il soit prêt");
+        }
+        if self.agents.lock().unwrap().iter().any(|agent| agent.working()) {
+            return bad("un agent local travaille encore : arrête-le d'abord");
+        }
+        self.backend.stop();
+        Ok(self.backend.view())
+    }
+
+    // --- Local agents --------------------------------------------------------
+
+    /// OpenCode's environment for one agent: its own config (the local model,
+    /// what it may do, the notes it reads first) and the Atelier's folders.
+    pub fn opencode_env(&self, ident: &str, project: &str) -> HashMap<String, String> {
+        let config = self.config();
+        let settings = &config["projects"][project];
+        let test = command_of(settings.get("test")).join(" ");
+        let mut bash = serde_json::Map::new();
+        bash.insert("*".to_owned(), json!("deny"));
+        for form in test_forms(&test) {
+            bash.insert(form, json!("allow"));
+        }
+        let notes_folder = self.paths.data.join("notes");
+        let mut notes = vec![notes_folder.join("agent.md").to_string_lossy().into_owned()];
+        if !command_of(settings.get("serve")).is_empty() { // a Roblox project (Rojo)
+            notes.push(notes_folder.join("luau.md").to_string_lossy().into_owned());
+        }
+        let llama = &config["llama"];
+        // OpenCode sums up the conversation as it nears this limit, but its
+        // count runs behind llama.cpp's: told the real size, it overflowed
+        // (42 482 tokens sent to a 40 960 context). Hence a fifth of margin.
+        let context = llama["context"].as_u64().unwrap_or(81920) / llama["parallel"].as_u64().unwrap_or(1).max(1) * 4 / 5;
+        let opencode_config = json!({
+            "$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
+            "provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "Local",
+                "options": {"baseURL": format!("{}/v1", self.backend.url()), "apiKey": "EMPTY"},
+                "models": {"agent": {"name": self.backend.model, "tool_call": true, "reasoning": true,
+                                     "limit": {"context": context, "output": 16384}}}}},
+            "model": "local/agent", "small_model": "local/agent", "instructions": notes,
+            "permission": {"edit": "allow", "read": "allow", "bash": bash, "webfetch": "deny", "external_directory": "deny"},
+        });
+        let home = self.paths.data.join("opencode");
+        let path = home.join("agents").join(format!("{ident}.json"));
+        let _ = config::write(&path, &opencode_config);
+        let mut env: HashMap<String, String> = std::env::vars().filter(|(key, _)| !key.starts_with("CLAUDE")).collect();
+        // OpenCode runs its commands in $SHELL, else in PowerShell, where the
+        // project's `bash ./tools/test.sh` does not exist. Started from the
+        // Atelier's icon there is no $SHELL: hand it Git Bash.
+        if let Some(bash) = git_bash() {
+            let bash = bash.to_string_lossy().into_owned();
+            env.insert("SHELL".to_owned(), bash.clone());
+            env.insert("OPENCODE_GIT_BASH_PATH".to_owned(), bash);
+        }
+        env.insert("OPENCODE_CONFIG".to_owned(), path.to_string_lossy().into_owned());
+        env.insert("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "1".to_owned());
+        for (key, folder) in [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state")] {
+            env.insert(key.to_owned(), home.join(folder).to_string_lossy().into_owned());
+        }
+        env
+    }
+
+    /// One question from a stuck agent, answered by Claude Code without
+    /// tools: everything it needs is in the question.
+    pub fn ask_claude(&self, question: &str) -> Result<String, String> {
+        let config = self.config();
+        let claude = config["claude"].as_str().unwrap_or("");
+        if !Path::new(claude).is_file() {
+            return Err("Claude Code is not installed".to_owned());
+        }
+        fs::create_dir_all(&self.paths.help).map_err(|e| e.to_string())?; // away from any CLAUDE.md
+        let model = config["helper_model"].as_str().filter(|m| !m.is_empty()).unwrap_or("opus");
+        let mut child = quiet(claude)
+            .args(["-p", "--model", model])
+            .current_dir(&self.paths.help)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let question = question.to_owned();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(question.as_bytes());
+        });
+        let pid = child.id();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(child.wait_with_output());
+        });
+        let done = match done_rx.recv_timeout(Duration::from_secs(300)) {
+            Ok(done) => done.map_err(|e| e.to_string())?,
+            Err(_) => {
+                let _ = quiet("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+                return Err("no answer in 5 minutes".to_owned());
+            }
+        };
+        let answer = String::from_utf8_lossy(&done.stdout).into_owned();
+        if !done.status.success() || answer.trim().is_empty() {
+            let why = if done.stderr.is_empty() { answer } else { String::from_utf8_lossy(&done.stderr).into_owned() };
+            let why = head(why.trim(), 300).to_owned();
+            return Err(if why.is_empty() { "no answer".to_owned() } else { why });
+        }
+        Ok(answer)
+    }
+
+    pub fn active_project(&self) -> Option<String> {
+        let config = self.config.lock().unwrap();
+        let chosen = config["settings"]["project"].as_str().unwrap_or("");
+        let projects = config["projects"].as_object()?;
+        if projects.contains_key(chosen) { Some(chosen.to_owned()) } else { projects.keys().next().cloned() }
+    }
+
+    fn project_path(&self, project: &str) -> PathBuf {
+        PathBuf::from(self.config.lock().unwrap()["projects"][project]["path"].as_str().unwrap_or(""))
+    }
+
+    fn has_project(&self, project: &str) -> bool {
+        self.config.lock().unwrap()["projects"].get(project).is_some()
+    }
+
+    fn worktree(&self, repo: &Path, ident: &str, where_: &Path, name: &str) -> Result<PathBuf, String> {
+        let folder = where_.join(name);
+        fs::create_dir_all(where_).map_err(|e| e.to_string())?;
+        let branch = format!("atelier/{ident}");
+        git(&["worktree", "add", "-b", &branch, &folder.to_string_lossy(), "HEAD"], repo)?;
+        Ok(folder)
+    }
+
+    /// A local agent. With a parent (a task's id) it works for that task:
+    /// from its branch, and that task's session reviews and merges it. Its
+    /// title is what its column shows; without one, the task's first line.
+    pub fn spawn(self: &Arc<Self>, task: &str, project: Option<&str>, parent: Option<&str>, title: Option<&str>) -> Answer<Arc<Agent>> {
+        let mut project = project.filter(|p| !p.is_empty()).map(str::to_owned);
+        let mut source = None;
+        if let Some(parent) = parent.filter(|p| !p.is_empty()) {
+            let tasks = self.tasks.lock().unwrap();
+            let Some(owner) = tasks.iter().find(|t| t["id"] == parent) else { return bad(format!("unknown task: {parent}")) };
+            project = owner["project"].as_str().map(str::to_owned);
+            source = owner["folder"].as_str().map(PathBuf::from);
+        }
+        let Some(project) = project.or_else(|| self.active_project()) else { return bad("unknown project: none") };
+        if !self.has_project(&project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let task = task.trim();
+        if task.is_empty() {
+            return bad("a task is needed");
+        }
+        if !self.backend.ready() {
+            return bad("le modèle local est arrêté : lance-le dans l'onglet Modèle");
+        }
+        let ident = new_ident();
+        let repo = source.unwrap_or_else(|| self.project_path(&project));
+        let folder = self.worktree(&repo, &ident, &self.paths.agents_work, &ident)?;
+        let config = self.config();
+        let test = command_of(config["projects"][&project].get("test")).join(" ");
+        let effort = config["settings"]["agent_effort"].as_str().unwrap_or("medium");
+        let minutes = AGENT_EFFORTS.iter().find(|e| e.0 == effort).map(|e| e.2).unwrap_or(30);
+        let mut env = self.opencode_env(&ident, &project);
+        env.insert("PWD".to_owned(), folder.to_string_lossy().into_owned()); // a Git Bash parent sets it to its own
+        let title = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or_else(|| task.lines().next().unwrap_or(""));
+        let paths = self.paths.clone();
+        let agent = Agent::new(AgentSetup {
+            ident,
+            task: task.to_owned(),
+            root: folder,
+            test_command: (!test.is_empty()).then_some(test),
+            command: self.opencode.clone(),
+            env,
+            model: "local/agent".to_owned(),
+            helper: Some(self.helper.clone()),
+            on_change: Some(Arc::new(move |agent: &Agent| save_agent(&paths, agent))),
+            limit: f64::from(minutes) * 60.0,
+            max_helps: MAX_HELPS,
+            quiet: AGENT_QUIET,
+            project,
+            parent: parent.filter(|p| !p.is_empty()).map(str::to_owned),
+            title: head(title, TITLE_LIMIT).to_owned(),
+        });
+        self.agents.lock().unwrap().push(agent.clone());
+        let (me, working) = (self.clone(), agent.clone());
+        std::thread::spawn(move || {
+            me.slots.take();
+            working.run();
+            me.slots.give();
+            if working.status() == "done" {
+                let summary = working.summary();
+                let first = head(summary.lines().next().unwrap_or(""), 70).to_owned();
+                let root = &working.setup.root;
+                let saved = git(&["add", "-A"], root)
+                    .and_then(|_| git(&["commit", "-m", &format!("Atelier agent: {first}"), "--allow-empty"], root));
+                if let Err(error) = saved {
+                    working.note(&format!("could not commit: {error}"));
+                }
+            }
+            save_agent(&me.paths, &working);
+            me.wake();
+        });
+        Ok(agent)
+    }
+
+    pub fn agents(&self) -> Vec<Arc<Agent>> {
+        self.agents.lock().unwrap().clone()
+    }
+
+    pub fn agent(&self, ident: &str) -> Answer<Arc<Agent>> {
+        self.agents.lock().unwrap().iter().find(|a| a.setup.ident == ident).cloned().ok_or(Problem::NotFound)
+    }
+
+    /// How an agent stands, light enough to ask every few seconds: its view
+    /// and the end of its log (why it stopped, when it has).
+    pub fn agent_status(&self, ident: &str) -> Answer {
+        let agent = self.agent(ident)?;
+        let events = agent.events();
+        let last: Vec<String> = events[events.len().saturating_sub(6)..].iter().map(|e| format!("{}: {}", e.kind, tail(&e.text, 400))).collect();
+        let mut view = agent.view();
+        view["last"] = json!(last);
+        Ok(view)
+    }
+
+    pub fn agent_diff(&self, ident: &str) -> Answer<String> {
+        let agent = self.agent(ident)?;
+        let root = &agent.setup.root;
+        git(&["add", "-A"], root)?;
+        let staged = format!("{}\n{}", git(&["diff", "--cached", "--stat"], root)?, git(&["diff", "--cached"], root)?);
+        let committed = if agent.status() == "done" { git(&["diff", "HEAD~1", "--stat"], root)? } else { String::new() };
+        let all = format!("{committed}{staged}");
+        Ok(if all.trim().is_empty() { "(no change)".to_owned() } else { all.trim().to_owned() })
+    }
+
+    pub fn discard(&self, ident: &str) -> Answer<()> {
+        let agent = {
+            let mut agents = self.agents.lock().unwrap();
+            let at = agents.iter().position(|a| a.setup.ident == ident).ok_or(Problem::NotFound)?;
+            agents.remove(at)
+        };
+        agent.stop();
+        let repo = self.project_path(&agent.setup.project);
+        remove_copy(&repo, &agent.setup.root);
+        let _ = git(&["branch", "-D", &format!("atelier/{ident}")], &repo);
+        let _ = fs::remove_file(self.paths.data.join("agents").join(format!("{ident}.json")));
+        Ok(())
+    }
+
+    // --- Accounts and sessions -----------------------------------------------
+
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut accounts = vec![
+            Account { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), home: None },
+            Account { id: "gemini".into(), name: "Gemini CLI".into(), provider: "gemini".into(), home: None },
+        ];
+        let config = self.config.lock().unwrap();
+        for extra in config["accounts"].as_array().into_iter().flatten() {
+            accounts.push(Account {
+                id: extra["id"].as_str().unwrap_or("").to_owned(),
+                name: extra["name"].as_str().unwrap_or("").to_owned(),
+                provider: extra["provider"].as_str().unwrap_or("claude").to_owned(),
+                home: extra["home"].as_str().map(PathBuf::from),
+            });
+        }
+        accounts
+    }
+
+    fn account_of(&self, ident: &str) -> Account {
+        let accounts = self.accounts();
+        accounts.iter().find(|a| a.id == ident).cloned().unwrap_or_else(|| accounts[0].clone())
+    }
+
+    /// One more signed-in account: a login folder of its own, so its
+    /// conversations and its login stay apart from the others.
+    pub fn add_account(&self, name: &str, provider: &str) -> Answer<Account> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return bad("un nom de 1 à 40 lettres, chiffres, espaces, - ou _");
+        }
+        if provider != "claude" && provider != "gemini" {
+            return bad(format!("unknown provider: {provider}"));
+        }
+        if self.accounts().iter().any(|a| a.name == name) {
+            return bad(format!("il y a déjà un compte {name}"));
+        }
+        let id = format!("{provider}-{}", crate::system::random_id());
+        let home = self.paths.data.join("accounts").join(&id);
+        fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+        let entry = json!({"id": id, "name": name, "provider": provider, "home": home.to_string_lossy()});
+        self.config.lock().unwrap()["accounts"].as_array_mut().ok_or("accounts")?.push(entry);
+        self.save_config();
+        Ok(self.account_of(&id))
+    }
+
+    /// Forgets an account and its login folder. The projects are not touched.
+    pub fn remove_account(&self, ident: &str) -> Answer<()> {
+        if !self.accounts().iter().any(|a| a.id == ident && a.home.is_some()) {
+            return bad("ce compte ne se retire pas");
+        }
+        if self.tasks.lock().unwrap().iter().any(|t| t["account"] == ident) {
+            return bad("supprime d'abord ses tâches");
+        }
+        let home = self.account_of(ident).home;
+        {
+            let mut config = self.config.lock().unwrap();
+            config["accounts"].as_array_mut().ok_or("accounts")?.retain(|a| a["id"] != ident);
+            if config["settings"]["account"] == ident {
+                config["settings"]["account"] = json!("claude");
+            }
+        }
+        self.save_config();
+        if let Some(home) = home {
+            let _ = fs::remove_dir_all(home);
+        }
+        Ok(())
+    }
+
+    fn claude_argv(&self, extra: &[String]) -> Answer<Vec<String>> {
+        let config = self.config();
+        let claude = config["claude"].as_str().unwrap_or("");
+        if !Path::new(claude).is_file() {
+            return bad(format!("Claude Code is not installed at {claude}"));
+        }
+        let mut argv = vec![claude.to_owned()];
+        for (flag, key) in [("--model", "claude_model"), ("--effort", "claude_effort")] {
+            let value = config["settings"][key].as_str().unwrap_or("");
+            if !value.is_empty() {
+                argv.extend([flag.to_owned(), value.to_owned()]);
+            }
+        }
+        argv.extend_from_slice(extra);
+        Ok(argv)
+    }
+
+    fn gemini_argv(&self, extra: &[String]) -> Answer<Vec<String>> {
+        let config = self.config();
+        let gemini = config["gemini"].as_str().unwrap_or("");
+        if gemini.is_empty() || !Path::new(gemini).is_file() {
+            return bad("Gemini CLI n'est pas installé");
+        }
+        // npm installs it as a .cmd, which only cmd.exe can start.
+        let mut argv = if gemini.to_lowercase().ends_with(".exe") {
+            vec![gemini.to_owned()]
+        } else {
+            vec!["cmd.exe".to_owned(), "/c".to_owned(), gemini.to_owned()]
+        };
+        argv.extend_from_slice(extra);
+        Ok(argv)
+    }
+
+    fn open(&self, spec: Spec) -> Answer<Arc<Terminal>> {
+        let wake = self.wake.lock().unwrap().clone();
+        let terminal = Terminal::start(spec, wake).map_err(|error| format!("le terminal n'a pas démarré : {error}"))?;
+        self.terminals.lock().unwrap().push(terminal.clone());
+        Ok(terminal)
+    }
+
+    pub fn open_shell(&self) -> Answer<Arc<Terminal>> {
+        let argv = match git_bash() {
+            Some(bash) => vec![bash.to_string_lossy().into_owned(), "--login".to_owned(), "-i".to_owned()],
+            None => vec!["powershell.exe".to_owned(), "-NoLogo".to_owned()],
+        };
+        self.open(Spec { title: "Terminal".into(), argv, folder: crate::system::home(), env: HashMap::new(), kind: "shell".into(),
+                         task: None, model: String::new(), effort: String::new() })
+    }
+
+    /// A free session, in a folder of its own holding the conductor's
+    /// instructions and tools.
+    pub fn open_free_session(&self, account: &str) -> Answer<Arc<Terminal>> {
+        let account = self.account_of(account);
+        let folder = self.conductor_folder()?;
+        let argv = if account.provider == "claude" { self.claude_argv(&[])? } else { self.gemini_argv(&[])? };
+        let config = self.config();
+        let is_claude = account.provider == "claude";
+        self.open(Spec {
+            title: account.name.clone(),
+            argv,
+            folder,
+            env: account.env(),
+            kind: account.provider.clone(),
+            task: None,
+            model: if is_claude { config["settings"]["claude_model"].as_str().unwrap_or("").to_owned() } else { String::new() },
+            effort: if is_claude { config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned() } else { String::new() },
+        })
+    }
+
+    fn mcp_server(&self, task: Option<&str>) -> Value {
+        let mut args = vec!["--mcp".to_owned(), "--port".to_owned(), self.port.load(Ordering::SeqCst).to_string()];
+        if let Some(task) = task {
+            args.extend(["--task".to_owned(), task.to_owned()]);
+        }
+        json!({"atelier": {"command": self.exe.to_string_lossy(), "args": args}})
+    }
+
+    fn conductor_folder(&self) -> Result<PathBuf, String> {
+        let folder = self.paths.data.join("conductor");
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        for name in ["CLAUDE.md", "GEMINI.md"] {
+            fs::write(folder.join(name), CONDUCTOR).map_err(|e| e.to_string())?;
+        }
+        let servers = self.mcp_server(None);
+        config::write(&folder.join(".mcp.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
+        config::write(&folder.join(".claude").join("settings.local.json"), &json!({"enabledMcpjsonServers": ["atelier"]})).map_err(|e| e.to_string())?;
+        config::write(&folder.join(".gemini").join("settings.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
+        Ok(folder)
+    }
+
+    pub fn terminals(&self) -> Vec<Arc<Terminal>> {
+        self.terminals.lock().unwrap().clone()
+    }
+
+    pub fn close_terminal(&self, ident: &str) {
+        let terminal = {
+            let mut terminals = self.terminals.lock().unwrap();
+            terminals.iter().position(|t| t.id == ident).map(|at| terminals.remove(at))
+        };
+        if let Some(terminal) = terminal {
+            terminal.close();
+            self.bank_work(&terminal);
+        }
+    }
+
+    /// A task's session is closing: keep the time it worked.
+    fn bank_work(&self, terminal: &Terminal) {
+        let Some(task_id) = &terminal.spec.task else { return };
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some(task) = tasks.iter_mut().find(|t| t["id"] == task_id.as_str() && t["terminal"] == terminal.id.as_str()) {
+            task["worked"] = json!(task["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+            task["terminal"] = Value::Null;
+        }
+        drop(tasks);
+        self.save_tasks();
+    }
+
+    /// Everything stops with the window; the copies and conversations stay.
+    pub fn shutdown(&self) {
+        for agent in self.agents() {
+            agent.stop();
+        }
+        for terminal in self.terminals() {
+            self.close_terminal(&terminal.id);
+        }
+        self.projects.stop_all();
+        self.backend.stop();
+    }
+
+    // --- Tasks: one AI session per task, side by side ------------------------
+    //
+    // Each task gets its own copy of the project on its own branch, started
+    // from the project's current branch, so sessions never step on each other.
+    // Closing a task's panel pauses it; its copy and conversation stay until
+    // it is deleted.
+
+    fn save_tasks(&self) {
+        let tasks: Vec<Value> = self.tasks.lock().unwrap().iter().map(|task| {
+            let mut task = task.clone();
+            task.as_object_mut().map(|t| t.remove("terminal"));
+            task
+        }).collect();
+        let _ = config::write(&self.paths.data.join("tasks.json"), &Value::Array(tasks));
+    }
+
+    pub fn images_folder(&self, ident: &str) -> PathBuf {
+        self.paths.images.join(ident)
+    }
+
+    fn task_tools_file(&self, ident: &str) -> PathBuf {
+        self.paths.data.join("mcp").join(format!("{ident}.json"))
+    }
+
+    fn task_session(&self, task: &Value, resume: bool) -> Answer<Arc<Terminal>> {
+        let ident = task["id"].as_str().unwrap_or("").to_owned();
+        let branch = task["branch"].as_str().unwrap_or("");
+        let base = task["base_branch"].as_str().filter(|b| !b.is_empty()).or(task["base"].as_str()).unwrap_or("");
+        let folder = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+        let title = task["title"].as_str().unwrap_or("").to_owned();
+        let account = self.account_of(task["account"].as_str().unwrap_or("claude"));
+        let images: Vec<String> = task["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect();
+        let mut message = task["task"].as_str().unwrap_or("").to_owned();
+        if !images.is_empty() {
+            message.push_str("\n\nAttached images (look at each one):\n");
+            message.push_str(&images.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n"));
+        }
+        let brief = format!(
+            "You work on one task in your own git working copy, on branch {branch}, started from {base}. Other sessions work on other tasks \
+             in parallel, each on its own branch. Stay on your branch and commit your work there, following the project's rules. \
+             Never merge into another branch and never push: the user decides that. Speak French to the user.\n\n{DELEGATE}");
+        let config = self.config();
+        let mut spec = Spec { title, argv: Vec::new(), folder: folder.clone(), env: account.env(), kind: account.provider.clone(),
+                              task: Some(ident.clone()), model: String::new(), effort: String::new() };
+        if account.provider == "claude" {
+            let tools_file = self.task_tools_file(&ident);
+            config::write(&tools_file, &json!({"mcpServers": self.mcp_server(Some(&ident))})).map_err(|e| e.to_string())?;
+            let allowed = AGENT_TOOLS.iter().map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",");
+            let mut extra = vec!["--append-system-prompt".to_owned(), brief, "-n".to_owned(), spec.title.clone(),
+                                 "--mcp-config".to_owned(), tools_file.to_string_lossy().into_owned(),
+                                 "--allowedTools".to_owned(), allowed];
+            if !images.is_empty() { // readable without asking: they belong to the task
+                extra.extend(["--add-dir".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
+            }
+            if resume {
+                extra.push("--continue".to_owned());
+            } else {
+                extra.extend(["--".to_owned(), message]); // "--add-dir" takes several folders: it would swallow the task
+            }
+            spec.argv = self.claude_argv(&extra)?;
+            spec.model = config["settings"]["claude_model"].as_str().unwrap_or("").to_owned();
+            spec.effort = config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned();
+        } else {
+            // Gemini gets its local agents from settings in the copy, kept out of git.
+            let settings = json!({"mcpServers": self.mcp_server(Some(&ident))});
+            config::write(&folder.join(".gemini").join("settings.json"), &settings).map_err(|e| e.to_string())?;
+            let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], &folder);
+            if !exclude.is_empty() {
+                let exclude = if Path::new(&exclude).is_absolute() { PathBuf::from(&exclude) } else { folder.join(&exclude) };
+                let known = fs::read_to_string(&exclude).unwrap_or_default();
+                if !known.lines().any(|line| line == ".gemini/") {
+                    let _ = fs::write(&exclude, format!("{known}\n.gemini/\n"));
+                }
+            }
+            // The brief and the task go through a file: cmd.exe would read & and | in them as commands.
+            let prompts = self.paths.data.join("prompts");
+            fs::create_dir_all(&prompts).map_err(|e| e.to_string())?;
+            let prompt = prompts.join(format!("{ident}.md"));
+            fs::write(&prompt, format!("{brief}\n\nYour task:\n\n{message}\n")).map_err(|e| e.to_string())?;
+            let mut extra = vec!["--include-directories".to_owned(), prompts.to_string_lossy().into_owned()];
+            if !images.is_empty() {
+                extra.extend(["--include-directories".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
+            }
+            if resume {
+                extra.extend(["--resume".to_owned(), "latest".to_owned()]);
+            } else {
+                extra.extend(["-i".to_owned(), format!("Read the file {} and do the task it describes.", prompt.display())]);
+            }
+            spec.argv = self.gemini_argv(&extra)?;
+        }
+        let terminal = self.open(spec)?;
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some(entry) = tasks.iter_mut().find(|t| t["id"] == ident.as_str()) {
+            entry["terminal"] = json!(terminal.id);
+        }
+        Ok(terminal)
+    }
+
+    fn free_slot(&self) -> String {
+        // Claude Code asks once per folder whether to trust it: reusing a few
+        // fixed folders means it asks once per slot, not once per task.
+        let used: Vec<String> = self.tasks.lock().unwrap().iter().filter_map(|t| t["folder"].as_str().map(str::to_lowercase)).collect();
+        (1..).map(|n| format!("tache-{n}"))
+            .find(|name| {
+                let folder = self.paths.tasks_work.join(name);
+                !used.contains(&folder.to_string_lossy().to_lowercase()) && !folder.exists()
+            })
+            .expect("there is always a free number")
+    }
+
+    pub fn start_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>) -> Answer {
+        let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
+            return bad("unknown project: none");
+        };
+        if !self.has_project(&project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let task = task.trim();
+        if task.is_empty() {
+            return bad("a task is needed");
+        }
+        let kinds = check_images(&images)?;
+        let chosen = account.map(str::to_owned).unwrap_or_else(|| self.config.lock().unwrap()["settings"]["account"].as_str().unwrap_or("claude").to_owned());
+        let account = self.account_of(&chosen);
+        // The program missing: say so before making a copy.
+        if account.provider == "claude" { self.claude_argv(&[])?; } else { self.gemini_argv(&[])?; }
+        let repo = self.project_path(&project);
+        let ident = new_ident();
+        let base = git(&["rev-parse", "HEAD"], &repo)?.trim().to_owned();
+        let base_branch = git(&["branch", "--show-current"], &repo)?.trim().to_owned();
+        let slot = self.free_slot();
+        let folder = self.worktree(&repo, &ident, &self.paths.tasks_work, &slot)?;
+        let first = task.lines().next().unwrap_or("");
+        let title = if first.chars().count() > TITLE_LIMIT { format!("{}…", head(first, TITLE_LIMIT)) } else { first.to_owned() };
+        let mut entry = json!({"id": ident, "project": project, "task": task, "title": title,
+                               "branch": format!("atelier/{ident}"), "base": base, "base_branch": base_branch,
+                               "folder": folder.to_string_lossy(), "created": now(), "account": account.id});
+        if !images.is_empty() {
+            let place = self.images_folder(&ident);
+            fs::create_dir_all(&place).map_err(|e| e.to_string())?;
+            let mut paths = Vec::new();
+            for (number, (raw, kind)) in images.iter().zip(&kinds).enumerate() {
+                let path = place.join(format!("image-{}.{kind}", number + 1));
+                fs::write(&path, raw).map_err(|e| e.to_string())?;
+                paths.push(path.to_string_lossy().into_owned());
+            }
+            entry["images"] = json!(paths);
+        }
+        self.tasks.lock().unwrap().push(entry.clone());
+        self.save_tasks();
+        self.task_session(&entry, false)?;
+        self.task_view(&ident)
+    }
+
+    fn task(&self, ident: &str) -> Answer<Value> {
+        self.tasks.lock().unwrap().iter().find(|t| t["id"] == ident).cloned().ok_or(Problem::NotFound)
+    }
+
+    fn running_terminal(&self, task: &Value) -> Option<Arc<Terminal>> {
+        let wanted = task["terminal"].as_str()?;
+        self.terminals.lock().unwrap().iter().find(|t| t.id == wanted && t.alive()).cloned()
+    }
+
+    pub fn resume_task(&self, ident: &str) -> Answer {
+        let task = self.task(ident)?;
+        if self.running_terminal(&task).is_none() {
+            self.task_session(&task, true)?;
+        }
+        self.task_view(ident)
+    }
+
+    pub fn run_task_tests(&self, ident: &str) -> Answer {
+        let task = self.task(ident)?;
+        let command = command_of(self.config()["projects"][task["project"].as_str().unwrap_or("")].get("test"));
+        if command.is_empty() {
+            return bad(format!("no tests for {}", task["project"].as_str().unwrap_or("")));
+        }
+        self.projects.run_tests_at(&format!("task:{ident}"), Path::new(task["folder"].as_str().unwrap_or("")), command);
+        self.task_view(ident)
+    }
+
+    pub fn task_tests_output(&self, ident: &str) -> Answer<String> {
+        self.task(ident)?;
+        Ok(self.projects.output_of(&format!("task:{ident}")))
+    }
+
+    pub fn task_diff(&self, ident: &str) -> Answer<String> {
+        let task = self.task(ident)?;
+        let root = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+        let base = task["base"].as_str().unwrap_or("HEAD");
+        git(&["add", "-A", "-N"], &root)?; // new files show too, nothing is staged
+        let log = git(&["log", "--oneline", &format!("{base}..HEAD")], &root)?;
+        let diff = format!("{}\n{}", git(&["diff", "--stat", base], &root)?, git(&["diff", base], &root)?);
+        let commits = if log.trim().is_empty() { String::new() } else { format!("Commits:\n{}\n\n", log.trim()) };
+        let all = format!("{commits}{diff}");
+        Ok(if all.trim().is_empty() { "(no change)".to_owned() } else { all.trim().to_owned() })
+    }
+
+    pub fn discard_task(&self, ident: &str) -> Answer<()> {
+        let task = {
+            let mut tasks = self.tasks.lock().unwrap();
+            let at = tasks.iter().position(|t| t["id"] == ident).ok_or(Problem::NotFound)?;
+            tasks.remove(at)
+        };
+        if let Some(wanted) = task["terminal"].as_str() {
+            let terminal = {
+                let mut terminals = self.terminals.lock().unwrap();
+                terminals.iter().position(|t| t.id == wanted).map(|at| terminals.remove(at))
+            };
+            if let Some(terminal) = terminal {
+                terminal.close();
+            }
+        }
+        for agent in self.agents() {
+            if agent.setup.parent.as_deref() == Some(ident) {
+                let _ = self.discard(&agent.setup.ident);
+            }
+        }
+        let _ = fs::remove_file(self.task_tools_file(ident));
+        let _ = fs::remove_file(self.paths.data.join("prompts").join(format!("{ident}.md")));
+        let repo = self.project_path(task["project"].as_str().unwrap_or(""));
+        remove_copy(&repo, Path::new(task["folder"].as_str().unwrap_or("")));
+        if let Some(branch) = task["branch"].as_str() {
+            let _ = git(&["branch", "-D", branch], &repo);
+        }
+        let _ = fs::remove_dir_all(self.images_folder(ident));
+        self.stats.lock().unwrap().remove(ident);
+        self.save_tasks();
+        Ok(())
+    }
+
+    pub fn task_view(&self, ident: &str) -> Answer {
+        let task = self.task(ident)?;
+        Ok(self.view_of(&task))
+    }
+
+    fn view_of(&self, task: &Value) -> Value {
+        let ident = task["id"].as_str().unwrap_or("");
+        let attached = task["terminal"].as_str().and_then(|wanted| self.terminals.lock().unwrap().iter().find(|t| t.id == wanted).cloned());
+        let running = attached.as_ref().is_some_and(|t| t.alive());
+        let stats = self.stats.lock().unwrap().get(ident).cloned().unwrap_or_default();
+        let worked = task["worked"].as_f64().unwrap_or(0.0) + attached.as_ref().map(|t| t.worked()).unwrap_or(0.0);
+        json!({"id": ident, "project": task["project"], "task": task["task"], "title": task["title"],
+               "branch": task["branch"], "base_branch": task["base_branch"], "running": running, "account": task["account"],
+               "terminal": if running { task["terminal"].clone() } else { Value::Null },
+               "commits": stats.commits, "changes": stats.changes,
+               "tests": self.projects.run_view(&format!("task:{ident}")),
+               "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64})
+    }
+
+    /// Commits and changes of each task: git is too slow to ask every frame.
+    pub fn refresh_stats(&self) {
+        let tasks = self.tasks.lock().unwrap().clone();
+        for task in tasks {
+            let folder = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+            if !folder.is_dir() {
+                continue;
+            }
+            let changes = git_value(&["status", "--porcelain"], &folder).lines().count() as u64;
+            let range = format!("{}..HEAD", task["base"].as_str().unwrap_or("HEAD"));
+            let commits = git_value(&["rev-list", "--count", &range], &folder).parse().unwrap_or(0);
+            self.stats.lock().unwrap().insert(task["id"].as_str().unwrap_or("").to_owned(), Stats { commits, changes });
+        }
+    }
+
+    // --- Settings and projects -----------------------------------------------
+
+    pub fn change_setting(&self, key: &str, value: &str) -> Answer<()> {
+        let allowed = match key {
+            "claude_model" => CLAUDE_MODELS.iter().any(|m| m.0 == value),
+            "claude_effort" => CLAUDE_EFFORTS.iter().any(|m| m.0 == value),
+            "agent_effort" => AGENT_EFFORTS.iter().any(|m| m.0 == value),
+            "project" => self.has_project(value),
+            "account" => self.accounts().iter().any(|a| a.id == value),
+            _ => false,
+        };
+        if !allowed {
+            return bad(format!("bad setting: {key} = {value}"));
+        }
+        self.config.lock().unwrap()["settings"][key] = json!(value);
+        self.save_config();
+        Ok(())
+    }
+
+    /// Adds a folder as a project and makes it the current one. Tasks and
+    /// agents need git (each gets its own copy and branch): a folder without
+    /// it is only made a repository when the window asks (init), after asking.
+    pub fn add_project(&self, name: &str, path: &str, test: &str, roblox: bool, init: bool) -> Answer<()> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return bad("a name of 1 to 40 letters, digits, spaces, - or _");
+        }
+        if self.has_project(name) {
+            return bad(format!("there is already a project called {name}"));
+        }
+        let raw = path.trim().trim_matches('"');
+        let expanded = match raw.strip_prefix('~') {
+            Some(rest) => format!("{}{rest}", crate::system::home().display()),
+            None => raw.to_owned(),
+        };
+        let folder = PathBuf::from(expanded.replace('/', "\\"));
+        if raw.is_empty() || !folder.is_absolute() || !folder.is_dir() {
+            return bad(format!("no such folder: {raw}"));
+        }
+        let top = git_value(&["rev-parse", "--show-toplevel"], &folder);
+        let folder = if top.is_empty() { folder } else { PathBuf::from(top.replace('/', "\\")) }; // a folder inside a repository: the repository
+        let same = |text: &str| text.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let shown = folder.to_string_lossy().into_owned();
+        for (other, settings) in self.config()["projects"].as_object().into_iter().flatten() {
+            if same(settings["path"].as_str().unwrap_or("")) == same(&shown) {
+                return bad(format!("this folder is already the project {other}"));
+            }
+        }
+        if top.is_empty() {
+            if !init {
+                return Err(Problem::NeedsGit("this folder is not under git yet".to_owned()));
+            }
+            git(&["init", "-q"], &folder)?;
+        }
+        if git(&["rev-parse", "--verify", "HEAD"], &folder).is_err() {
+            if !init {
+                return Err(Problem::NeedsGit("this repository has no commit yet".to_owned()));
+            }
+            git(&["add", "-A"], &folder)?;
+            let mut args = Vec::new();
+            if git_value(&["config", "user.name"], &folder).is_empty() {
+                args.extend(["-c", "user.name=Atelier", "-c", "user.email=atelier@localhost"]);
+            }
+            args.extend(["commit", "-q", "--allow-empty", "-m", "Start with the Atelier"]);
+            git(&args, &folder)?;
+        }
+        let test = test.trim();
+        let mut entry = json!({"path": shown.replace('\\', "/"), "test": if test.is_empty() { Value::Null } else { json!(test) }});
+        if roblox {
+            entry["serve"] = json!(["rojo", "serve"]);
+        }
+        {
+            let mut config = self.config.lock().unwrap();
+            config["projects"][name] = entry;
+            config["settings"]["project"] = json!(name);
+        }
+        self.save_config();
+        Ok(())
+    }
+
+    /// Forgets a project; its folder is left as it is.
+    pub fn remove_project(&self, name: &str) -> Answer<()> {
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        let busy = self.tasks.lock().unwrap().iter().any(|t| t["project"] == name)
+            || self.agents.lock().unwrap().iter().any(|a| a.setup.project == name);
+        if busy {
+            return bad("Supprime d'abord ses tâches et ses agents.");
+        }
+        self.projects.stop_rojo(name);
+        {
+            let mut config = self.config.lock().unwrap();
+            config["projects"].as_object_mut().ok_or("projects")?.remove(name);
+            if config["settings"]["project"] == name {
+                config["settings"]["project"] = json!("");
+            }
+        }
+        self.save_config();
+        Ok(())
+    }
+
+    pub fn project_view(&self, name: &str) -> Answer {
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        Ok(self.projects.view(name, &self.config()["projects"][name]))
+    }
+
+    pub fn start_rojo(&self, name: &str) -> Answer<()> {
+        Ok(self.projects.start_rojo(name, &self.config()["projects"][name])?)
+    }
+
+    pub fn run_project_tests(&self, name: &str) -> Answer<()> {
+        let config = self.config();
+        let settings = &config["projects"][name];
+        let command = command_of(settings.get("test"));
+        if command.is_empty() {
+            return bad(format!("no tests for {name}"));
+        }
+        self.projects.run_tests_at(name, Path::new(settings["path"].as_str().unwrap_or("")), command);
+        Ok(())
+    }
+
+    // --- What everything reads -----------------------------------------------
+
+    pub fn gpu_reading(&self) -> Option<Value> {
+        self.gpu.lock().unwrap().1.clone()
+    }
+
+    pub fn account_info(&self) -> Option<Value> {
+        self.account.lock().unwrap().clone()
+    }
+
+    pub fn usage_info(&self) -> Option<Value> {
+        self.usage.lock().unwrap().clone()
+    }
+
+    pub fn refresh_usage(&self) {
+        self.usage_now.store(true, Ordering::SeqCst);
+    }
+
+    pub fn state(&self) -> Value {
+        let agents: Vec<Value> = self.agents().iter().map(|a| a.view()).collect();
+        let speed: f64 = self.agents().iter().filter(|a| a.status() == "running").map(|a| a.speed()).sum();
+        let tasks: Vec<Value> = self.tasks.lock().unwrap().iter().map(|t| self.view_of(t)).collect();
+        let config = self.config();
+        let project_list: Vec<Value> = config["projects"].as_object().into_iter().flatten().map(|(name, settings)| {
+            json!({"name": name, "path": settings["path"], "roblox": !command_of(settings.get("serve")).is_empty(),
+                   "test": command_of(settings.get("test")).join(" ")})
+        }).collect();
+        json!({"model": self.backend.view(), "agents": agents, "tasks": tasks,
+               "project": self.active_project(), "project_list": project_list,
+               "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
+               "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
+               "gpu": self.gpu_reading(), "account": self.account_info(), "usage": self.usage_info()})
+    }
+
+    /// The slow readings, in the background, so the window never waits: task
+    /// stats, the card, each panel's real model, the plan's limits.
+    pub fn start_monitor(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            *me.account.lock().unwrap() = claude_info::account(me.config()["claude"].as_str().unwrap_or(""));
+            let mut last_usage = 0.0;
+            let mut tick = 0u64;
+            // Nothing to read on a PC without an NVIDIA card: stop asking.
+            let mut has_gpu = true;
+            loop {
+                if tick % 3 == 0 {
+                    me.refresh_stats();
+                    if has_gpu {
+                        let reading = read_gpu();
+                        has_gpu = reading.is_some();
+                        *me.gpu.lock().unwrap() = (now(), reading);
+                    }
+                }
+                if tick % 5 == 0 {
+                    me.read_models();
+                }
+                if me.usage_now.swap(false, Ordering::SeqCst) || now() - last_usage > USAGE_EVERY {
+                    last_usage = now();
+                    let claude = me.config()["claude"].as_str().unwrap_or("").to_owned();
+                    if let Some(limits) = claude_info::usage(&claude, &me.paths.usage) {
+                        *me.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
+                    }
+                }
+                me.wake();
+                tick += 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+
+    /// Each Claude Code panel's real model, read from its conversation (it may change with /model).
+    fn read_models(&self) {
+        for terminal in self.terminals() {
+            if terminal.spec.kind != "claude" {
+                continue;
+            }
+            let found = claude_info::session_model(&terminal.spec.folder, terminal.started, terminal.spec.task.is_some(), None);
+            if !found.is_empty() {
+                *terminal.live_model.lock().unwrap() = claude_info::model_label(&found);
+            }
+        }
+    }
+
+    // --- The conductors' tools, over HTTP ------------------------------------
+
+    pub fn route(self: &Arc<Self>, method: &str, parts: &[String], body: Value) -> (u16, Value) {
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let text = |key: &str| body[key].as_str().map(str::to_owned);
+        let answer: Answer = match (method, parts.as_slice()) {
+            ("GET", ["api", "state"]) => Ok(self.state()),
+            ("GET", ["api", "agent", id]) => self.agent(id).map(|agent| {
+                let mut view = agent.view();
+                view["events"] = agent.events_json();
+                view
+            }),
+            ("GET", ["api", "agent", id, "status"]) => self.agent_status(id),
+            ("GET", ["api", "agent", id, "diff"]) => self.agent_diff(id).map(|diff| json!({"diff": diff})),
+            ("GET", ["api", "task", id, "diff"]) => self.task_diff(id).map(|diff| json!({"diff": diff})),
+            ("POST", ["api", "tasks"]) => self.start_task(&text("task").unwrap_or_default(), text("project").as_deref(), Vec::new(), None),
+            ("POST", ["api", "agents"]) => self
+                .spawn(&text("task").unwrap_or_default(), text("project").as_deref(), text("parent").as_deref(), text("title").as_deref())
+                .map(|agent| agent.view()),
+            ("POST", ["api", "agent", id, "stop"]) => self.agent(id).map(|agent| {
+                agent.stop();
+                json!({"ok": true})
+            }),
+            ("POST", ["api", "agent", id, "discard"]) => self.discard(id).map(|_| json!({"ok": true})),
+            ("POST", ["api", "show"]) => {
+                self.show.store(true, Ordering::SeqCst);
+                self.wake();
+                Ok(json!({"ok": true}))
+            }
+            _ => return (404, json!({"error": "not found"})),
+        };
+        match answer {
+            Ok(value) => (200, value),
+            Err(Problem::NotFound) => (404, json!({"error": "no such agent"})),
+            Err(Problem::NeedsGit(text)) => (400, json!({"error": text, "needs_git": true})),
+            Err(Problem::Bad(text)) => (400, json!({"error": text})),
+        }
+    }
+}
+
+fn save_agent(paths: &Paths, agent: &Agent) {
+    let mut view = agent.view();
+    view["events"] = agent.events_json();
+    let path = paths.data.join("agents").join(format!("{}.json", agent.setup.ident));
+    if let Some(folder) = path.parent() {
+        let _ = fs::create_dir_all(folder);
+    }
+    let _ = fs::write(path, view.to_string());
+}
+
+fn load_tasks(paths: &Paths) -> Vec<Value> {
+    fs::read_to_string(paths.data.join("tasks.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| task["folder"].as_str().is_some_and(|folder| Path::new(folder).is_dir()))
+        .collect()
+}
+
+/// Removes a copy of the project. The session just closed may still hold its
+/// folder for a moment.
+fn remove_copy(repo: &Path, folder: &Path) {
+    let shown = folder.to_string_lossy();
+    for _ in 0..10 {
+        if git(&["worktree", "remove", "--force", &shown], repo).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let _ = fs::remove_dir_all(folder);
+    let _ = git(&["worktree", "prune"], repo);
+}
+
+fn valid_name(name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut chars = name.chars();
+    chars.next().is_some_and(word) && name.chars().count() <= 40 && chars.all(|c| word(c) || " .'-".contains(c))
+}
+
+/// The extension of each image, or why one is refused.
+pub fn check_images(images: &[Vec<u8>]) -> Answer<Vec<&'static str>> {
+    if images.len() > IMAGE_COUNT {
+        return bad(format!("at most {IMAGE_COUNT} images"));
+    }
+    images.iter().map(|raw| {
+        if raw.len() > IMAGE_LIMIT {
+            return bad("une image fait plus de 10 Mo");
+        }
+        image_kind(raw).map(Ok).unwrap_or_else(|| bad("seulement des images PNG, JPEG, GIF et WebP"))
+    }).collect()
+}
+
+pub fn image_kind(raw: &[u8]) -> Option<&'static str> {
+    if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if raw.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if raw.starts_with(b"GIF8") {
+        Some("gif")
+    } else if raw.len() >= 12 && &raw[..4] == b"RIFF" && &raw[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// The graphics card's memory and load, or None without nvidia-smi.
+fn read_gpu() -> Option<Value> {
+    let done = quiet("nvidia-smi")
+        .args(["--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&done.stdout);
+    let parts: Vec<&str> = text.lines().next()?.split(',').map(str::trim).collect();
+    let [name, used, total, load] = parts.as_slice() else { return None };
+    Some(json!({"name": name, "used": used.parse::<u64>().ok()?, "total": total.parse::<u64>().ok()?, "load": load.parse::<u64>().ok()?}))
+}
+
+/// The same labels the window offers, for anything that wants them.
+pub fn choices() -> BTreeMap<&'static str, Vec<(&'static str, &'static str)>> {
+    BTreeMap::from([("claude_model", CLAUDE_MODELS.to_vec()), ("claude_effort", CLAUDE_EFFORTS.to_vec())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_names() {
+        assert!(valid_name("LaMenace"));
+        assert!(valid_name("Mon jeu-2 d'été"));
+        assert!(!valid_name(""));
+        assert!(!valid_name(" x"));
+        assert!(!valid_name("a/b"));
+        assert!(!valid_name(&"x".repeat(41)));
+    }
+
+    #[test]
+    fn images_are_checked() {
+        assert_eq!(image_kind(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(image_kind(b"\xff\xd8\xffrest"), Some("jpg"));
+        assert_eq!(image_kind(b"GIF89a"), Some("gif"));
+        assert_eq!(image_kind(b"RIFF1234WEBPrest"), Some("webp"));
+        assert_eq!(image_kind(b"not an image"), None);
+        assert!(check_images(&[b"nope".to_vec()]).is_err());
+        assert!(check_images(&vec![b"GIF8".to_vec(); 11]).is_err(), "too many");
+        let mut big = b"GIF8".to_vec();
+        big.resize(IMAGE_LIMIT + 1, 0);
+        assert!(check_images(&[big]).is_err(), "too big");
+    }
+
+    #[test]
+    fn the_conductor_is_told_how_to_work() {
+        assert!(DELEGATE.contains("single file: never two at once"));
+        assert!(DELEGATE.contains("1 or 2 files to change"));
+        assert!(DELEGATE.contains("paste into its instructions"));
+        assert!(DELEGATE.contains("never wait for a commit"));
+        assert!(DELEGATE.contains("never start it"));
+    }
+
+    #[test]
+    fn the_notes_name_the_traps_seen_in_the_tests() {
+        assert!(LUAU_NOTES.contains("start at index 1"));
+        assert!(LUAU_NOTES.contains("require(ReplicatedStorage.Shared.Name)"));
+        assert!(AGENT_NOTES.contains("HELP:"));
+    }
+}

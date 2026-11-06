@@ -1,0 +1,143 @@
+//! The small things every part needs: git, quiet programs, time, text ends.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+// A window-less program started by another would open a console window of its own.
+pub const NO_WINDOW: u32 = 0x0800_0000;
+pub const BELOW_NORMAL: u32 = 0x0000_4000;
+
+pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(NO_WINDOW);
+    command
+}
+
+pub fn git(args: &[&str], cwd: &Path) -> Result<String, String> {
+    let done = quiet("git").args(args).current_dir(cwd).output().map_err(|error| error.to_string())?;
+    if done.status.success() {
+        return Ok(String::from_utf8_lossy(&done.stdout).into_owned());
+    }
+    let (err, out) = (String::from_utf8_lossy(&done.stderr), String::from_utf8_lossy(&done.stdout));
+    Err(if err.trim().is_empty() { out.trim().to_owned() } else { err.trim().to_owned() })
+}
+
+/// git's answer, or "" when it has none (an unset config key).
+pub fn git_value(args: &[&str], cwd: &Path) -> String {
+    git(args, cwd).map(|text| text.trim().to_owned()).unwrap_or_default()
+}
+
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn random_hex() -> String {
+    format!("{:04x}", RandomState::new().build_hasher().finish() & 0xffff)
+}
+
+pub fn random_id() -> String {
+    format!("{:08x}", RandomState::new().build_hasher().finish() & 0xffff_ffff)
+}
+
+/// 1106-213015-a4f2: sorted by time, and readable in a branch name.
+pub fn new_ident() -> String {
+    // SAFETY: GetLocalTime only fills the structure it is given.
+    let time = unsafe {
+        let mut time = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
+        time
+    };
+    format!("{:02}{:02}-{:02}{:02}{:02}-{}", time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, random_hex())
+}
+
+/// The last `count` characters: never cuts a character in two.
+pub fn tail(text: &str, count: usize) -> &str {
+    match text.char_indices().rev().nth(count.saturating_sub(1)) {
+        Some((at, _)) if count > 0 => &text[at..],
+        _ if count == 0 => "",
+        _ => text,
+    }
+}
+
+pub fn head(text: &str, count: usize) -> &str {
+    match text.char_indices().nth(count) {
+        Some((at, _)) => &text[..at],
+        None => text,
+    }
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// A program on PATH, as `where` would find it.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for folder in std::env::split_paths(&path) {
+        for extension in ["", ".exe", ".cmd", ".bat"] {
+            let candidate = folder.join(format!("{name}{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Git Bash's bash.exe, or None (WSL's bash in system32 is not it).
+pub fn git_bash() -> Option<PathBuf> {
+    let standard = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+    [Some(standard), on_path("bash")]
+        .into_iter()
+        .flatten()
+        .find(|bash| bash.is_file() && !bash.to_string_lossy().to_lowercase().contains("system32"))
+}
+
+/// A Claude Code session leaves markers for its children: a nested session
+/// would not save its conversations.
+pub fn forget_parent_session() {
+    let markers: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            let key = key.to_string_lossy();
+            key.starts_with("CLAUDE_CODE_") || key == "CLAUDECODE"
+        })
+        .collect();
+    for key in markers {
+        // SAFETY: called first thing in main, before any other thread exists.
+        unsafe { std::env::remove_var(key) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_ends_keep_whole_characters() {
+        assert_eq!(tail("héllo", 4), "éllo");
+        assert_eq!(tail("héllo", 99), "héllo");
+        assert_eq!(tail("héllo", 0), "");
+        assert_eq!(head("héllo", 2), "hé");
+        assert_eq!(head("hé", 9), "hé");
+    }
+
+    #[test]
+    fn idents_read_as_a_time() {
+        let ident = new_ident();
+        let parts: Vec<_> = ident.split('-').collect();
+        assert_eq!((parts[0].len(), parts[1].len(), parts[2].len()), (4, 6, 4), "{ident}");
+    }
+
+    #[test]
+    fn git_bash_is_never_wsl() {
+        if let Some(bash) = git_bash() {
+            assert!(!bash.to_string_lossy().to_lowercase().contains("system32"));
+            assert!(bash.is_file());
+        }
+    }
+}

@@ -3,9 +3,22 @@ name = "atelier"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "atelier"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "atelier"
+path = "src/main.rs"
+
 [dependencies]
 alacritty_terminal = "0.26"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
+rfd = { version = "0.17", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = "s"
@@ -13,3 +26,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+egui_kittest = "0.35"
