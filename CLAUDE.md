@@ -31,7 +31,9 @@ aucune expérience de Lua.
   `discard_agent(id)`.
 
 L'Atelier doit tourner (double-clic sur `Atelier.pyw`) ; sinon les outils le
-disent.
+disent. Le modèle local ne tourne que si le joueur l'a lancé (onglet Modèle) :
+ne le lance jamais toi-même ; s'il est arrêté, `spawn_agent` le dit, et tu
+fais ce morceau toi-même.
 
 ## Comment bien faire travailler un agent
 

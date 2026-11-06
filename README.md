@@ -99,7 +99,9 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     tâches ont besoin de git : pour un dossier qui n'y est pas encore,
     l'Atelier propose de le préparer (`git init` et un premier commit, rien
     n'est supprimé).
-- **Modèle** : le modèle local, sa vitesse, la mémoire et la charge de la
+- **Modèle** : **Lancer le modèle / Arrêter le modèle** (il ne démarre jamais
+  tout seul : tant qu'il est arrêté, la carte graphique reste libre et aucun
+  agent local ne peut partir), sa vitesse, la mémoire et la charge de la
   carte graphique (la mémoire est aussi en bas de la barre).
 
 Tout en bas : ton **compte Claude** (Claude Pro…) avec le modèle et

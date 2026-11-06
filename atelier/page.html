@@ -240,7 +240,8 @@
       <section class="card">
         <h2>Modèle local</h2>
         <div class="model-name" id="localModel">…</div>
-        <div class="note" id="backend">démarrage…</div>
+        <div class="note" id="backend">modèle arrêté</div>
+        <button class="wide" id="modelToggle">Lancer le modèle</button>
         <div class="stat"><span class="muted">Vitesse</span><span id="speed">0 tok/s</span></div>
         <div id="gpuBox">
           <div class="stat"><span class="muted">Mémoire carte</span><span id="vram">–</span></div>
@@ -655,10 +656,14 @@ $("limits").onclick = () => api("/api/usage", {});
 
 function drawStatus(state) {
   const kind = state.model.kind;
-  $("statusDot").className = "dot " + (kind === "none" ? "bad" : kind === "starting" ? "warn" : "ok");
+  $("statusDot").className = "dot " + (kind === "none" ? "bad" : kind === "starting" ? "warn" : kind === "off" ? "off" : "ok");
   $("statusDot").title = state.model.note;
   $("localModel").textContent = shortModel(state.model.model);
   $("backend").textContent = state.model.note;
+  const running = kind === "llama.cpp" || kind === "ollama";
+  $("modelToggle").textContent = running ? "Arrêter le modèle" : kind === "starting" ? "Démarrage…" : "Lancer le modèle";
+  $("modelToggle").disabled = kind === "starting";
+  $("modelToggle").dataset.action = running ? "stop" : "start";
   $("speed").textContent = state.speed + " tok/s";
   const gpu = state.gpu;
   $("gpuBox").style.display = gpu ? "" : "none";
@@ -864,6 +869,10 @@ async function openTerminal(kind) {
 }
 $("claude").onclick = () => openTerminal("claude");
 $("shell").onclick = () => openTerminal("shell");
+$("modelToggle").onclick = async () => {
+  const result = await api("/api/model/" + $("modelToggle").dataset.action, {});
+  if (result.error) alert(result.error);
+};
 $("quit").onclick = async () => {
   if (!confirm("Arrêter l'Atelier ? Les agents en cours s'arrêtent, leurs copies restent.")) return;
   await api("/api/quit", {});

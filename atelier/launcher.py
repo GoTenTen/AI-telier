@@ -1,4 +1,5 @@
-"""Starts the Atelier: the local model, then the page in the browser.
+"""Starts the Atelier and its page. The local model waits for the player's
+choice, in the page's Modèle tab: it would take the graphics card.
 
     Double-click Atelier.pyw     # no console; stop it from the page
     python Atelier.pyw           # same, from a terminal (Ctrl+C also stops it)
@@ -85,9 +86,6 @@ def main():
         open_window(url)
         return
     window = None if "--no-open" in sys.argv else open_window(url)
-    print("Atelier: starting the local model...")
-    atelier.backend.start()
-    print("Atelier:", atelier.backend.note)
     print("Atelier: open", url)
     try:
         # Closing the window closes the app, like any app (the page stops

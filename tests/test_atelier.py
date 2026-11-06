@@ -315,6 +315,7 @@ class AtelierTests(unittest.TestCase):
         self.calls = scenario(self.dir, *[[tool_use("write", "Wrote file successfully.", filePath="made.txt"),
                                            {"write": "made.txt", "content": "by the agent"}, text("made it")]] * 30)
         self.atelier = app.Atelier(config, opencode=[sys.executable, FAKE], helper=lambda question: "no idea")
+        self.atelier.backend.kind = "llama.cpp"
         self.server = app.serve(self.atelier, 0)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -382,6 +383,61 @@ class AtelierTests(unittest.TestCase):
             return mcp_server.run_tool("wait_agent", {"id": ident, "minutes": minutes})
         finally:
             mcp_server.ATELIER = saved
+
+    def test_the_model_waits_for_the_players_choice(self):
+        backend = self.atelier.backend
+        backend.kind = "off"
+        started = threading.Event()
+        backend.start = lambda: (setattr(backend, "kind", "llama.cpp"), started.set())
+        self.assertEqual(self.call("/api/state")["model"]["kind"], "off")
+        refused = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.assertIn("modèle local est arrêté", refused["error"])
+        self.assertEqual(self.atelier.agents, {}, "no agent, no copy")
+        self.assertEqual(git("branch", "--list", "atelier/*", cwd=self.repo).strip(), "")
+        self.call("/api/model/start", {})
+        self.assertTrue(started.wait(5))
+        agent = self.call("/api/agents", {"task": "make a file", "project": "Demo"})
+        self.wait(agent["id"])
+        self.assertEqual(self.call(f"/api/agent/{agent['id']}")["status"], "done")
+        self.assertEqual(self.call("/api/model/stop", {})["kind"], "off")
+        self.assertEqual(self.call("/api/state")["model"]["kind"], "off")
+
+    def test_starting_the_model_twice_loads_it_once(self):
+        backend = self.atelier.backend
+        backend.kind = "off"
+        release, starts = threading.Event(), []
+
+        def slow():
+            starts.append(1)
+            release.wait(5)
+            backend.kind = "llama.cpp"
+        backend.start = slow
+        self.assertEqual(self.call("/api/model/start", {})["kind"], "starting")
+        self.assertEqual(self.call("/api/model/start", {})["kind"], "starting")
+        self.assertIn("démarrer", self.call("/api/model/stop", {})["error"], "not stopped halfway through loading")
+        release.set()
+        for _ in range(100):
+            if backend.kind == "llama.cpp":
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.call("/api/model/start", {})["kind"], "llama.cpp")
+        self.assertEqual(starts, [1])
+
+    def test_the_model_does_not_stop_under_a_working_agent(self):
+        scenario(self.dir, [{"sleep": 2}, text("late")])
+        agent = self.call("/api/agents", {"task": "slow", "project": "Demo"})
+        self.assertIn("agent local travaille", self.call("/api/model/stop", {})["error"])
+        self.assertTrue(self.atelier.backend.ready)
+        self.wait(agent["id"])
+        self.assertEqual(self.call("/api/model/stop", {})["kind"], "off")
+
+    def test_opening_the_atelier_does_not_load_the_model(self):
+        again = app.Atelier(self.atelier.config, opencode=[sys.executable, FAKE], helper=lambda question: "")
+        self.assertEqual(again.backend.kind, "off")
+        self.assertIsNone(again.backend.process)
+        with open(os.path.join(app.HERE, "launcher.py"), encoding="utf-8") as handle:
+            self.assertNotIn("backend.start", handle.read())
+        self.assertIn("never start it", app.DELEGATE, "a task's Claude does not take the card on its own")
 
     def test_wait_agent_returns_when_an_agent_fails(self):
         # The conductor used to wait for a commit on the agent's branch: a
@@ -893,7 +949,7 @@ class AgentSetupTests(unittest.TestCase):
                     "Notes": {"path": self.repo, "test": None}}
         self.config = {**app.DEFAULTS, "port": 0, "projects": projects}
         self.atelier = app.Atelier(self.config, opencode=[sys.executable, FAKE], helper=lambda q: "no idea")
-        self.atelier.backend.url = "http://127.0.0.1:8080"
+        self.atelier.backend.kind, self.atelier.backend.url = "llama.cpp", "http://127.0.0.1:8080"
 
     def tearDown(self):
         for ident in list(self.atelier.agents):

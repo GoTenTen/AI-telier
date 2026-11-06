@@ -70,7 +70,8 @@ AGENT_TOOLS = ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_d
 DELEGATE = (
     "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, "
     "discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, "
-    "one at a time: the others wait their turn. Claude subagents (the Agent tool) spend the user's paid "
+    "one at a time: the others wait their turn. The model only runs when the user starts it: if "
+    "spawn_agent says it is off, do that piece yourself, and never start it. Claude subagents (the Agent tool) spend the user's paid "
     "quota: delegate to local agents first. "
     "One local agent per major feature, in single file: never two at once. Spawn the next one only once "
     "the previous one is done, reviewed and merged (or discarded), so each starts from the last result and "
@@ -175,13 +176,13 @@ class Backend:
 
     def __init__(self, config):
         self.config = config
-        self.kind = "starting"
+        self.kind = "off"
         self.url = ""
         model = config["llama"].get("model", "")
         self.file = model if model and os.path.isfile(model) else None
         self.model = os.path.splitext(os.path.basename(self.file))[0] if self.file else config["ollama"]["model"]
         self.process = None
-        self.note = "démarrage du modèle…"
+        self.note = "modèle arrêté"
 
     def _get(self, url, timeout=3):
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -216,7 +217,12 @@ class Backend:
         except OSError:
             pass
 
+    @property
+    def ready(self):
+        return self.kind in ("llama.cpp", "ollama")
+
     def start(self):
+        self.kind, self.note = "starting", "démarrage du modèle…"
         llama = self.config["llama"]
         # A llama.cpp already on the port (a test, an Atelier that did not
         # stop): use it. Starting another would load the model a second time,
@@ -250,8 +256,8 @@ class Backend:
                     return
                 except OSError:
                     time.sleep(1)
-            self.note = "llama.cpp ne répond pas, passage à Ollama"
             self.stop()
+            self.kind, self.note = "starting", "llama.cpp ne répond pas, passage à Ollama"
         try:
             self._get(self.config["ollama"]["url"] + "/api/tags")
             self.kind, self.url = "ollama", self.config["ollama"]["url"]
@@ -263,6 +269,7 @@ class Backend:
         if self.process is not None:
             self.process.terminate()
             self.process = None
+        self.kind, self.url, self.note = "off", "", "modèle arrêté"
 
     def view(self):
         return {"kind": self.kind, "note": self.note, "model": self.model}
@@ -296,6 +303,25 @@ class Atelier:
         self.usage = None  # the plan's limits, as /usage shows them, read every 5 minutes
         self._usage_now = threading.Event()
         threading.Thread(target=self._watch_usage, daemon=True).start()
+
+    def start_model(self):
+        """The player's choice: the model takes the graphics card, so it never
+        starts by itself. Loading takes a while: in the background."""
+        with self.lock:
+            if self.backend.ready or self.backend.kind == "starting":
+                return self.backend.view()
+            self.backend.kind, self.backend.note = "starting", "démarrage du modèle…"
+        threading.Thread(target=self.backend.start, daemon=True).start()
+        return self.backend.view()
+
+    def stop_model(self):
+        with self.lock:
+            if self.backend.kind == "starting":
+                raise ValueError("le modèle est en train de démarrer : attends qu'il soit prêt")
+            if any(agent.status in ("queued", "running") for agent in self.agents.values()):
+                raise ValueError("un agent local travaille encore : arrête-le d'abord")
+            self.backend.stop()
+        return self.backend.view()
 
     def _ask_account(self):
         self.account = claude_info.account(self.config.get("claude", ""))
@@ -412,6 +438,8 @@ class Atelier:
             raise ValueError("unknown project: " + str(project))
         if not task or not task.strip():
             raise ValueError("a task is needed")
+        if not self.backend.ready:
+            raise ValueError("le modèle local est arrêté : lance-le dans l'onglet Modèle")
         ident = time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         folder = self.worktree(project, ident, source=source)
         settings = self.config["projects"][project]
@@ -954,6 +982,10 @@ def handler_for(atelier):
                     else:
                         return self.send(404, {"error": "not found"})
                     return self.send(200, projects.view(name))
+                if parts == ["api", "model", "start"]:
+                    return self.send(200, atelier.start_model())
+                if parts == ["api", "model", "stop"]:
+                    return self.send(200, atelier.stop_model())
                 if parts == ["api", "settings"]:
                     return self.send(200, atelier.change_settings(self.body()))
                 if parts == ["api", "usage"]:
