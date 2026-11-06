@@ -371,3 +371,53 @@ fn the_processor_shows_at_the_bottom_left() {
     assert!(rect.min.x < 280.0 && rect.min.y > 700.0, "at the bottom of the side panel: {rect:?}");
     assert!(window.query_by_label_contains(" %").is_some());
 }
+
+#[test]
+fn signing_in_and_out_from_the_settings() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let account = world.atelier.add_account("Second Claude", "claude").unwrap();
+    let marker = account.home.as_ref().unwrap().join("signed-in");
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().all(|(_, login)| !login.is_null()));
+    assert!(window.query_by_label("Se déconnecter de Second Claude").is_none());
+    click(&mut window, "Se connecter à Second Claude");
+    wait_until(&mut window, "the login", || marker.exists());
+    assert_eq!(world.atelier.terminals()[0].spec.kind, "login");
+    wait_until(&mut window, "its end", || !world.atelier.terminals()[0].alive());
+    world.atelier.refresh_logins();
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Connecté : someone@example.test").is_some());
+
+    // Asked first, and a no changes nothing.
+    world.atelier.close_terminal(&world.atelier.terminals()[0].id.clone());
+    frames(&mut window);
+    click(&mut window, "Se déconnecter de Second Claude");
+    assert!(window.query_by_label_contains("Te déconnecter de Second Claude").is_some());
+    click(&mut window, "Annuler");
+    assert!(marker.exists());
+    click(&mut window, "Se déconnecter de Second Claude");
+    click(&mut window, "Oui");
+    wait_until(&mut window, "the logout", || !marker.exists());
+    wait_until(&mut window, "the button to change back", || world.atelier.logins().iter().any(|(a, login)| a.id == account.id && login["connected"] == false));
+    frames(&mut window);
+    assert!(window.query_by_label("Se connecter à Second Claude").is_some());
+}
+
+#[test]
+fn the_main_accounts_warn_that_it_is_for_the_whole_pc() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fs::write(format!("{}.signed-in", world.cli_log.display()), "x").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().any(|(a, login)| a.id == "claude" && login["connected"] == true));
+    frames(&mut window);
+    click(&mut window, "Se déconnecter de Claude Code");
+    assert!(window.query_by_label_contains("partout sur ce PC").is_some());
+    click(&mut window, "Annuler");
+    assert!(world.top.join("cli.jsonl.signed-in").exists());
+}

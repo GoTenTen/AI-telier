@@ -8,6 +8,20 @@ use serde_json::json;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Signed in or not: a marker in its login folder.
+    if argv.first().map(String::as_str) == Some("auth") {
+        let marker = std::env::var("CLAUDE_CONFIG_DIR").map(|home| format!("{home}/signed-in"))
+            .or_else(|_| std::env::var("FAKE_CLI_LOG").map(|log| format!("{log}.signed-in"))).unwrap();
+        match argv[1].as_str() {
+            "login" => {
+                std::fs::write(&marker, "x").unwrap();
+                println!("signed in");
+            }
+            "logout" => std::fs::remove_file(&marker).unwrap(),
+            _ => println!("{}", json!({"loggedIn": std::path::Path::new(&marker).exists(), "subscriptionType": "pro", "email": "someone@example.test"})),
+        }
+        return;
+    }
     if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
         let line = json!({"argv": argv, "cwd": std::env::current_dir().unwrap().to_string_lossy(),
                           "home": std::env::var("CLAUDE_CONFIG_DIR").ok(), "gemini_home": std::env::var("GEMINI_CLI_HOME").ok()});

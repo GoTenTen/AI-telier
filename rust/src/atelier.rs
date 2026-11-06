@@ -230,6 +230,8 @@ pub struct Atelier {
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
+    logins: Mutex<HashMap<String, Value>>,
+    reading_logins: AtomicBool,
     wake: Mutex<Wake>,
     pub port: AtomicU16,
     pub show: AtomicBool,
@@ -293,6 +295,8 @@ impl Atelier {
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
                 requests: Mutex::new(Vec::new()),
+                logins: Mutex::new(HashMap::new()),
+                reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
@@ -650,6 +654,83 @@ impl Atelier {
         if let Some(home) = home {
             let _ = fs::remove_dir_all(home);
         }
+        Ok(())
+    }
+
+    /// Whether an account is signed in, and as whom. Starts Claude Code, so never from a frame.
+    fn read_login(&self, account: &Account) -> Value {
+        if account.provider == "claude" {
+            let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
+            return match claude_info::account_in(&claude, account.home.as_deref()) {
+                Some(found) => json!({"connected": true, "email": found["email"], "plan": found["plan"]}),
+                None => json!({"connected": false}),
+            };
+        }
+        gemini_login(&gemini_folder(account))
+    }
+
+    /// Reads every account's state again, unless a reading is already under way.
+    pub fn refresh_logins(&self) {
+        if self.reading_logins.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for account in self.accounts() {
+            let login = self.read_login(&account);
+            if account.provider == "claude" && account.home.is_none() {
+                *self.account.lock().unwrap() = login["connected"].as_bool().filter(|c| *c).map(|_| json!({"plan": login["plan"], "email": login["email"]}));
+            }
+            self.logins.lock().unwrap().insert(account.id, login);
+        }
+        self.reading_logins.store(false, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Every account with its state as last read: null until the first reading.
+    pub fn logins(&self) -> Vec<(Account, Value)> {
+        let known = self.logins.lock().unwrap().clone();
+        self.accounts().into_iter().map(|account| {
+            let login = known.get(&account.id).cloned().unwrap_or(Value::Null);
+            (account, login)
+        }).collect()
+    }
+
+    /// Signing in happens in a panel, with the program's own screens: the
+    /// Ai-telier never sees a password.
+    pub fn open_login(&self, ident: &str) -> Answer<Arc<Terminal>> {
+        let account = self.accounts().into_iter().find(|a| a.id == ident).ok_or(Problem::NotFound)?;
+        let argv = if account.provider == "claude" {
+            let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
+            if !Path::new(&claude).is_file() {
+                return bad("Claude Code n'est pas installé");
+            }
+            vec![claude, "auth".to_owned(), "login".to_owned()]
+        } else {
+            self.gemini_argv(&[])? // it has no login command: its first screen asks
+        };
+        let folder = self.paths.data.join("login");
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        self.open(Spec { title: format!("Connexion : {}", account.name), argv, folder, env: account.env(), kind: "login".into(),
+                         task: None, model: String::new(), effort: String::new() })
+    }
+
+    /// Signs an account out, as its own program does. Refused while a session
+    /// uses it: that session would stop working halfway.
+    pub fn logout(&self, ident: &str) -> Answer<()> {
+        let account = self.accounts().into_iter().find(|a| a.id == ident).ok_or(Problem::NotFound)?;
+        let env = account.env();
+        if self.terminals().iter().any(|t| t.alive() && t.spec.env == env && (t.spec.kind == account.provider || t.spec.kind == "login")) {
+            return bad(format!("Ferme d'abord les sessions ouvertes avec {}.", account.name));
+        }
+        if account.provider == "claude" {
+            let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
+            let done = quiet(&claude).envs(&env).args(["auth", "logout"]).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+            if !done.status.success() {
+                return bad(format!("Claude Code n'a pas pu se déconnecter : {}", String::from_utf8_lossy(&done.stderr).trim()));
+            }
+        } else {
+            gemini_logout(&gemini_folder(&account)).map_err(|e| e.to_string())?;
+        }
+        self.refresh_logins();
         Ok(())
     }
 
@@ -1377,7 +1458,6 @@ impl Atelier {
     pub fn start_monitor(self: &Arc<Self>) {
         let me = self.clone();
         std::thread::spawn(move || {
-            *me.account.lock().unwrap() = claude_info::account(me.config()["claude"].as_str().unwrap_or(""));
             let mut last_usage = 0.0;
             let mut tick = 0u64;
             // Nothing to read on a PC without an NVIDIA card: stop asking.
@@ -1394,6 +1474,9 @@ impl Atelier {
                 }
                 if tick % 5 == 0 {
                     me.read_models();
+                }
+                if tick % 30 == 0 {
+                    me.refresh_logins();
                 }
                 if me.usage_now.swap(false, Ordering::SeqCst) || now() - last_usage > USAGE_EVERY {
                     last_usage = now();
@@ -1464,6 +1547,40 @@ impl Atelier {
             Err(Problem::Bad(text)) => (400, json!({"error": text})),
         }
     }
+}
+
+/// Where Gemini CLI keeps an account's login.
+fn gemini_folder(account: &Account) -> PathBuf {
+    account.home.clone().unwrap_or_else(crate::system::home).join(".gemini")
+}
+
+fn gemini_login(folder: &Path) -> Value {
+    if !folder.join("oauth_creds.json").is_file() {
+        return json!({"connected": false});
+    }
+    let accounts: Value = fs::read_to_string(folder.join("google_accounts.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+    json!({"connected": true, "email": accounts["active"].as_str().unwrap_or("")})
+}
+
+/// What Gemini CLI does itself: forgets the login, and keeps the address among the old ones.
+fn gemini_logout(folder: &Path) -> std::io::Result<()> {
+    let creds = folder.join("oauth_creds.json");
+    if creds.is_file() {
+        fs::remove_file(creds)?;
+    }
+    let path = folder.join("google_accounts.json");
+    if let Some(mut accounts) = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_object) {
+        if let Some(active) = accounts["active"].as_str().map(str::to_owned) {
+            match accounts["old"].as_array_mut() {
+                Some(old) if !old.contains(&json!(active)) => old.push(json!(active)),
+                Some(_) => {}
+                None => accounts["old"] = json!([active]),
+            }
+            accounts["active"] = Value::Null;
+            fs::write(&path, serde_json::to_string_pretty(&accounts).unwrap_or_default())?;
+        }
+    }
+    Ok(())
 }
 
 /// Runs an approved command in a mission's copy: its exit code and the end of its output.

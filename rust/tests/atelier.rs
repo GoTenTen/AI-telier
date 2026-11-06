@@ -1051,3 +1051,104 @@ fn ask_chief_over_the_real_tools_waits_for_the_answer() {
     assert_eq!(done["status"], "done", "{done}");
     assert!(done["output"].as_str().unwrap().contains("via-http"));
 }
+
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+fn login_of(world: &World, ident: &str) -> Value {
+    world.atelier.refresh_logins();
+    world.atelier.logins().into_iter().find(|(a, _)| a.id == ident).unwrap().1
+}
+
+#[test]
+fn a_gemini_account_reads_and_forgets_its_own_login_only() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let first = world.atelier.add_account("Un", "gemini").unwrap();
+    let second = world.atelier.add_account("Deux", "gemini").unwrap();
+    assert_eq!(login_of(&world, &first.id)["connected"], false);
+    for (account, email) in [(&first, "un@example.test"), (&second, "deux@example.test")] {
+        let folder = account.home.as_ref().unwrap().join(".gemini");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("oauth_creds.json"), "{}").unwrap();
+        fs::write(folder.join("google_accounts.json"), json!({"active": email, "old": ["ancien@example.test"]}).to_string()).unwrap();
+    }
+    let login = login_of(&world, &first.id);
+    assert_eq!(login["connected"], true);
+    assert_eq!(login["email"], "un@example.test");
+
+    world.atelier.logout(&first.id).unwrap();
+    assert_eq!(login_of(&world, &first.id)["connected"], false);
+    let folder = first.home.as_ref().unwrap().join(".gemini");
+    assert!(!folder.join("oauth_creds.json").exists());
+    let accounts: Value = serde_json::from_str(&fs::read_to_string(folder.join("google_accounts.json")).unwrap()).unwrap();
+    assert_eq!(accounts["active"], Value::Null);
+    assert_eq!(accounts["old"], json!(["ancien@example.test", "un@example.test"]), "as Gemini CLI does");
+    assert_eq!(login_of(&world, &second.id)["email"], "deux@example.test", "the other one stays signed in");
+    world.atelier.logout(&first.id).unwrap(); // already out: nothing to do, no error
+}
+
+#[test]
+fn a_claude_account_signs_in_and_out_with_its_own_commands() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let account = world.atelier.add_account("Second Claude", "claude").unwrap();
+    assert_eq!(login_of(&world, &account.id)["connected"], false);
+    let marker = account.home.as_ref().unwrap().join("signed-in");
+    let terminal = world.atelier.open_login(&account.id).unwrap();
+    assert_eq!(terminal.spec.kind, "login", "never taken for a chief");
+    wait_for("the login", || marker.exists());
+    wait_for("the program's end", || !terminal.alive());
+    let login = login_of(&world, &account.id);
+    assert_eq!(login["connected"], true);
+    assert_eq!(login["email"], "someone@example.test");
+    assert_eq!(login_of(&world, "claude")["connected"], false, "the main account is another one");
+    world.atelier.logout(&account.id).unwrap();
+    assert!(!marker.exists());
+    assert_eq!(login_of(&world, &account.id)["connected"], false);
+}
+
+#[test]
+fn signing_out_waits_for_the_accounts_sessions() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let account = world.atelier.add_account("Second Claude", "claude").unwrap();
+    let other = world.atelier.add_account("Autre Claude", "claude").unwrap();
+    fs::write(account.home.as_ref().unwrap().join("signed-in"), "x").unwrap();
+    fs::write(other.home.as_ref().unwrap().join("signed-in"), "x").unwrap();
+    let session = world.atelier.open_free_session(&account.id).unwrap();
+    let refused = world.atelier.logout(&account.id).unwrap_err();
+    assert!(refused.to_string().contains("Ferme d'abord"), "{refused}");
+    assert!(account.home.as_ref().unwrap().join("signed-in").exists());
+    world.atelier.logout(&other.id).unwrap(); // another account's session does not count
+    world.atelier.close_terminal(&session.id);
+    world.atelier.logout(&account.id).unwrap();
+    assert!(world.atelier.logout("nobody").is_err() && world.atelier.open_login("nobody").is_err());
+}
+
+#[test]
+fn a_login_says_so_when_the_program_is_missing() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let refused = world.atelier.open_login("gemini").err().unwrap();
+    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    assert!(world.atelier.terminals().is_empty());
+}
+
+#[test]
+fn signing_in_keeps_the_login_window_from_being_a_chief() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let login = world.atelier.open_login("gemini").unwrap();
+    assert_eq!(world.atelier.state()["chief"], false);
+    let run = world.wait_cli_runs(1);
+    assert!(run[0]["cwd"].as_str().unwrap().ends_with("login"), "no project and no tools there");
+    world.atelier.close_terminal(&login.id);
+}

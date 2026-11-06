@@ -74,10 +74,19 @@ pub fn account_from(status: &Value) -> Option<Value> {
 
 /// {"plan": "Pro", "email": ...} for the signed-in account, or None.
 pub fn account(claude: &str) -> Option<Value> {
+    account_in(claude, None)
+}
+
+/// The same for an account with a login folder of its own.
+pub fn account_in(claude: &str, home: Option<&Path>) -> Option<Value> {
     if !Path::new(claude).is_file() {
         return None;
     }
-    let done = quiet(claude).args(["auth", "status", "--json"]).stdin(Stdio::null()).output().ok()?;
+    let mut command = quiet(claude);
+    if let Some(home) = home {
+        command.env("CLAUDE_CONFIG_DIR", home);
+    }
+    let done = command.args(["auth", "status", "--json"]).stdin(Stdio::null()).output().ok()?;
     account_from(&serde_json::from_slice(&done.stdout).ok()?)
 }
 

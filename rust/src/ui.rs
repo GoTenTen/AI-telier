@@ -35,6 +35,7 @@ enum Tab {
     Work,
     Projects,
     Model,
+    Settings,
 }
 
 enum Dialog {
@@ -59,6 +60,7 @@ pub struct App {
     focused: Option<String>,
     reveal: Option<String>,
     project_view: Value,
+    logins_read_at: Option<Instant>,
     project_read: Instant,
     waiting: Vec<String>,
     probe: Option<Probe>,
@@ -164,6 +166,7 @@ impl App {
         let tab = match probe.as_ref().and_then(|p| p.tab.as_deref()) {
             Some("projects") => Tab::Projects,
             Some("model") => Tab::Model,
+            Some("settings") => Tab::Settings,
             _ => Tab::Work,
         };
         // A probe can open things, to see them without clicking.
@@ -171,7 +174,7 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None,
+        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, logins_read_at: None,
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -199,6 +202,7 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
+        let mut logins_read_at = self.logins_read_at;
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
             ui.heading("Ai-telier");
@@ -215,17 +219,17 @@ impl App {
         }
         ui.add(egui::Label::new(RichText::new(path).small().weak()).truncate());
         ui.add_space(4.0);
-        ui.columns(3, |columns| {
+        ui.horizontal(|ui| {
             let waiting = self.waiting.len();
             let work = if waiting > 0 { format!("Travail ({waiting})") } else { "Travail".to_owned() };
-            for (column, (tab, label)) in columns.iter_mut().zip([(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Model, "Modèle".to_owned())]) {
-                column.vertical_centered_justified(|ui| {
-                    if ui.selectable_label(self.tab == tab, label).clicked() {
-                        self.tab = tab;
-                    }
-                });
+            for (tab, label) in [(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Model, "Modèle".to_owned()), (Tab::Settings, "Paramètres".to_owned())] {
+                if ui.selectable_label(self.tab == tab, label).clicked() {
+                    self.tab = tab;
+                    logins_read_at = None;
+                }
             }
         });
+        self.logins_read_at = logins_read_at;
         ui.separator();
         let footer = 134.0;
         egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
@@ -233,6 +237,7 @@ impl App {
                 Tab::Work => self.work_tab(ui),
                 Tab::Projects => self.projects_tab(ui),
                 Tab::Model => self.model_tab(ui),
+                Tab::Settings => self.settings_tab(ui),
             }
         });
         self.footer(ui);
@@ -513,6 +518,54 @@ impl App {
             }
         });
         ctx.request_repaint_after(std::time::Duration::from_secs(3));
+    }
+
+    fn settings_tab(&mut self, ui: &mut egui::Ui) {
+        // While the tab is open, a login finished in a panel shows by itself.
+        if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+            self.logins_read_at = Some(Instant::now());
+            let atelier = self.atelier.clone();
+            std::thread::spawn(move || atelier.refresh_logins());
+        }
+        card(ui, |ui| {
+            ui.strong("Comptes");
+            ui.weak("La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
+        });
+        for (account, login) in self.atelier.logins() {
+            card(ui, |ui| {
+                ui.strong(&account.name);
+                match login["connected"].as_bool() {
+                    None => { ui.weak("Vérification…"); }
+                    Some(false) => { ui.weak("Pas connecté"); }
+                    Some(true) => {
+                        let email = login["email"].as_str().unwrap_or("");
+                        ui.add(egui::Label::new(RichText::new(if email.is_empty() { "Connecté".to_owned() } else { format!("Connecté : {email}") }).color(OK)).truncate());
+                    }
+                }
+                if login["connected"] == true {
+                    if wide(ui, &format!("Se déconnecter de {}", account.name)) {
+                        let warning = if account.home.is_some() { String::new() } else if account.provider == "claude" {
+                            " Claude Code sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
+                        } else {
+                            " Gemini CLI sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
+                        };
+                        let ident = account.id.clone();
+                        self.dialog = Dialog::Confirm {
+                            text: format!("Te déconnecter de {} ?{warning}", account.name),
+                            yes: Box::new(move |atelier| atelier.logout(&ident).map_err(|p| p.to_string())),
+                        };
+                    }
+                } else if login["connected"] == false && wide(ui, &format!("Se connecter à {}", account.name)) {
+                    match self.atelier.open_login(&account.id) {
+                        Ok(terminal) => self.reveal_terminal(&terminal.id),
+                        Err(problem) => self.notice = problem.to_string(),
+                    }
+                }
+            });
+        }
+        if wide(ui, "Ajouter un compte") {
+            self.dialog = Dialog::AddAccount { name: String::new(), provider: "gemini".to_owned() };
+        }
     }
 
     fn model_tab(&mut self, ui: &mut egui::Ui) {
