@@ -17,7 +17,7 @@ fn main() {
         }
         ["-p", "/usage"] => {
             if std::path::Path::new(&agy_marker).exists() {
-                println!("Gemini Models\tWeekly Limit Remaining\t80%\t2026-11-13T22:55:33Z\nGemini Models\tFive Hour Limit Remaining\t25%\t2026-11-07T03:55:33Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t100%\t2026-11-13T23:00:49Z");
+                println!("Gemini Models\tWeekly Limit Remaining\t80%\t2026-11-13T22:55:33Z\nGemini Models\tFive Hour Limit Remaining\t25%\t2026-11-07T03:55:33Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t2026-11-13T23:00:49Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t100%\t2026-11-13T23:00:49Z");
             }
             return;
         }

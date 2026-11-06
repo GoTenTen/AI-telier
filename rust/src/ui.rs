@@ -287,7 +287,7 @@ impl App {
                     Err(problem) => self.notice = problem.to_string(),
                 }
             }
-            if wide(ui, "Ajouter un compte") {
+            if wide(ui, "Ajouter un compte Claude") {
                 self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
             }
             let selected = self.atelier.accounts().into_iter().find(|a| a.id == chosen && a.home.is_some());
@@ -574,6 +574,11 @@ impl App {
             let limits: Vec<&Value> = usage.iter().filter(|l| l["group"] == group).collect();
             let parts: Vec<String> = limits.iter().map(|l| format!("{} {} %", l["window"].as_str().unwrap_or(""), l["used"].as_f64().unwrap_or(0.0))).collect();
             let worst = limits.iter().map(|l| l["used"].as_f64().unwrap_or(0.0)).fold(0.0, f64::max);
+            // Claude and GPT through Antigravity: nothing to say until they are used.
+            if group == "Claude/GPT" && worst == 0.0 {
+                continue;
+            }
+            let group = if group == "Claude/GPT" { "Claude/GPT via Antigravity" } else { group };
             let colour = if worst >= 90.0 { BAD } else if worst >= 70.0 { WAIT } else { OK };
             let hover = limits.iter().map(|l| format!("{} : repart le {}", l["window"].as_str().unwrap_or(""), l["resets"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
             let label = egui::Label::new(RichText::new(format!("{group} : {}", parts.join(" · "))).small().color(colour)).truncate().sense(Sense::click());
@@ -598,7 +603,9 @@ impl App {
             card(ui, |ui| {
                 ui.strong(&account.name);
                 if account.provider == "antigravity" {
-                    ui.weak("Un seul compte Google à la fois sur ce PC.");
+                    ui.weak("Un seul compte Google à la fois sur ce PC. Pour en changer : déconnecte-toi, puis reconnecte-toi avec l'autre.");
+                } else if account.home.is_some() {
+                    ui.weak("Compte Claude");
                 }
                 match login["connected"].as_bool() {
                     None => { ui.weak("Vérification…"); }
@@ -627,9 +634,16 @@ impl App {
                         Err(problem) => self.notice = problem.to_string(),
                     }
                 }
+                if account.home.is_some() && wide(ui, &format!("Retirer {}", account.name)) {
+                    let (ident, name) = (account.id.clone(), account.name.clone());
+                    self.dialog = Dialog::Confirm {
+                        text: format!("Retirer le compte « {name} » et son dossier de connexion ?"),
+                        yes: Box::new(move |atelier| atelier.remove_account(&ident).map_err(|p| p.to_string())),
+                    };
+                }
             });
         }
-        if wide(ui, "Ajouter un compte") {
+        if wide(ui, "Ajouter un compte Claude") {
             self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
         }
     }
@@ -1057,7 +1071,7 @@ impl App {
                     });
                 }
                 Dialog::AddAccount { name, provider } => {
-                    ui.heading("Ajouter un compte");
+                    ui.heading("Ajouter un compte Claude");
                     ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'Ai-telier ne voit jamais ton mot de passe.");
                     ui.horizontal(|ui| {
                         ui.label("Nom");

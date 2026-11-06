@@ -243,7 +243,7 @@ fn accounts_from_the_window() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Ajouter un compte");
+    click(&mut window, "Ajouter un compte Claude");
     assert!(window.query_by_label_contains("ne voit jamais ton mot de passe").is_some());
     window.get_by_role(Role::TextInput).focus();
     frames(&mut window);
@@ -452,6 +452,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     frames(&mut window);
     assert!(window.query_by_label_contains("Gemini : sem. 20 % · 5 h 75 %").is_some(), "what is used, per group");
     assert!(window.query_by_label_contains("Argon : sem. 0 %").is_some());
+    assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 
     // The model first, then its effort: the id says both.
     atelier.change_setting("agy_model", "gemini-3.8-flash-medium").unwrap();
@@ -461,4 +462,23 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     assert!(shown.iter().any(|v| v == "Gemini 3.8 Flash"), "{shown:?}");
     assert!(shown.iter().any(|v| v == "moyen"), "its effort: {shown:?}");
     atelier.shutdown();
+}
+
+#[test]
+fn an_added_account_says_what_it_is_and_can_be_removed_from_the_settings() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let account = world.atelier.add_account("Second", "claude").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().all(|(_, login)| !login.is_null()));
+    assert!(window.query_by_label("Compte Claude").is_some());
+    assert!(window.query_by_label_contains("Pour en changer").is_some(), "how to change of Google account");
+    assert!(window.query_by_label("Retirer Claude Code").is_none(), "the main ones stay");
+    click(&mut window, "Retirer Second");
+    assert!(world.atelier.accounts().iter().any(|a| a.id == account.id), "asked first");
+    click(&mut window, "Oui");
+    wait_until(&mut window, "the account to go", || !world.atelier.accounts().iter().any(|a| a.id == account.id));
+    assert!(!account.home.unwrap().exists());
 }
