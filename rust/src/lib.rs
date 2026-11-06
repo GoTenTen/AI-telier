@@ -1,6 +1,7 @@
-//! The Atelier: Claude Code, Gemini CLI and local model agents side by side,
+//! The Atelier: Claude Code, Antigravity CLI and local model agents side by side,
 //! each in its own copy of a project, in one small native window.
 
+pub mod antigravity;
 pub mod atelier;
 pub mod backend;
 pub mod claude_info;

@@ -1,6 +1,6 @@
 //! Gives a conductor its hands on the Atelier: an MCP server over stdio.
 //!
-//! The Claude Code or Gemini CLI session starts `Ai-telier.exe --mcp` by itself.
+//! The Claude Code or Antigravity CLI session starts `Ai-telier.exe --mcp` by itself.
 //! It only talks to the Atelier running on this PC, at 127.0.0.1. Started with
 //! --task <id> it offers the local agents only, and they work from that task's
 //! branch, for it.
@@ -127,7 +127,7 @@ impl Mcp {
         }
     }
 
-    /// Asks, then waits for the answer, for a while: Gemini CLI gives up on a tool after 10 minutes.
+    /// Asks, then waits for the answer, for a while: a tool call should not stay open for long.
     pub fn ask_chief(&self, task: &str, args: &Value, wait: f64, poll: f64, clock: &dyn Fn() -> f64, sleep: &dyn Fn(f64)) -> Value {
         let mut view = self.call("/api/requests", Some(json!({"task": task, "command": args["command"], "why": args["why"]})));
         let start = clock();

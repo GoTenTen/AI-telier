@@ -46,7 +46,7 @@ impl World {
         git(&["commit", "-q", "-m", "start"], &repo).unwrap();
         let paths = Paths::under(&top.join("home"));
         let stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
-                            "claude": fake_cli().to_string_lossy(), "gemini": "C:/nowhere/gemini.cmd"});
+                            "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe"});
         config::write(&paths.data.join("config.json"), &stored).unwrap();
         let cli_log = top.join("cli.jsonl");
         // SAFETY: these tests run one at a time (one_at_a_time).
@@ -191,11 +191,11 @@ fn a_new_agent_says_so_when_the_model_is_off() {
 fn a_session_libre_and_a_missing_program() {
     let _guard = one_at_a_time();
     let world = World::new();
-    world.atelier.change_setting("account", "gemini").unwrap();
+    world.atelier.change_setting("account", "antigravity").unwrap();
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Session libre");
-    assert!(window.query_by_label_contains("Gemini CLI n'est pas installé").is_some(), "said in the window");
+    assert!(window.query_by_label_contains("Antigravity n'est pas installé").is_some(), "said in the window");
     world.atelier.change_setting("account", "claude").unwrap();
     frames(&mut window);
     window.step();
@@ -314,7 +314,7 @@ fn a_mission_starts_from_its_dialog() {
     let world = World::new();
     let paths = Paths::under(&world.top.join("home"));
     let mut stored = world.atelier.config();
-    stored["gemini"] = json!(fake_cli().to_string_lossy());
+    stored["antigravity"] = json!(fake_cli().to_string_lossy());
     config::write(&paths.data.join("config.json"), &stored).unwrap();
     let options = Options {
         opencode: Some(vec!["no-opencode-here".to_owned()]),
@@ -344,7 +344,7 @@ fn a_mission_starts_from_its_dialog() {
     frames(&mut window);
     click(&mut window, "Lancer");
     wait_until(&mut window, "the super agent", || !world.cli_runs().is_empty());
-    assert!(world.cli_runs()[0]["argv"].to_string().contains("--policy"), "under a mission's rules");
+    assert!(world.cli_runs()[0]["argv"].to_string().contains("--settings"), "under a mission's rules");
     wait_until(&mut window, "its panel", || !atelier.terminals().is_empty());
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
@@ -420,4 +420,45 @@ fn the_main_accounts_warn_that_it_is_for_the_whole_pc() {
     assert!(window.query_by_label_contains("partout sur ce PC").is_some());
     click(&mut window, "Annuler");
     assert!(world.top.join("cli.jsonl.signed-in").exists());
+}
+
+#[test]
+fn antigravitys_model_effort_and_quota_in_the_side_panel() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let paths = Paths::under(&world.top.join("home"));
+    let mut stored = world.atelier.config();
+    stored["antigravity"] = json!(fake_cli().to_string_lossy());
+    config::write(&paths.data.join("config.json"), &stored).unwrap();
+    let options = Options {
+        opencode: Some(vec!["no-opencode-here".to_owned()]),
+        helper: Some(Arc::new(|_: &str| Ok(String::new()))),
+        rojo_answers: Arc::new(|| false),
+        studio_open: Arc::new(|| false),
+        exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
+    };
+    let atelier = Atelier::new(paths, options);
+    atelier.refresh_models();
+    fs::write(format!("{}.agy", world.cli_log.display()), "x").unwrap();
+    atelier.refresh_logins();
+    let app = App::new(atelier.clone(), None);
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+        |ui, app: &mut App| {
+            app.tick(ui.ctx());
+            app.draw(ui);
+        },
+        app,
+    );
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Gemini : sem. 20 % · 5 h 75 %").is_some(), "what is used, per group");
+    assert!(window.query_by_label_contains("Argon : sem. 0 %").is_some());
+
+    // The model first, then its effort: the id says both.
+    atelier.change_setting("agy_model", "gemini-3.8-flash-medium").unwrap();
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    let shown: Vec<String> = window.get_all_by_role(Role::ComboBox).filter_map(|n| n.value()).collect();
+    assert!(shown.iter().any(|v| v == "Gemini 3.8 Flash"), "{shown:?}");
+    assert!(shown.iter().any(|v| v == "moyen"), "its effort: {shown:?}");
+    atelier.shutdown();
 }

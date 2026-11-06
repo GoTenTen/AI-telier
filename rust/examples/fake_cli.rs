@@ -1,4 +1,4 @@
-//! Stands in for Claude Code and Gemini CLI in the tests: writes what it was
+//! Stands in for Claude Code and Antigravity CLI in the tests: writes what it was
 //! started with to $FAKE_CLI_LOG, says so on its screen, and waits for its console to close.
 //! With `-p`, answers the question on stdin instead, as Claude Code does.
 
@@ -8,6 +8,25 @@ use serde_json::json;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Antigravity CLI's quota and models, and its sign-in: a marker next to the log.
+    let agy_marker = std::env::var("FAKE_CLI_LOG").map(|log| format!("{log}.agy")).unwrap_or_default();
+    match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["models"] => {
+            println!("Fetching available models...\ngemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)");
+            return;
+        }
+        ["-p", "/usage"] => {
+            if std::path::Path::new(&agy_marker).exists() {
+                println!("Gemini Models\tWeekly Limit Remaining\t80%\t2026-11-13T22:55:33Z\nGemini Models\tFive Hour Limit Remaining\t25%\t2026-11-07T03:55:33Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t100%\t2026-11-13T23:00:49Z");
+            }
+            return;
+        }
+        ["-p", "/logout"] => {
+            let _ = std::fs::remove_file(&agy_marker);
+            return;
+        }
+        _ => {}
+    }
     // Signed in or not: a marker in its login folder.
     if argv.first().map(String::as_str) == Some("auth") {
         let marker = std::env::var("CLAUDE_CONFIG_DIR").map(|home| format!("{home}/signed-in"))
@@ -24,7 +43,7 @@ fn main() {
     }
     if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
         let line = json!({"argv": argv, "cwd": std::env::current_dir().unwrap().to_string_lossy(),
-                          "home": std::env::var("CLAUDE_CONFIG_DIR").ok(), "gemini_home": std::env::var("GEMINI_CLI_HOME").ok()});
+                          "home": std::env::var("CLAUDE_CONFIG_DIR").ok()});
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
         writeln!(file, "{line}").unwrap();
     }

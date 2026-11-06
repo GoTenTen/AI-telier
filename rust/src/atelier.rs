@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::antigravity;
 use crate::backend::Backend;
 use crate::claude_info;
 use crate::config::{self, Paths};
@@ -39,36 +40,8 @@ const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 pub const IMAGE_COUNT: usize = 10;
 const USAGE_EVERY: f64 = 300.0;
 
-/// What a mission does without asking anyone, besides reading and editing in its copy.
-const MISSION_COMMANDS: [&str; 6] = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
 /// How long a command its chief approved may run.
 const REQUEST_LIMIT: u64 = 600;
-
-fn toml_text(text: &str) -> String {
-    json!(text).to_string() // JSON's escapes are valid in a TOML string
-}
-
-/// The rules Gemini CLI enforces on a mission. Every other command is refused,
-/// whatever it is chained to, so a missing link never lets one through.
-pub fn mission_policy(test: &[String]) -> String {
-    let mut commands: Vec<String> = MISSION_COMMANDS.iter().map(|c| (*c).to_owned()).collect();
-    if !test.is_empty() {
-        commands.push(test.join(" "));
-        if test[0] == "bash" && test.len() > 1 {
-            commands.push(test[1..].join(" ")); // the same script, started directly
-        }
-    }
-    let listed = commands.iter().map(|c| toml_text(c)).collect::<Vec<_>>().join(", ");
-    let mut policy = format!(
-        "[[rule]]\ntoolName = [\"write_file\", \"replace\"]\ndecision = \"allow\"\npriority = 100\n\n\
-         [[rule]]\ntoolName = \"run_shell_command\"\ncommandPrefix = [{listed}]\ndecision = \"allow\"\npriority = 100\n\n\
-         [[rule]]\ntoolName = \"run_shell_command\"\ncommandRegex = \".*\"\ndecision = \"deny\"\npriority = 50\n\
-         denyMessage = \"Not allowed directly. Use the ask_chief tool with this exact command and your reason.\"\n");
-    for tool in AGENT_TOOLS.iter().chain(&["ask_chief"]) {
-        policy.push_str(&format!("\n[[rule]]\nmcpName = \"atelier\"\ntoolName = \"{tool}\"\ndecision = \"allow\"\npriority = 100\n"));
-    }
-    policy
-}
 
 /// Why a mission's command can never run, even if its chief says yes. Not a
 /// wall (a script can hide anything), the chief reads each command too.
@@ -171,7 +144,7 @@ fn bad<T>(text: impl Into<String>) -> Answer<T> {
 pub struct Account {
     pub id: String,
     pub name: String,
-    pub provider: String, // claude, gemini
+    pub provider: String, // claude, antigravity
     pub home: Option<PathBuf>,
 }
 
@@ -179,8 +152,7 @@ impl Account {
     fn env(&self) -> HashMap<String, String> {
         let mut env = HashMap::new();
         if let Some(home) = &self.home {
-            let key = if self.provider == "claude" { "CLAUDE_CONFIG_DIR" } else { "GEMINI_CLI_HOME" };
-            env.insert(key.to_owned(), home.to_string_lossy().into_owned());
+            env.insert("CLAUDE_CONFIG_DIR".to_owned(), home.to_string_lossy().into_owned());
         }
         env
     }
@@ -231,6 +203,8 @@ pub struct Atelier {
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
     logins: Mutex<HashMap<String, Value>>,
+    agy_usage: Mutex<Vec<Value>>,
+    agy_models: Mutex<Vec<Value>>,
     reading_logins: AtomicBool,
     wake: Mutex<Wake>,
     pub port: AtomicU16,
@@ -296,6 +270,8 @@ impl Atelier {
                 processor: Mutex::new((None, None)),
                 requests: Mutex::new(Vec::new()),
                 logins: Mutex::new(HashMap::new()),
+                agy_usage: Mutex::new(Vec::new()),
+                agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
@@ -590,7 +566,7 @@ impl Atelier {
     pub fn accounts(&self) -> Vec<Account> {
         let mut accounts = vec![
             Account { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), home: None },
-            Account { id: "gemini".into(), name: "Gemini CLI".into(), provider: "gemini".into(), home: None },
+            Account { id: "antigravity".into(), name: "Antigravity".into(), provider: "antigravity".into(), home: None },
         ];
         let config = self.config.lock().unwrap();
         for extra in config["accounts"].as_array().into_iter().flatten() {
@@ -606,6 +582,8 @@ impl Atelier {
 
     fn account_of(&self, ident: &str) -> Account {
         let accounts = self.accounts();
+        // A task started with Gemini CLI goes on with its successor.
+        let ident = if ident.starts_with("gemini") { "antigravity" } else { ident };
         accounts.iter().find(|a| a.id == ident).cloned().unwrap_or_else(|| accounts[0].clone())
     }
 
@@ -616,7 +594,11 @@ impl Atelier {
         if !valid_name(name) {
             return bad("un nom de 1 à 40 lettres, chiffres, espaces, - ou _");
         }
-        if provider != "claude" && provider != "gemini" {
+        if provider == "antigravity" {
+            // Its login is in Windows' credentials, one per Windows user, wherever its folder is.
+            return bad("Antigravity ne garde qu'un seul compte Google à la fois sur ce PC : déconnecte-toi puis reconnecte-toi pour en changer.");
+        }
+        if provider != "claude" {
             return bad(format!("unknown provider: {provider}"));
         }
         if self.accounts().iter().any(|a| a.name == name) {
@@ -646,9 +628,6 @@ impl Atelier {
             if config["settings"]["account"] == ident {
                 config["settings"]["account"] = json!("claude");
             }
-            if config["settings"]["super_account"] == ident {
-                config["settings"]["super_account"] = json!("gemini");
-            }
         }
         self.save_config();
         if let Some(home) = home {
@@ -666,7 +645,9 @@ impl Atelier {
                 None => json!({"connected": false}),
             };
         }
-        gemini_login(&gemini_folder(account))
+        // Only an answer from Google says the sign-in is any good.
+        let usage = self.read_agy_usage();
+        json!({"connected": !usage.is_empty()})
     }
 
     /// Reads every account's state again, unless a reading is already under way.
@@ -705,7 +686,7 @@ impl Atelier {
             }
             vec![claude, "auth".to_owned(), "login".to_owned()]
         } else {
-            self.gemini_argv(&[])? // it has no login command: its first screen asks
+            vec![self.agy_path()?] // it has no login command: its first screen asks
         };
         let folder = self.paths.data.join("login");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -728,7 +709,11 @@ impl Atelier {
                 return bad(format!("Claude Code n'a pas pu se déconnecter : {}", String::from_utf8_lossy(&done.stderr).trim()));
             }
         } else {
-            gemini_logout(&gemini_folder(&account)).map_err(|e| e.to_string())?;
+            let agy = self.agy_path()?;
+            let done = quiet(&agy).args(["-p", "/logout"]).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+            if !done.status.success() || !self.read_agy_usage().is_empty() {
+                return bad("Antigravity est resté connecté : ouvre-le et tape /logout.");
+            }
         }
         self.refresh_logins();
         Ok(())
@@ -751,20 +736,38 @@ impl Atelier {
         Ok(argv)
     }
 
-    fn gemini_argv(&self, extra: &[String]) -> Answer<Vec<String>> {
-        let config = self.config();
-        let gemini = config["gemini"].as_str().unwrap_or("");
-        if gemini.is_empty() || !Path::new(gemini).is_file() {
-            return bad("Gemini CLI n'est pas installé");
+    fn agy_path(&self) -> Answer<String> {
+        let agy = self.config()["antigravity"].as_str().unwrap_or("").to_owned();
+        if agy.is_empty() || !Path::new(&agy).is_file() {
+            return bad("Antigravity n'est pas installé");
         }
-        // npm installs it as a .cmd, which only cmd.exe can start.
-        let mut argv = if gemini.to_lowercase().ends_with(".exe") {
-            vec![gemini.to_owned()]
-        } else {
-            vec!["cmd.exe".to_owned(), "/c".to_owned(), gemini.to_owned()]
-        };
+        Ok(agy)
+    }
+
+    fn agy_argv(&self, extra: &[String]) -> Answer<Vec<String>> {
+        let mut argv = vec![self.agy_path()?];
+        let config = self.config();
+        let model = config["settings"]["agy_model"].as_str().unwrap_or("");
+        if !model.is_empty() {
+            argv.extend(["--model".to_owned(), model.to_owned()]);
+        }
         argv.extend_from_slice(extra);
         Ok(argv)
+    }
+
+    /// Asks for the quota, and keeps it for the window.
+    fn read_agy_usage(&self) -> Vec<Value> {
+        let agy = self.config()["antigravity"].as_str().unwrap_or("").to_owned();
+        let usage = antigravity::usage(&agy, &self.paths.usage);
+        *self.agy_usage.lock().unwrap() = usage.clone();
+        usage
+    }
+
+    /// What its models are, which only the program knows.
+    pub fn refresh_models(&self) {
+        let agy = self.config()["antigravity"].as_str().unwrap_or("").to_owned();
+        *self.agy_models.lock().unwrap() = antigravity::models(&agy);
+        self.wake();
     }
 
     fn open(&self, spec: Spec) -> Answer<Arc<Terminal>> {
@@ -788,7 +791,7 @@ impl Atelier {
     pub fn open_free_session(&self, account: &str) -> Answer<Arc<Terminal>> {
         let account = self.account_of(account);
         let folder = self.conductor_folder()?;
-        let argv = if account.provider == "claude" { self.claude_argv(&[])? } else { self.gemini_argv(&[])? };
+        let argv = if account.provider == "claude" { self.claude_argv(&[])? } else { self.agy_argv(&[])? };
         let config = self.config();
         let is_claude = account.provider == "claude";
         self.open(Spec {
@@ -798,7 +801,7 @@ impl Atelier {
             env: account.env(),
             kind: account.provider.clone(),
             task: None,
-            model: if is_claude { config["settings"]["claude_model"].as_str().unwrap_or("").to_owned() } else { String::new() },
+            model: config["settings"][if is_claude { "claude_model" } else { "agy_model" }].as_str().unwrap_or("").to_owned(),
             effort: if is_claude { config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned() } else { String::new() },
         })
     }
@@ -820,7 +823,7 @@ impl Atelier {
         let servers = self.mcp_server(None);
         config::write(&folder.join(".mcp.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
         config::write(&folder.join(".claude").join("settings.local.json"), &json!({"enabledMcpjsonServers": ["atelier"]})).map_err(|e| e.to_string())?;
-        config::write(&folder.join(".gemini").join("settings.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
+        config::write(&folder.join(".agents").join("mcp_config.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
         Ok(folder)
     }
 
@@ -929,42 +932,43 @@ impl Atelier {
             spec.model = config["settings"]["claude_model"].as_str().unwrap_or("").to_owned();
             spec.effort = config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned();
         } else {
-            // Gemini gets its local agents from settings in the copy, kept out of git.
+            // Antigravity gets its tools from files in the copy, kept out of git.
             let mut servers = self.mcp_server(Some(&ident));
+            let mut extra = Vec::new();
             if task["super"] == true {
                 servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--mission"));
+                let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
+                let rules = self.paths.data.join("policies").join(format!("{ident}.json"));
+                config::write(&rules, &antigravity::mission_settings(&test)).map_err(|e| e.to_string())?;
+                // Through a file: the shell that starts a hook breaks on quotes. A hook that fails blocks the command.
+                let guard = format!("@\"{}\" --mission-hook \"{}\"
+", self.exe.display(), rules.display());
+                fs::create_dir_all(folder.join(".agents")).map_err(|e| e.to_string())?;
+                fs::write(folder.join(".agents").join("guard.cmd"), guard).map_err(|e| e.to_string())?;
+                let place = folder.join(".agents").join("guard.cmd").to_string_lossy().replace(' ', "^ ");
+                let hooks = json!({"mission-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": place, "timeout": 10}]}]}});
+                config::write(&folder.join(".agents").join("hooks.json"), &hooks).map_err(|e| e.to_string())?;
+                extra.extend(["--settings".to_owned(), rules.to_string_lossy().into_owned(), "--mode".to_owned(), "accept-edits".to_owned()]);
             }
-            let settings = json!({"mcpServers": servers});
-            config::write(&folder.join(".gemini").join("settings.json"), &settings).map_err(|e| e.to_string())?;
+            config::write(&folder.join(".agents").join("mcp_config.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
             let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], &folder);
             if !exclude.is_empty() {
                 let exclude = if Path::new(&exclude).is_absolute() { PathBuf::from(&exclude) } else { folder.join(&exclude) };
                 let known = fs::read_to_string(&exclude).unwrap_or_default();
-                if !known.lines().any(|line| line == ".gemini/") {
-                    let _ = fs::write(&exclude, format!("{known}\n.gemini/\n"));
+                if !known.lines().any(|line| line == ".agents/") {
+                    let _ = fs::write(&exclude, format!("{known}\n.agents/\n"));
                 }
             }
-            // The brief and the task go through a file: cmd.exe would read & and | in them as commands.
-            // In the copy, kept out of git: a folder outside it would mean one more question to the user.
-            let prompt = folder.join(".gemini").join("mission.md");
-            fs::write(&prompt, format!("{brief}\n\nYour task:\n\n{message}\n")).map_err(|e| e.to_string())?;
-            let mut extra = Vec::new();
-            if task["super"] == true {
-                let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
-                let rules = self.paths.data.join("policies").join(format!("{ident}.toml"));
-                fs::create_dir_all(rules.parent().expect("just joined")).map_err(|e| e.to_string())?;
-                fs::write(&rules, mission_policy(&test)).map_err(|e| e.to_string())?;
-                extra.extend(["--policy".to_owned(), rules.to_string_lossy().into_owned()]);
-            }
             if !images.is_empty() {
-                extra.extend(["--include-directories".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
+                extra.extend(["--add-dir".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
             }
             if resume {
-                extra.extend(["--resume".to_owned(), "latest".to_owned()]);
+                extra.push("--continue".to_owned());
             } else {
-                extra.extend(["-i".to_owned(), format!("Read the file {} and do the task it describes.", prompt.display())]);
+                extra.extend(["-i".to_owned(), format!("{brief}\n\nYour task:\n\n{message}\n")]);
             }
-            spec.argv = self.gemini_argv(&extra)?;
+            spec.argv = self.agy_argv(&extra)?;
+            spec.model = config["settings"]["agy_model"].as_str().unwrap_or("").to_owned();
         }
         let terminal = self.open(spec)?;
         let mut tasks = self.tasks.lock().unwrap();
@@ -988,11 +992,6 @@ impl Atelier {
 
     pub fn start_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>) -> Answer {
         self.begin_task(task, project, images, account, false)
-    }
-
-    /// Accounts that can run a super agent: Gemini CLI's.
-    pub fn super_accounts(&self) -> Vec<Account> {
-        self.accounts().into_iter().filter(|a| a.provider == "gemini").collect()
     }
 
     /// How many super agents may run at once, as the player set it.
@@ -1112,14 +1111,11 @@ impl Atelier {
         Ok(())
     }
 
-    /// A super agent: a Gemini CLI session on one mission, in its own copy and
-    /// branch like a task, under the limit the family's accounts call for.
-    pub fn start_mission(&self, mission: &str, project: Option<&str>, account: &str) -> Answer {
-        if !self.super_accounts().iter().any(|a| a.id == account) {
-            return bad("un super agent a besoin d'un compte Gemini");
-        }
+    /// A super agent: an Antigravity CLI session on one mission, in its own copy
+    /// and branch like a task, under a limit so the quota lasts.
+    pub fn start_mission(&self, mission: &str, project: Option<&str>) -> Answer {
         self.room_for_a_super()?;
-        self.begin_task(mission, project, Vec::new(), Some(account), true)
+        self.begin_task(mission, project, Vec::new(), Some("antigravity"), true)
     }
 
     fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, mission: bool) -> Answer {
@@ -1137,7 +1133,7 @@ impl Atelier {
         let chosen = account.map(str::to_owned).unwrap_or_else(|| self.config.lock().unwrap()["settings"]["account"].as_str().unwrap_or("claude").to_owned());
         let account = self.account_of(&chosen);
         // The program missing: say so before making a copy.
-        if account.provider == "claude" { self.claude_argv(&[])?; } else { self.gemini_argv(&[])?; }
+        if account.provider == "claude" { self.claude_argv(&[])?; } else { self.agy_argv(&[])?; }
         let repo = self.project_path(&project);
         let ident = new_ident();
         let base = git(&["rev-parse", "HEAD"], &repo)?.trim().to_owned();
@@ -1292,7 +1288,7 @@ impl Atelier {
             "agent_effort" => AGENT_EFFORTS.iter().any(|m| m.0 == value),
             "project" => self.has_project(value),
             "account" => self.accounts().iter().any(|a| a.id == value),
-            "super_account" => self.super_accounts().iter().any(|a| a.id == value),
+            "agy_model" => value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
             "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
             _ => false,
         };
@@ -1450,7 +1446,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task
@@ -1483,6 +1479,10 @@ impl Atelier {
                     let claude = me.config()["claude"].as_str().unwrap_or("").to_owned();
                     if let Some(limits) = claude_info::usage(&claude, &me.paths.usage) {
                         *me.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
+                    }
+                    me.read_agy_usage();
+                    if me.agy_models.lock().unwrap().is_empty() {
+                        me.refresh_models();
                     }
                 }
                 me.wake();
@@ -1547,40 +1547,6 @@ impl Atelier {
             Err(Problem::Bad(text)) => (400, json!({"error": text})),
         }
     }
-}
-
-/// Where Gemini CLI keeps an account's login.
-fn gemini_folder(account: &Account) -> PathBuf {
-    account.home.clone().unwrap_or_else(crate::system::home).join(".gemini")
-}
-
-fn gemini_login(folder: &Path) -> Value {
-    if !folder.join("oauth_creds.json").is_file() {
-        return json!({"connected": false});
-    }
-    let accounts: Value = fs::read_to_string(folder.join("google_accounts.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-    json!({"connected": true, "email": accounts["active"].as_str().unwrap_or("")})
-}
-
-/// What Gemini CLI does itself: forgets the login, and keeps the address among the old ones.
-fn gemini_logout(folder: &Path) -> std::io::Result<()> {
-    let creds = folder.join("oauth_creds.json");
-    if creds.is_file() {
-        fs::remove_file(creds)?;
-    }
-    let path = folder.join("google_accounts.json");
-    if let Some(mut accounts) = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_object) {
-        if let Some(active) = accounts["active"].as_str().map(str::to_owned) {
-            match accounts["old"].as_array_mut() {
-                Some(old) if !old.contains(&json!(active)) => old.push(json!(active)),
-                Some(_) => {}
-                None => accounts["old"] = json!([active]),
-            }
-            accounts["active"] = Value::Null;
-            fs::write(&path, serde_json::to_string_pretty(&accounts).unwrap_or_default())?;
-        }
-    }
-    Ok(())
 }
 
 /// Runs an approved command in a mission's copy: its exit code and the end of its output.

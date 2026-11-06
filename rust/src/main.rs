@@ -21,6 +21,10 @@ use eframe::egui;
 fn main() -> eframe::Result {
     system::forget_parent_session();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--mission-hook") {
+        atelier::antigravity::hook_main(&args);
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--mcp") {
         atelier::mcp::main(&args);
         return Ok(());

@@ -44,9 +44,10 @@ class Handler(BaseHTTPRequestHandler):
         tools = [d.get("name") for t in body.get("tools", []) for d in t.get("functionDeclarations", [])]
         for result in results:
             log({"result_of": result.get("name"), "response": result.get("response")})
-        if state["next"] == 0:
-            log({"tools": tools})
-        if state["next"] < len(script):
+        if tools and state.get("seen") != tools:
+            state["seen"] = tools
+            log({"tools": tools, "model": self.path})
+        if tools and state["next"] < len(script):
             step = script[state["next"]]
             state["next"] += 1
             log({"asks": step})

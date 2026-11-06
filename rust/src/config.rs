@@ -51,12 +51,12 @@ pub fn defaults() -> Value {
     .or_else(|| crate::system::on_path("opencode"))
     .map(|path| path.to_string_lossy().into_owned())
     .unwrap_or_default();
-    // Where npm puts it with Node's installer, then with Node unpacked for one user.
-    let gemini = [("APPDATA", r"npm\gemini.cmd"), ("LOCALAPPDATA", r"Programs\nodejs\gemini.cmd")]
+    // A folder that exists: the desktop app hides new folders of AppData\Local from other programs.
+    let antigravity = [("LOCALAPPDATA", r"Programs\agy\bin\agy.exe"), ("LOCALAPPDATA", r"agy\bin\agy.exe")]
         .into_iter()
         .filter_map(|(folder, file)| std::env::var_os(folder).map(|folder| PathBuf::from(folder).join(file)))
         .find(|path| path.is_file())
-        .or_else(|| crate::system::on_path("gemini"))
+        .or_else(|| crate::system::on_path("agy"))
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
     json!({
@@ -75,11 +75,11 @@ pub fn defaults() -> Value {
         "opencode": opencode,
         "helper_model": "opus",
         "claude": home().join(".local").join("bin").join("claude.exe").to_string_lossy(),
-        "gemini": gemini,
+        "antigravity": antigravity,
         // Extra signed-in accounts, each with a login folder of its own.
         "accounts": [],
         "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude",
-                     "super_account": "gemini", "super_limit": "2"},
+                     "super_limit": "2", "agy_model": ""},
     })
 }
 
@@ -95,15 +95,31 @@ pub fn load(paths: &Paths) -> Value {
         .and_then(|text| serde_json::from_str(&text).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
+    forget_gemini(&mut config);
     merge(&mut config, &defaults());
-    // Saved before Gemini CLI was installed: look for it again.
-    if config["gemini"] == "" {
-        config["gemini"] = defaults()["gemini"].clone();
+    // Saved before Antigravity CLI was installed: look for it again.
+    if config["antigravity"] == "" {
+        config["antigravity"] = defaults()["antigravity"].clone();
     }
     if !path.exists() {
         let _ = write(&path, &config);
     }
     config
+}
+
+/// Gemini CLI stopped serving personal accounts: what a saved file says of it goes.
+fn forget_gemini(config: &mut Value) {
+    let Some(fields) = config.as_object_mut() else { return };
+    fields.remove("gemini");
+    if let Some(accounts) = fields.get_mut("accounts").and_then(Value::as_array_mut) {
+        accounts.retain(|account| account["provider"] != "gemini");
+    }
+    if let Some(settings) = fields.get_mut("settings").and_then(Value::as_object_mut) {
+        settings.remove("super_account");
+        if settings.get("account").and_then(Value::as_str).is_some_and(|account| account.starts_with("gemini")) {
+            settings.insert("account".to_owned(), json!("antigravity"));
+        }
+    }
 }
 
 fn merge(config: &mut Value, defaults: &Value) {
@@ -147,6 +163,20 @@ pub fn write(path: &Path, value: &Value) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_a_saved_file_says_of_gemini_goes() {
+        let mut config = json!({"gemini": "C:/old/gemini.cmd",
+                                "accounts": [{"id": "gemini-1", "provider": "gemini"}, {"id": "claude-1", "provider": "claude"}],
+                                "settings": {"account": "gemini-1", "super_account": "gemini", "agent_effort": "low"}});
+        forget_gemini(&mut config);
+        assert!(config.get("gemini").is_none());
+        assert_eq!(config["accounts"], json!([{"id": "claude-1", "provider": "claude"}]));
+        assert_eq!(config["settings"], json!({"account": "antigravity", "agent_effort": "low"}));
+        let mut other = json!({"settings": {"account": "claude"}});
+        forget_gemini(&mut other);
+        assert_eq!(other["settings"]["account"], "claude", "another choice stays");
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {

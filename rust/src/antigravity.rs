@@ -1,0 +1,161 @@
+//! What the Ai-telier knows of Antigravity CLI: its models, its quota, and the
+//! rules a super agent's mission runs under.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+use crate::system::quiet;
+
+/// What a mission does without asking anyone, besides reading and editing in its copy.
+const MISSION_COMMANDS: [&str; 6] = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
+/// Refused in every mode, whatever else allows them.
+const MISSION_DENIED: [&str; 11] = ["git push", "git merge", "git rebase", "git reset", "git clean", "git checkout", "git switch",
+                                    "git worktree", "git remote", "git config", "rm"];
+/// In a line of shell, these run or write something the start of the line does not say.
+const NOT_PLAIN: &str = ";&|`$<>\r\n";
+const ASK_INSTEAD: &str = "Not allowed directly. Use the ask_chief tool with this exact command and your reason.";
+
+/// One line of `agy models`: "gemini-4-argon-medium\tGemini 4 Argon (Medium)".
+pub fn parse_models(text: &str) -> Vec<Value> {
+    text.lines().filter_map(|line| {
+        let (id, label) = line.split_once('\t')?;
+        let (name, effort) = match label.trim().rsplit_once(" (") {
+            Some((name, effort)) => (name, effort.trim_end_matches(')').to_lowercase()),
+            None => (label.trim(), String::new()),
+        };
+        Some(json!({"id": id.trim(), "name": name, "effort": effort}))
+    }).collect()
+}
+
+pub fn models(agy: &str) -> Vec<Value> {
+    if !Path::new(agy).is_file() {
+        return Vec::new();
+    }
+    let Ok(done) = quiet(agy).arg("models").stdin(Stdio::null()).output() else { return Vec::new() };
+    parse_models(&String::from_utf8_lossy(&done.stdout))
+}
+
+/// One line of `agy -p /usage`: "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-13T22:55:33Z".
+/// It says what remains; the window shows what is used, as it does for Claude.
+pub fn parse_usage(text: &str) -> Vec<Value> {
+    text.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [group, name, remaining, resets] = fields.as_slice() else { return None };
+        let remaining: f64 = remaining.trim().strip_suffix('%')?.parse().ok()?;
+        let lower = name.to_lowercase();
+        let window = if lower.contains("five hour") { "5 h" } else if lower.contains("week") { "sem." } else { name };
+        let group = group.trim().trim_end_matches(" Models").trim_end_matches(" models").replace(" and ", "/");
+        Some(json!({"group": group.strip_prefix("Gemini 4 ").unwrap_or(&group), "window": window,
+                    "used": 100.0 - remaining, "resets": resets.trim().replace('T', " ").replace('Z', " UTC")}))
+    }).collect()
+}
+
+/// The quota, without using any: a sign-in that Google really accepts.
+pub fn usage(agy: &str, folder: &Path) -> Vec<Value> {
+    if !Path::new(agy).is_file() || std::fs::create_dir_all(folder).is_err() {
+        return Vec::new();
+    }
+    let Ok(done) = quiet(agy).args(["-p", "/usage"]).current_dir(folder).stdin(Stdio::null()).output() else { return Vec::new() };
+    parse_usage(&String::from_utf8_lossy(&done.stdout))
+}
+
+/// The settings a mission starts with. Everything not allowed here asks, so
+/// without the hook below a command waits for the player: it never just runs.
+pub fn mission_settings(test: &[String]) -> Value {
+    let mut allow: Vec<String> = MISSION_COMMANDS.iter().map(|c| format!("command({c})")).collect();
+    if !test.is_empty() {
+        allow.push(format!("command({})", test.join(" ")));
+        if test[0] == "bash" && test.len() > 1 {
+            allow.push(format!("command({})", test[1..].join(" "))); // the same script, started directly
+        }
+    }
+    for tool in crate::mcp::AGENT_TOOLS.iter().chain(&["ask_chief"]) {
+        allow.push(format!("mcp(atelier/{tool})"));
+    }
+    let deny: Vec<String> = MISSION_DENIED.iter().map(|c| format!("command({c})")).collect();
+    json!({"permissions": {"allow": allow, "deny": deny}, "artifactReviewPolicy": "always-proceed"})
+}
+
+/// The hook's answer for one command: only a plain allowed command goes on, the
+/// others go to the chief. It never allows what the settings do not.
+pub fn hook_answer(input: &Value, settings: &Value) -> Value {
+    let command = input["toolCall"]["args"]["CommandLine"].as_str().unwrap_or("").trim();
+    let allowed = settings["permissions"]["allow"].as_array().into_iter().flatten()
+        .filter_map(|rule| rule.as_str()?.strip_prefix("command(")?.strip_suffix(')'))
+        .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
+    if allowed && !command.contains(|c| NOT_PLAIN.contains(c)) {
+        return json!({"decision": "allow"});
+    }
+    json!({"decision": "deny", "reason": ASK_INSTEAD})
+}
+
+/// `Ai-telier.exe --mission-hook <settings file>`, started by Antigravity CLI before each command.
+pub fn hook_main(args: &[String]) {
+    let path = args.iter().position(|a| a == "--mission-hook").and_then(|at| args.get(at + 1));
+    let settings: Value = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+    let mut text = String::new();
+    let _ = std::io::stdin().read_to_string(&mut text);
+    let input: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    println!("{}", hook_answer(&input, &settings));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(line: &str) -> Value {
+        json!({"toolCall": {"name": "run_command", "args": {"CommandLine": line}}})
+    }
+
+    #[test]
+    fn the_models_as_listed() {
+        let models = parse_models("Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\nnope\tNo effort\n");
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0], json!({"id": "gemini-4-argon-medium", "name": "Gemini 4 Argon", "effort": "medium"}));
+        assert_eq!(models[1]["name"], "GPT-OSS 120B");
+        assert_eq!(models[2]["effort"], "");
+    }
+
+    #[test]
+    fn the_quota_as_listed() {
+        let usage = parse_usage("Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-13T22:55:33Z\nGemini Models\tFive Hour Limit Remaining\t75%\t2026-11-07T03:55:33Z\nClaude and GPT models\tWeekly Limit Remaining\t40%\t2026-11-13T23:00:49Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t10%\t2026-11-13T23:00:49Z\nnot signed in\nbad\tline\tx%\ty\n");
+        assert_eq!(usage.len(), 4);
+        assert_eq!(usage[0], json!({"group": "Gemini", "window": "sem.", "used": 0.0, "resets": "2026-11-13 22:55:33 UTC"}));
+        assert_eq!(usage[1]["window"], "5 h");
+        assert_eq!(usage[1]["used"], 25.0);
+        assert_eq!(usage[2]["group"], "Claude/GPT");
+        assert_eq!(usage[3]["group"], "Argon");
+        assert_eq!(usage[3]["used"], 90.0);
+    }
+
+    #[test]
+    fn a_mission_is_allowed_little_and_nothing_wide() {
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        let allow = settings["permissions"]["allow"].to_string();
+        assert!(allow.contains("command(bash ./tools/test.sh)") && allow.contains("command(./tools/test.sh)") && allow.contains("mcp(atelier/ask_chief)"));
+        assert!(!allow.contains("(*)") && !allow.contains("git push"), "{allow}");
+        let deny = settings["permissions"]["deny"].to_string();
+        assert!(deny.contains("command(git push)") && deny.contains("command(rm)"));
+        assert!(settings.get("toolPermission").is_none(), "the prompts stay for what is not allowed");
+        assert!(!mission_settings(&[])["permissions"]["allow"].to_string().contains("command()"), "no test command, no empty prefix");
+    }
+
+    #[test]
+    fn the_hook_lets_only_plain_allowed_commands_through() {
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        for line in ["git status", "git diff --stat", "git commit -m done", "bash ./tools/test.sh", "./tools/test.sh --fast"] {
+            assert_eq!(hook_answer(&command(line), &settings)["decision"], "allow", "{line}");
+        }
+        for line in ["git push origin main", "git statusx", "git status; rm x", "git status && rm x", "git status | sh", "git status > out", "git log $(rm x)", "git log `rm x`",
+                     "git status\nrm x", "echo hi", "", "git commit -m \"a\"; curl x"] {
+            let answer = hook_answer(&command(line), &settings);
+            assert_eq!(answer["decision"], "deny", "{line}");
+            assert!(answer["reason"].as_str().unwrap().contains("ask_chief"));
+        }
+        assert_eq!(hook_answer(&Value::Null, &settings)["decision"], "deny", "no answer it cannot read");
+        assert_eq!(hook_answer(&command("git status"), &Value::Null)["decision"], "deny", "no settings, nothing allowed");
+    }
+}

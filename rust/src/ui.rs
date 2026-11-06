@@ -42,7 +42,7 @@ enum Dialog {
     None,
     NewAgent { project: String, title: String, task: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
-    NewMission { project: String, account: String, mission: String },
+    NewMission { project: String, mission: String },
     AddProject { path: String, name: String, named: bool, test: String, roblox: bool },
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
@@ -231,7 +231,12 @@ impl App {
         });
         self.logins_read_at = logins_read_at;
         ui.separator();
-        let footer = 134.0;
+        let quota_groups = self.state["agy_usage"].as_array().map_or(0, |usage| {
+            let mut groups: Vec<&str> = usage.iter().filter_map(|l| l["group"].as_str()).collect();
+            groups.dedup();
+            groups.len()
+        });
+        let footer = 134.0 + 15.0 * quota_groups as f32;
         egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
             match self.tab {
                 Tab::Work => self.work_tab(ui),
@@ -270,6 +275,9 @@ impl App {
                     }
                 });
             }
+            if chosen == "antigravity" {
+                self.agy_pickers(ui, &settings, "session");
+            }
             if wide(ui, "Nouvelle tâche") {
                 self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
             }
@@ -280,7 +288,7 @@ impl App {
                 }
             }
             if wide(ui, "Ajouter un compte") {
-                self.dialog = Dialog::AddAccount { name: String::new(), provider: "gemini".to_owned() };
+                self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
             }
             let selected = self.atelier.accounts().into_iter().find(|a| a.id == chosen && a.home.is_some());
             if let Some(account) = selected {
@@ -296,15 +304,8 @@ impl App {
         });
         card(ui, |ui| {
             ui.strong("Super agents");
-            ui.weak("Gemini CLI sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
-            let accounts: Vec<(String, String)> = self.atelier.super_accounts().into_iter().map(|a| (a.id, a.name)).collect();
-            let chosen = settings["super_account"].as_str().unwrap_or("gemini").to_owned();
-            ui.horizontal(|ui| {
-                ui.label("Compte");
-                if let Some(value) = pick(ui, "super_account", &chosen, &accounts) {
-                    self.setting("super_account", &value);
-                }
-            });
+            ui.weak("Antigravity sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
+            self.agy_pickers(ui, &settings, "super");
             let limits: Vec<(String, String)> = SUPER_LIMITS.iter().map(|limit| (limit.to_string(), limit.to_string())).collect();
             ui.horizontal(|ui| {
                 ui.label("À la fois, au plus");
@@ -320,7 +321,7 @@ impl App {
                 ui.colored_label(WAIT, text);
             }
             if wide(ui, "Nouvelle mission") {
-                self.dialog = Dialog::NewMission { project: self.current_project(), account: chosen.clone(), mission: String::new() };
+                self.dialog = Dialog::NewMission { project: self.current_project(), mission: String::new() };
             }
         });
         card(ui, |ui| {
@@ -520,9 +521,71 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_secs(3));
     }
 
+    /// Model and effort of Antigravity's sessions, as `agy models` lists them.
+    fn agy_pickers(&mut self, ui: &mut egui::Ui, settings: &Value, place: &str) {
+        let models = self.state["agy_models"].as_array().cloned().unwrap_or_default();
+        let current = settings["agy_model"].as_str().unwrap_or("").to_owned();
+        let name_of = |model: &Value| model["name"].as_str().unwrap_or("").to_owned();
+        let found = models.iter().find(|m| m["id"] == current.as_str());
+        let name = found.map(name_of).unwrap_or_else(|| current.clone());
+        let effort = found.and_then(|m| m["effort"].as_str()).unwrap_or("").to_owned();
+        let mut names = vec![(String::new(), "par défaut".to_owned())];
+        for model in &models {
+            if !names.iter().any(|n| n.0 == name_of(model)) {
+                names.push((name_of(model), name_of(model)));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Modèle");
+            if let Some(chosen) = pick(ui, &format!("{place}-agy-model"), &name, &names) {
+                let same = |m: &&Value| name_of(m) == chosen;
+                let id = models.iter().filter(same).find(|m| m["effort"] == effort.as_str())
+                    .or_else(|| models.iter().filter(same).find(|m| m["effort"] == "medium"))
+                    .or_else(|| models.iter().find(same))
+                    .and_then(|m| m["id"].as_str()).unwrap_or("").to_owned();
+                self.setting("agy_model", &id);
+            }
+        });
+        let efforts: Vec<(String, String)> = models.iter().filter(|m| name_of(m) == name).filter_map(|m| {
+            let label = match m["effort"].as_str()? { "low" => "faible", "medium" => "moyen", "high" => "élevé", other => other };
+            Some((m["id"].as_str()?.to_owned(), label.to_owned()))
+        }).collect();
+        if efforts.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label("Effort");
+                if let Some(id) = pick(ui, &format!("{place}-agy-effort"), &current, &efforts) {
+                    self.setting("agy_model", &id);
+                }
+            });
+        }
+    }
+
+    /// What is used of Antigravity's quota, one line per group of models.
+    fn agy_quota(&mut self, ui: &mut egui::Ui) {
+        let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
+        let mut groups: Vec<&str> = Vec::new();
+        for limit in &usage {
+            let group = limit["group"].as_str().unwrap_or("");
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        for group in groups.into_iter().rev() {
+            let limits: Vec<&Value> = usage.iter().filter(|l| l["group"] == group).collect();
+            let parts: Vec<String> = limits.iter().map(|l| format!("{} {} %", l["window"].as_str().unwrap_or(""), l["used"].as_f64().unwrap_or(0.0))).collect();
+            let worst = limits.iter().map(|l| l["used"].as_f64().unwrap_or(0.0)).fold(0.0, f64::max);
+            let colour = if worst >= 90.0 { BAD } else if worst >= 70.0 { WAIT } else { OK };
+            let hover = limits.iter().map(|l| format!("{} : repart le {}", l["window"].as_str().unwrap_or(""), l["resets"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
+            let label = egui::Label::new(RichText::new(format!("{group} : {}", parts.join(" · "))).small().color(colour)).truncate().sense(Sense::click());
+            if ui.add(label).on_hover_text(hover).clicked() {
+                self.atelier.refresh_usage();
+            }
+        }
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         // While the tab is open, a login finished in a panel shows by itself.
-        if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+        if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 15) {
             self.logins_read_at = Some(Instant::now());
             let atelier = self.atelier.clone();
             std::thread::spawn(move || atelier.refresh_logins());
@@ -534,6 +597,9 @@ impl App {
         for (account, login) in self.atelier.logins() {
             card(ui, |ui| {
                 ui.strong(&account.name);
+                if account.provider == "antigravity" {
+                    ui.weak("Un seul compte Google à la fois sur ce PC.");
+                }
                 match login["connected"].as_bool() {
                     None => { ui.weak("Vérification…"); }
                     Some(false) => { ui.weak("Pas connecté"); }
@@ -547,7 +613,7 @@ impl App {
                         let warning = if account.home.is_some() { String::new() } else if account.provider == "claude" {
                             " Claude Code sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
                         } else {
-                            " Gemini CLI sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
+                            " Antigravity sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
                         };
                         let ident = account.id.clone();
                         self.dialog = Dialog::Confirm {
@@ -564,7 +630,7 @@ impl App {
             });
         }
         if wide(ui, "Ajouter un compte") {
-            self.dialog = Dialog::AddAccount { name: String::new(), provider: "gemini".to_owned() };
+            self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
         }
     }
 
@@ -614,6 +680,7 @@ impl App {
                     }
                 });
             });
+            self.agy_quota(ui);
             if let Some(load) = self.state["processor"].as_f64() {
                 ui.small(format!("Processeur {load} %"));
             }
@@ -646,7 +713,7 @@ impl App {
         let count = terminals.len() + agents.len();
         if count == 0 {
             ui.centered_and_justified(|ui| {
-                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvelle mission » : un super agent Gemini, sur une mission.
+                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvelle mission » : un super agent Antigravity, sur une mission.
 « Nouvel agent » : un agent local, gratuit, pour une petite tâche.");
             });
             return;
@@ -910,27 +977,21 @@ impl App {
                         }
                     });
                 }
-                Dialog::NewMission { project, account, mission } => {
+                Dialog::NewMission { project, mission } => {
                     ui.heading("Nouvelle mission");
-                    ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il te demande ton accord dans son panneau avant d'agir.");
-                    let who: Vec<(String, String)> = self.atelier.super_accounts().into_iter().map(|a| (a.id, a.name)).collect();
-                    ui.horizontal(|ui| {
-                        if let Some(value) = pick(ui, "mission-project", project, &projects) {
-                            *project = value;
-                        }
-                        if let Some(value) = pick(ui, "mission-account", account, &who) {
-                            *account = value;
-                        }
-                    });
+                    ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il modifie sa copie et lance les tests seul ; pour le reste, il demande au chef.");
+                    if let Some(value) = pick(ui, "mission-project", project, &projects) {
+                        *project = value;
+                    }
                     ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("La fiche de mission : le but, les fichiers, ce qu'il ne faut pas toucher."));
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
                         if ui.button("Lancer").clicked() {
-                            let (mission, project, account) = (mission.clone(), project.clone(), account.clone());
+                            let (mission, project) = (mission.clone(), project.clone());
                             self.in_background(ctx, move |atelier| {
-                                atelier.start_mission(&mission, Some(&project), &account).map(|_| ()).map_err(|p| p.to_string())
+                                atelier.start_mission(&mission, Some(&project)).map(|_| ()).map_err(|p| p.to_string())
                             });
                             keep = false;
                         }
@@ -1002,9 +1063,7 @@ impl App {
                         ui.label("Nom");
                         ui.text_edit_singleline(name);
                     });
-                    if let Some(value) = pick(ui, "provider", provider, &owned(&[("claude", "Claude Code"), ("gemini", "Gemini CLI")])) {
-                        *provider = value;
-                    }
+                    ui.weak("Antigravity ne garde qu'un seul compte Google à la fois sur ce PC : ceci ajoute un compte Claude.");
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;

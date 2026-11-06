@@ -118,7 +118,7 @@ pub struct Spec {
     pub argv: Vec<String>,
     pub folder: PathBuf,
     pub env: HashMap<String, String>,
-    pub kind: String, // claude, gemini, shell
+    pub kind: String, // claude, antigravity, shell, login
     pub task: Option<String>,
     pub model: String,
     pub effort: String,

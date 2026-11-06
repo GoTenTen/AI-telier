@@ -3,7 +3,7 @@
 > **Version Rust, sans navigateur** : le dossier `rust/` contient l'app native
 > (un seul `Ai-telier.exe`, environ 100 Mo de mémoire avec deux terminaux, contre
 > environ 700 Mo pour la version Python et sa fenêtre Edge). Elle fait tout ce
-> que décrit ce fichier, gère Claude Code et Gemini CLI, et plusieurs comptes.
+> que décrit ce fichier, gère Claude Code et Antigravity CLI, et plusieurs comptes.
 > Compiler : `cd rust && cargo build --release`. Tests : `cargo test`, et le
 > vrai essai de bout en bout : `cargo test --test real -- --ignored --nocapture`.
 > Ses données sont dans `.atelierpp` du profil ; au premier lancement elle

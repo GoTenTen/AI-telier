@@ -1,5 +1,5 @@
 //! The whole Atelier, without its window: real git, real consoles, real HTTP
-//! and MCP, with stand-ins for OpenCode, Claude Code and Gemini CLI.
+//! and MCP, with stand-ins for OpenCode, Claude Code and Antigravity CLI.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ impl World {
         let mut stored = json!({
             "projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
             "claude": fake_cli.to_string_lossy(),
-            "gemini": fake_cli.to_string_lossy(),
+            "antigravity": fake_cli.to_string_lossy(),
         });
         for (key, value) in extra.as_object().into_iter().flatten() {
             stored[key] = value.clone();
@@ -487,35 +487,37 @@ fn task_changes_show_commits_and_new_files() {
     assert_eq!((view["commits"].as_i64(), view["changes"].as_i64()), (Some(1), Some(1)));
 }
 
+fn prompt_of(run: &Value) -> String {
+    let argv = run["argv"].as_array().unwrap();
+    let at = argv.iter().position(|a| a == "-i").expect("a first message");
+    argv[at + 1].as_str().unwrap().to_owned()
+}
+
 #[test]
-fn gemini_gets_its_task_through_a_file_and_its_tools_out_of_git() {
+fn antigravity_gets_its_task_and_its_tools_out_of_git() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let task = world.atelier.start_task("Fix & test | this", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
-    assert_eq!(task["account"], "gemini");
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Fix & test | this", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
+    assert_eq!(task["account"], "antigravity");
     let runs = world.wait_cli_runs(1);
-    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    let at = argv.iter().position(|a| *a == "-i").unwrap();
-    assert!(!argv[at + 1].contains('&'), "cmd.exe never sees the task's text: {}", argv[at + 1]);
-    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
-    let written = fs::read_to_string(prompt).unwrap();
+    let written = prompt_of(&runs[0]);
     assert!(written.contains("Fix & test | this") && written.contains("spawn_agent"));
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
-    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
+    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
     assert_eq!(settings["mcpServers"]["atelier"]["args"][0], "--mcp");
     assert_eq!(git(&["status", "--porcelain"], &copy).unwrap().trim(), "", "nothing to commit by mistake");
     world.atelier.close_terminal(task["terminal"].as_str().unwrap());
     world.atelier.resume_task(task["id"].as_str().unwrap()).unwrap();
     let runs = world.wait_cli_runs(2);
-    assert!(runs[1]["argv"].to_string().contains("\"--resume\",\"latest\""));
+    assert!(runs[1]["argv"].to_string().contains("--continue") && !runs[1]["argv"].to_string().contains("\"-i\""));
 }
 
 #[test]
-fn gemini_missing_says_so_before_making_a_copy() {
+fn antigravity_missing_says_so_before_making_a_copy() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
-    let refused = world.atelier.start_task("x", Some("Demo"), Vec::new(), Some("gemini")).unwrap_err();
-    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
+    let refused = world.atelier.start_task("x", Some("Demo"), Vec::new(), Some("antigravity")).unwrap_err();
+    assert!(refused.to_string().contains("Antigravity n'est pas installé"));
     assert_eq!(branches(&world.repo).trim(), "");
 }
 
@@ -525,9 +527,9 @@ fn each_account_logs_in_from_its_own_folder() {
     let world = World::new(json!({}));
     let atelier = &world.atelier;
     assert_eq!(atelier.accounts().len(), 2);
-    let second = atelier.add_account("Mon second", "gemini").unwrap();
+    let second = atelier.add_account("Mon second", "claude").unwrap();
     assert!(second.home.as_ref().unwrap().is_dir());
-    assert!(atelier.add_account("Mon second", "gemini").is_err(), "the same name twice");
+    assert!(atelier.add_account("Mon second", "claude").is_err(), "the same name twice");
     assert!(atelier.add_account("x", "codex").is_err());
     assert!(atelier.add_account("", "claude").is_err());
     let claude = atelier.add_account("Claude bis", "claude").unwrap();
@@ -538,7 +540,7 @@ fn each_account_logs_in_from_its_own_folder() {
     atelier.open_free_session("claude").unwrap();
     assert_eq!(world.wait_cli_runs(2)[1]["home"], Value::Null, "the usual account: the usual login");
     let task = atelier.start_task("t", Some("Demo"), Vec::new(), Some(&second.id)).unwrap();
-    assert_eq!(world.wait_cli_runs(3)[2]["gemini_home"].as_str().map(PathBuf::from), second.home);
+    assert_eq!(world.wait_cli_runs(3)[2]["home"].as_str().map(PathBuf::from), second.home);
     assert!(atelier.remove_account(&second.id).is_err(), "its tasks first");
     atelier.discard_task(task["id"].as_str().unwrap()).unwrap();
     let home = second.home.clone().unwrap();
@@ -718,16 +720,13 @@ fn asking_claude_uses_the_real_path_with_a_stand_in() {
 #[test]
 fn a_mission_gets_its_rules_and_its_own_branch() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = world.atelier.start_mission("Build the shop & its tests", Some("Demo"), "gemini").unwrap();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = world.atelier.start_mission("Build the shop & its tests", Some("Demo")).unwrap();
     assert_eq!(mission["super"], true);
-    assert_eq!(mission["account"], "gemini");
+    assert_eq!(mission["account"], "antigravity");
     let runs = world.wait_cli_runs(1);
-    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    assert!(!argv.iter().any(|a| *a == "--yolo" || *a == "-y" || *a == "--approval-mode"), "the player keeps the approvals: {argv:?}");
-    let at = argv.iter().position(|a| *a == "-i").unwrap();
-    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
-    let written = fs::read_to_string(prompt).unwrap();
+    assert!(!runs[0]["argv"].to_string().contains("--dangerously-skip-permissions"), "the prompts stay for what is not allowed");
+    let written = prompt_of(&runs[0]);
     assert!(written.contains("Build the shop & its tests"));
     assert!(written.contains("super agent") && written.contains("merge nothing") && written.contains("one single report"));
     assert!(branches(&world.repo).contains(mission["branch"].as_str().unwrap()));
@@ -736,40 +735,37 @@ fn a_mission_gets_its_rules_and_its_own_branch() {
 #[test]
 fn a_plain_task_has_no_mission_rules_and_does_not_count() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let task = world.atelier.start_task("A plain task", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("A plain task", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
     assert_eq!(task["super"], false);
     assert_eq!(world.atelier.supers_running(), 0);
     let runs = world.wait_cli_runs(1);
-    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    let at = argv.iter().position(|a| *a == "-i").unwrap();
-    let prompt = argv[at + 1].strip_prefix("Read the file ").unwrap().strip_suffix(" and do the task it describes.").unwrap();
-    assert!(!fs::read_to_string(prompt).unwrap().contains("super agent"));
+    assert!(!prompt_of(&runs[0]).contains("super agent"));
 }
 
 #[test]
 fn the_limit_of_super_agents_holds_for_starts_and_resumes() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let atelier = &world.atelier;
     assert_eq!(atelier.super_limit(), 2, "2 unless the player says otherwise");
-    let first = atelier.start_mission("One", Some("Demo"), "gemini").unwrap();
-    atelier.start_mission("Two", Some("Demo"), "gemini").unwrap();
+    let first = atelier.start_mission("One", Some("Demo")).unwrap();
+    atelier.start_mission("Two", Some("Demo")).unwrap();
     let before = branches(&world.repo);
-    let refused = atelier.start_mission("Three", Some("Demo"), "gemini").unwrap_err();
+    let refused = atelier.start_mission("Three", Some("Demo")).unwrap_err();
     assert!(refused.to_string().contains("Déjà 2 super agents"), "{refused}");
     assert_eq!(branches(&world.repo), before, "no copy for a refused mission");
 
     // A pause frees a place, and taking it back needs one.
     atelier.close_terminal(first["terminal"].as_str().unwrap());
     assert_eq!(atelier.supers_running(), 1);
-    let third = atelier.start_mission("Three", Some("Demo"), "gemini").unwrap();
+    let third = atelier.start_mission("Three", Some("Demo")).unwrap();
     assert!(atelier.resume_task(first["id"].as_str().unwrap()).is_err(), "full again");
 
     atelier.change_setting("super_limit", "3").unwrap();
     atelier.resume_task(first["id"].as_str().unwrap()).unwrap();
     assert_eq!(atelier.supers_running(), 3);
-    assert!(atelier.start_mission("Four", Some("Demo"), "gemini").is_err(), "3 is the most");
+    assert!(atelier.start_mission("Four", Some("Demo")).is_err(), "3 is the most");
     assert!(atelier.change_setting("super_limit", "4").is_err());
     assert!(atelier.change_setting("super_limit", "1").is_err());
     atelier.close_terminal(third["terminal"].as_str().unwrap());
@@ -777,32 +773,27 @@ fn the_limit_of_super_agents_holds_for_starts_and_resumes() {
 }
 
 #[test]
-fn a_super_agent_needs_a_gemini_account() {
+fn antigravity_has_one_account_and_the_rest_refuses_nonsense() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let atelier = &world.atelier;
-    assert!(atelier.start_mission("x", Some("Demo"), "claude").is_err());
-    assert!(atelier.start_mission("x", Some("Demo"), "nobody").is_err());
-    assert!(atelier.start_mission("  ", Some("Demo"), "gemini").is_err());
+    assert!(atelier.start_mission("  ", Some("Demo")).is_err());
     assert_eq!(branches(&world.repo).trim(), "");
-    assert!(atelier.change_setting("super_account", "claude").is_err());
-
-    let second = atelier.add_account("Mon second", "gemini").unwrap();
-    let other = atelier.add_account("Autre Claude", "claude").unwrap();
-    let names: Vec<String> = atelier.super_accounts().into_iter().map(|a| a.id).collect();
-    assert_eq!(names, vec!["gemini".to_owned(), second.id.clone()], "only Gemini's accounts");
-    assert!(!names.contains(&other.id));
-    atelier.change_setting("super_account", &second.id).unwrap();
-    atelier.remove_account(&second.id).unwrap();
-    assert_eq!(atelier.config()["settings"]["super_account"], "gemini", "back to the one always there");
+    let refused = atelier.add_account("Second", "antigravity").unwrap_err();
+    assert!(refused.to_string().contains("un seul compte Google"), "{refused}");
+    assert!(atelier.add_account("Second", "gemini").is_err(), "no such program any more");
+    assert_eq!(atelier.accounts().len(), 2);
+    assert!(atelier.change_setting("agy_model", "gemini-4-argon-low").is_ok());
+    assert!(atelier.change_setting("agy_model", "").is_ok(), "its own default");
+    assert!(atelier.change_setting("agy_model", "x\" --dangerously-skip-permissions").is_err(), "a model and nothing else");
 }
 
 #[test]
-fn a_missing_gemini_refuses_a_mission_before_any_copy() {
+fn a_missing_antigravity_refuses_a_mission_before_any_copy() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
-    let refused = world.atelier.start_mission("x", Some("Demo"), "gemini").unwrap_err();
-    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
+    let refused = world.atelier.start_mission("x", Some("Demo")).unwrap_err();
+    assert!(refused.to_string().contains("Antigravity n'est pas installé"));
     assert_eq!(branches(&world.repo).trim(), "");
 }
 
@@ -822,8 +813,8 @@ fn the_processor_is_read_and_reported() {
     assert!((0.0..=100.0).contains(&load), "{load}");
 }
 
-fn mission_with_gemini(world: &World) -> Value {
-    world.atelier.start_mission("Build the shop", Some("Demo"), "gemini").unwrap()
+fn a_mission(world: &World) -> Value {
+    world.atelier.start_mission("Build the shop", Some("Demo")).unwrap()
 }
 
 fn wait_request(world: &World, ident: &str, wanted: &str) -> Value {
@@ -840,46 +831,90 @@ fn wait_request(world: &World, ident: &str, wanted: &str) -> Value {
 #[test]
 fn a_mission_starts_under_its_rules_and_with_its_tool() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = mission_with_gemini(&world);
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
     let runs = world.wait_cli_runs(1);
     let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    let at = argv.iter().position(|a| *a == "--policy").expect("the rules are given to Gemini");
-    let rules = fs::read_to_string(argv[at + 1]).unwrap();
-    assert!(rules.contains("\"git commit\"") && rules.contains("ask_chief"));
-    assert!(!argv.contains(&"--yolo") && !argv.contains(&"--approval-mode"));
+    let at = argv.iter().position(|a| *a == "--settings").expect("the rules are given to it");
+    let rules: Value = serde_json::from_str(&fs::read_to_string(argv[at + 1]).unwrap()).unwrap();
+    assert!(rules["permissions"]["allow"].to_string().contains("mcp(atelier/ask_chief)"));
+    assert!(rules["permissions"]["deny"].to_string().contains("command(git push)"));
+    assert!(argv.windows(2).any(|pair| pair == ["--mode", "accept-edits"]));
+    assert!(!argv.contains(&"--dangerously-skip-permissions"));
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
-    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
-    assert!(settings["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+    let tools: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
+    assert!(tools["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+    let hooks = fs::read_to_string(copy.join(".agents").join("hooks.json")).unwrap();
+    assert!(hooks.contains("guard.cmd") && hooks.contains("run_command"), "{hooks}");
+    let guard = fs::read_to_string(copy.join(".agents").join("guard.cmd")).unwrap();
+    assert!(guard.contains("--mission-hook") && guard.contains(argv[at + 1]), "{guard}");
+    assert_eq!(git(&["status", "--porcelain"], &copy).unwrap().trim(), "", "nothing to commit by mistake");
 
     // A pause and a resume keep them.
     world.atelier.close_terminal(mission["terminal"].as_str().unwrap());
     world.atelier.resume_task(mission["id"].as_str().unwrap()).unwrap();
-    assert!(world.wait_cli_runs(2)[1]["argv"].to_string().contains("--policy"));
+    assert!(world.wait_cli_runs(2)[1]["argv"].to_string().contains("--settings"));
 }
 
 #[test]
-fn a_plain_gemini_task_gets_neither_rules_nor_chief() {
+fn a_plain_antigravity_task_gets_neither_rules_nor_chief() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let task = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
     let runs = world.wait_cli_runs(1);
-    assert!(!runs[0]["argv"].to_string().contains("--policy"));
+    assert!(!runs[0]["argv"].to_string().contains("--settings"));
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
-    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
-    assert!(!settings["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+    let tools: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
+    assert!(!tools["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+    assert!(!copy.join(".agents").join("hooks.json").exists());
     assert!(world.atelier.ask_chief(task["id"].as_str().unwrap(), "echo hi", "x").is_err());
 }
 
 #[test]
-fn the_rules_name_the_projects_tests() {
-    let rules = atelier::atelier::mission_policy(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
-    assert!(rules.contains("\"bash ./tools/test.sh\"") && rules.contains("\"./tools/test.sh\""));
-    assert!(rules.contains("commandRegex = \".*\"\ndecision = \"deny\""), "everything else is refused");
-    assert!(!rules.contains("git push") && !rules.contains("yolo"));
-    let quoted = atelier::atelier::mission_policy(&["run \"it\"".to_owned()]);
-    assert!(quoted.contains("\"run \\\"it\\\"\""), "{quoted}");
-    assert!(!atelier::atelier::mission_policy(&[]).contains("\"\""), "no test command, no empty prefix that would allow everything");
+fn the_chosen_model_goes_to_its_sessions() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    world.atelier.open_free_session("antigravity").unwrap();
+    assert!(!world.wait_cli_runs(1)[0]["argv"].to_string().contains("--model"), "its own default");
+    world.atelier.change_setting("agy_model", "gemini-3.8-flash-high").unwrap();
+    world.atelier.open_free_session("antigravity").unwrap();
+    a_mission(&world);
+    let runs = world.wait_cli_runs(3);
+    for run in &runs[1..] {
+        assert!(run["argv"].to_string().contains("\"--model\",\"gemini-3.8-flash-high\""), "{run}");
+    }
+    assert!(!runs[1]["argv"].to_string().contains("--continue"));
+}
+
+#[test]
+fn its_quota_and_models_come_from_the_program() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    world.atelier.refresh_models();
+    let state = world.atelier.state();
+    assert_eq!(state["agy_models"].as_array().unwrap().len(), 4);
+    assert_eq!(state["agy_models"][0]["effort"], "low");
+    assert_eq!(login_of(&world, "antigravity")["connected"], false, "no quota, no sign-in");
+    let marker = format!("{}.agy", world.cli_log.display());
+    fs::write(&marker, "x").unwrap();
+    assert_eq!(login_of(&world, "antigravity")["connected"], true);
+    let usage = world.atelier.state()["agy_usage"].clone();
+    assert_eq!(usage[0]["group"], "Gemini");
+    assert_eq!(usage[0]["used"], 20.0, "what is used, from what remains");
+    assert_eq!(usage[1]["used"], 75.0);
+    world.atelier.logout("antigravity").unwrap();
+    assert!(!PathBuf::from(&marker).exists());
+    assert_eq!(world.atelier.logins().iter().find(|(a, _)| a.id == "antigravity").unwrap().1["connected"], false);
+    assert_eq!(world.atelier.state()["agy_usage"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn a_task_from_gemini_cli_goes_on_with_antigravity() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Old", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    assert_eq!(task["account"], "antigravity");
+    assert!(world.wait_cli_runs(1)[0]["argv"].to_string().contains("\"-i\""));
 }
 
 #[test]
@@ -898,10 +933,10 @@ fn what_a_chief_can_never_approve() {
 #[test]
 fn a_request_goes_to_the_chief_and_a_yes_runs_it_in_the_mission_copy() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let chief = world.atelier.open_free_session("claude").unwrap();
     let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
-    let mission = mission_with_gemini(&world);
+    let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap();
     let asked = world.atelier.ask_chief(task, "echo hello > asked.txt; echo printed", "the mission needs it").unwrap();
     assert_eq!(asked["status"], "waiting");
@@ -939,8 +974,8 @@ fn a_request_goes_to_the_chief_and_a_yes_runs_it_in_the_mission_copy() {
 #[test]
 fn a_no_is_explained_and_runs_nothing() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = mission_with_gemini(&world);
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap();
     let asked = world.atelier.ask_chief(task, "echo x > nope.txt", "because").unwrap();
     let ident = asked["id"].as_str().unwrap();
@@ -957,8 +992,8 @@ fn a_no_is_explained_and_runs_nothing() {
 #[test]
 fn a_forbidden_command_never_reaches_the_chief() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = mission_with_gemini(&world);
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
     let refused = world.atelier.ask_chief(mission["id"].as_str().unwrap(), "git push origin main", "please").unwrap();
     assert_eq!(refused["status"], "refused");
     assert!(world.atelier.waiting_requests().is_empty());
@@ -969,10 +1004,10 @@ fn a_forbidden_command_never_reaches_the_chief() {
 #[test]
 fn a_request_cannot_type_in_the_chiefs_console() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     world.atelier.open_free_session("claude").unwrap();
     let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
-    let mission = mission_with_gemini(&world);
+    let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap();
     world.atelier.ask_chief(task, "echo a\nsecond line\r\x1b[201~third", "why\nnew line\x1b[201~\x03").unwrap();
     let mut text = String::new();
@@ -990,8 +1025,8 @@ fn a_request_cannot_type_in_the_chiefs_console() {
 #[test]
 fn a_chief_opened_later_still_hears_of_it() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = mission_with_gemini(&world);
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
     assert_eq!(world.atelier.state()["chief"], false);
     let asked = world.atelier.ask_chief(mission["id"].as_str().unwrap(), "ls", "to see").unwrap();
     let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
@@ -1028,8 +1063,8 @@ fn the_tools_are_shared_out_by_role() {
 #[test]
 fn ask_chief_over_the_real_tools_waits_for_the_answer() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let mission = mission_with_gemini(&world);
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap().to_owned();
     let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true };
     let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false };
@@ -1067,38 +1102,12 @@ fn login_of(world: &World, ident: &str) -> Value {
     world.atelier.logins().into_iter().find(|(a, _)| a.id == ident).unwrap().1
 }
 
-#[test]
-fn a_gemini_account_reads_and_forgets_its_own_login_only() {
-    let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let first = world.atelier.add_account("Un", "gemini").unwrap();
-    let second = world.atelier.add_account("Deux", "gemini").unwrap();
-    assert_eq!(login_of(&world, &first.id)["connected"], false);
-    for (account, email) in [(&first, "un@example.test"), (&second, "deux@example.test")] {
-        let folder = account.home.as_ref().unwrap().join(".gemini");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("oauth_creds.json"), "{}").unwrap();
-        fs::write(folder.join("google_accounts.json"), json!({"active": email, "old": ["ancien@example.test"]}).to_string()).unwrap();
-    }
-    let login = login_of(&world, &first.id);
-    assert_eq!(login["connected"], true);
-    assert_eq!(login["email"], "un@example.test");
 
-    world.atelier.logout(&first.id).unwrap();
-    assert_eq!(login_of(&world, &first.id)["connected"], false);
-    let folder = first.home.as_ref().unwrap().join(".gemini");
-    assert!(!folder.join("oauth_creds.json").exists());
-    let accounts: Value = serde_json::from_str(&fs::read_to_string(folder.join("google_accounts.json")).unwrap()).unwrap();
-    assert_eq!(accounts["active"], Value::Null);
-    assert_eq!(accounts["old"], json!(["ancien@example.test", "un@example.test"]), "as Gemini CLI does");
-    assert_eq!(login_of(&world, &second.id)["email"], "deux@example.test", "the other one stays signed in");
-    world.atelier.logout(&first.id).unwrap(); // already out: nothing to do, no error
-}
 
 #[test]
 fn a_claude_account_signs_in_and_out_with_its_own_commands() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
     let account = world.atelier.add_account("Second Claude", "claude").unwrap();
     assert_eq!(login_of(&world, &account.id)["connected"], false);
     let marker = account.home.as_ref().unwrap().join("signed-in");
@@ -1118,7 +1127,7 @@ fn a_claude_account_signs_in_and_out_with_its_own_commands() {
 #[test]
 fn signing_out_waits_for_the_accounts_sessions() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
+    let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
     let account = world.atelier.add_account("Second Claude", "claude").unwrap();
     let other = world.atelier.add_account("Autre Claude", "claude").unwrap();
     fs::write(account.home.as_ref().unwrap().join("signed-in"), "x").unwrap();
@@ -1136,17 +1145,18 @@ fn signing_out_waits_for_the_accounts_sessions() {
 #[test]
 fn a_login_says_so_when_the_program_is_missing() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": "C:/nowhere/gemini.cmd"}));
-    let refused = world.atelier.open_login("gemini").err().unwrap();
-    assert!(refused.to_string().contains("Gemini CLI n'est pas installé"));
+    let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
+    let refused = world.atelier.open_login("antigravity").err().unwrap();
+    assert!(refused.to_string().contains("Antigravity n'est pas installé"));
     assert!(world.atelier.terminals().is_empty());
 }
 
 #[test]
 fn signing_in_keeps_the_login_window_from_being_a_chief() {
     let _guard = one_at_a_time();
-    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
-    let login = world.atelier.open_login("gemini").unwrap();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let login = world.atelier.open_login("antigravity").unwrap();
+    assert_eq!(login.spec.argv.len(), 1, "its first screen asks");
     assert_eq!(world.atelier.state()["chief"], false);
     let run = world.wait_cli_runs(1);
     assert!(run[0]["cwd"].as_str().unwrap().ends_with("login"), "no project and no tools there");
