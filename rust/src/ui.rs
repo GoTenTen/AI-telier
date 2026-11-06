@@ -130,6 +130,33 @@ fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
     ui.painter().rect_filled(filled, 2.0, colour);
 }
 
+fn meter_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.label(RichText::new(title).small().strong());
+}
+
+/// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
+fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, hover: &str) {
+    let colour = colour.unwrap_or(if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK });
+    let response = ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(86.0, 13.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(86.0);
+            ui.add(egui::Label::new(RichText::new(name).small()).truncate());
+        });
+        let width = (ui.available_width() - 38.0).max(10.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
+        let track = egui::Rect::from_center_size(rect.center(), vec2(width, 5.0));
+        ui.painter().rect_filled(track, 2.0, Color32::from_gray(50));
+        let mut filled = track;
+        filled.set_width(track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32);
+        ui.painter().rect_filled(filled, 2.0, colour);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{percent} %")).small()));
+    }).response;
+    if !hover.is_empty() {
+        response.on_hover_text(hover);
+    }
+}
+
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -202,6 +229,7 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("side-footer").show(ui, |ui| self.footer(ui));
         let mut logins_read_at = self.logins_read_at;
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
@@ -231,13 +259,7 @@ impl App {
         });
         self.logins_read_at = logins_read_at;
         ui.separator();
-        let quota_groups = self.state["agy_usage"].as_array().map_or(0, |usage| {
-            let mut groups: Vec<&str> = usage.iter().filter_map(|l| l["group"].as_str()).collect();
-            groups.dedup();
-            groups.len()
-        });
-        let footer = 134.0 + 15.0 * quota_groups as f32;
-        egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             match self.tab {
                 Tab::Work => self.work_tab(ui),
                 Tab::Projects => self.projects_tab(ui),
@@ -245,7 +267,6 @@ impl App {
                 Tab::Settings => self.settings_tab(ui),
             }
         });
-        self.footer(ui);
     }
 
     fn work_tab(&mut self, ui: &mut egui::Ui) {
@@ -287,7 +308,7 @@ impl App {
                     Err(problem) => self.notice = problem.to_string(),
                 }
             }
-            if wide(ui, "Ajouter un compte Claude") {
+            if wide(ui, "Ajouter un compte") {
                 self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
             }
             let selected = self.atelier.accounts().into_iter().find(|a| a.id == chosen && a.home.is_some());
@@ -560,34 +581,6 @@ impl App {
         }
     }
 
-    /// What is used of Antigravity's quota, one line per group of models.
-    fn agy_quota(&mut self, ui: &mut egui::Ui) {
-        let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
-        let mut groups: Vec<&str> = Vec::new();
-        for limit in &usage {
-            let group = limit["group"].as_str().unwrap_or("");
-            if !groups.contains(&group) {
-                groups.push(group);
-            }
-        }
-        for group in groups.into_iter().rev() {
-            let limits: Vec<&Value> = usage.iter().filter(|l| l["group"] == group).collect();
-            let parts: Vec<String> = limits.iter().map(|l| format!("{} {} %", l["window"].as_str().unwrap_or(""), l["used"].as_f64().unwrap_or(0.0))).collect();
-            let worst = limits.iter().map(|l| l["used"].as_f64().unwrap_or(0.0)).fold(0.0, f64::max);
-            // Claude and GPT through Antigravity: nothing to say until they are used.
-            if group == "Claude/GPT" && worst == 0.0 {
-                continue;
-            }
-            let group = if group == "Claude/GPT" { "Claude/GPT via Antigravity" } else { group };
-            let colour = if worst >= 90.0 { BAD } else if worst >= 70.0 { WAIT } else { OK };
-            let hover = limits.iter().map(|l| format!("{} : repart le {}", l["window"].as_str().unwrap_or(""), l["resets"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
-            let label = egui::Label::new(RichText::new(format!("{group} : {}", parts.join(" · "))).small().color(colour)).truncate().sense(Sense::click());
-            if ui.add(label).on_hover_text(hover).clicked() {
-                self.atelier.refresh_usage();
-            }
-        }
-    }
-
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         // While the tab is open, a login finished in a panel shows by itself.
         if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 15) {
@@ -643,7 +636,7 @@ impl App {
                 }
             });
         }
-        if wide(ui, "Ajouter un compte Claude") {
+        if wide(ui, "Ajouter un compte") {
             self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
         }
     }
@@ -680,45 +673,77 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Terminal").clicked() {
-                    match self.atelier.open_shell() {
-                        Ok(terminal) => self.reveal_terminal(&terminal.id),
-                        Err(problem) => self.notice = problem.to_string(),
-                    }
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(RichText::new("Consommation").small().strong()).default_open(true).show(ui, |ui| self.meters(ui));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui.button("Terminal").clicked() {
+                match self.atelier.open_shell() {
+                    Ok(terminal) => self.reveal_terminal(&terminal.id),
+                    Err(problem) => self.notice = problem.to_string(),
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(RichText::new("Arrêter").color(BAD)).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(RichText::new("Arrêter").color(BAD)).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             });
-            self.agy_quota(ui);
-            if let Some(load) = self.state["processor"].as_f64() {
-                ui.small(format!("Processeur {load} %"));
+        });
+        ui.add_space(4.0);
+    }
+
+    /// What is used, by whom: the plans first, then this PC.
+    fn meters(&mut self, ui: &mut egui::Ui) {
+        if let Some(limits) = self.state["usage"]["limits"].as_array().cloned() {
+            let plan = self.state["account"]["plan"].as_str().unwrap_or("").to_owned();
+            meter_title(ui, &format!("Claude {plan}"));
+            for limit in &limits {
+                let resets = limit["resets"].as_str().unwrap_or("");
+                let hover = if resets.is_empty() { String::new() } else { format!("Repart {resets}") };
+                meter(ui, limit["name"].as_str().unwrap_or(""), limit["percent"].as_f64().unwrap_or(0.0), None, &hover);
             }
-            let gpu = self.state["gpu"].clone();
-            if !gpu.is_null() {
-                let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
-                ui.small(format!("Carte {:.1} / {:.0} Go", used / 1024.0, total / 1024.0));
+        }
+        let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
+        // Claude and GPT through Antigravity: nothing to say until they are used.
+        let shown: Vec<&Value> = usage.iter().filter(|l| l["group"] != "Claude/GPT" || l["used"].as_f64().unwrap_or(0.0) > 0.0).collect();
+        if !shown.is_empty() {
+            meter_title(ui, "Antigravity");
+            // The short window first, in each group.
+            let mut groups: Vec<&str> = Vec::new();
+            for limit in &shown {
+                let group = limit["group"].as_str().unwrap_or("");
+                if !groups.contains(&group) {
+                    groups.push(group);
+                }
             }
-            if let Some(limits) = self.state["usage"]["limits"].as_array().cloned() {
-                for limit in limits.iter().rev() {
-                    let percent = limit["percent"].as_f64().unwrap_or(0.0);
-                    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK };
-                    let resets = limit["resets"].as_str().unwrap_or("");
-                    let text = if resets.is_empty() { format!("{} : {percent} %", limit["name"].as_str().unwrap_or("")) }
-                               else { format!("{} : {percent} % · repart {resets}", limit["name"].as_str().unwrap_or("")) };
-                    if ui.add(egui::Label::new(RichText::new(text).small().color(colour)).truncate().sense(Sense::click())).clicked() {
-                        self.atelier.refresh_usage();
+            for group in groups {
+                for wanted in [true, false] {
+                    for limit in shown.iter().filter(|l| l["group"] == group && (l["window"] == "5 h") == wanted) {
+                        let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
+                        let hover = format!("Repart le {}", limit["resets"].as_str().unwrap_or(""));
+                        meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, &hover);
                     }
                 }
             }
-            if !self.state["account"].is_null() {
-                ui.small(format!("Claude {}", self.state["account"]["plan"].as_str().unwrap_or("")));
+        }
+        let load = self.state["processor"].as_f64();
+        let gpu = self.state["gpu"].clone();
+        if load.is_some() || !gpu.is_null() {
+            meter_title(ui, "Ce PC");
+        }
+        if let Some(load) = load {
+            meter(ui, "Processeur", load, Some(RUN), "");
+        }
+        if !gpu.is_null() {
+            let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
+            meter(ui, "Carte", (100.0 * used / total).round(), Some(RUN), &format!("{:.1} / {:.0} Go", used / 1024.0, total / 1024.0));
+        }
+        if !usage.is_empty() || !self.state["usage"].is_null() {
+            ui.add_space(2.0);
+            if ui.small_button("Actualiser").clicked() {
+                self.atelier.refresh_usage();
             }
-        });
+        }
     }
 
     fn panels(&mut self, ui: &mut egui::Ui) {
@@ -1071,18 +1096,31 @@ impl App {
                     });
                 }
                 Dialog::AddAccount { name, provider } => {
-                    ui.heading("Ajouter un compte Claude");
-                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'Ai-telier ne voit jamais ton mot de passe.");
+                    ui.heading("Ajouter un compte");
                     ui.horizontal(|ui| {
-                        ui.label("Nom");
-                        ui.text_edit_singleline(name);
+                        ui.label("Quel compte ?");
+                        for (value, label) in [("claude", "Claude"), ("antigravity", "Google (Antigravity)")] {
+                            if ui.selectable_label(provider == value, label).clicked() {
+                                *provider = value.to_owned();
+                            }
+                        }
                     });
-                    ui.weak("Antigravity ne garde qu'un seul compte Google à la fois sur ce PC : ceci ajoute un compte Claude.");
+                    if provider == "claude" {
+                        ui.label("Ceci crée un compte Claude. Tu t'y connecteras sur le site de Claude, depuis l'onglet Paramètres : l'Ai-telier ne voit jamais ton mot de passe.");
+                        ui.horizontal(|ui| {
+                            ui.label("Nom");
+                            ui.text_edit_singleline(name);
+                        });
+                    } else {
+                        ui.label("Antigravity ne connaît qu'un seul compte Google à la fois sur une même session Windows : il n'y a rien à créer ici.");
+                        ui.label("Pour changer de compte : Paramètres, Se déconnecter, puis Se connecter avec l'autre.");
+                        ui.label("Pour deux comptes en même temps : un sur ce PC, l'autre sur ton laptop.");
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Ajouter").clicked() {
+                        if provider == "claude" && ui.button("Créer le compte Claude").clicked() {
                             match self.atelier.add_account(name, provider) {
                                 Ok(_) => keep = false,
                                 Err(problem) => self.notice = problem.to_string(),

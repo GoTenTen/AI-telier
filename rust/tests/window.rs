@@ -243,13 +243,17 @@ fn accounts_from_the_window() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Ajouter un compte Claude");
-    assert!(window.query_by_label_contains("ne voit jamais ton mot de passe").is_some());
+    click(&mut window, "Ajouter un compte");
+    assert!(window.query_by_label_contains("Ceci crée un compte Claude").is_some(), "says which, before anything");
+    click(&mut window, "Google (Antigravity)");
+    assert!(window.query_by_label_contains("qu'un seul compte Google").is_some());
+    assert!(window.query_by_label("Créer le compte Claude").is_none(), "nothing to create there");
+    click(&mut window, "Claude");
     window.get_by_role(Role::TextInput).focus();
     frames(&mut window);
     window.get_by_role(Role::TextInput).type_text("Mon second");
     frames(&mut window);
-    click(&mut window, "Ajouter");
+    click(&mut window, "Créer le compte Claude");
     assert_eq!(world.atelier.accounts().len(), 3);
     assert_eq!(world.atelier.accounts()[2].name, "Mon second");
 }
@@ -450,8 +454,12 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         app,
     );
     frames(&mut window);
-    assert!(window.query_by_label_contains("Gemini : sem. 20 % · 5 h 75 %").is_some(), "what is used, per group");
-    assert!(window.query_by_label_contains("Argon : sem. 0 %").is_some());
+    assert!(window.query_by_label("Antigravity").is_some(), "its own title");
+    for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
+        let top = window.get_by_label(name).rect().center().y;
+        assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
+    }
+    assert!(window.get_by_label("Gemini 5 h").rect().min.y < window.get_by_label("Gemini sem.").rect().min.y, "the short window first");
     assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 
     // The model first, then its effort: the id says both.
