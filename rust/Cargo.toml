@@ -9,7 +9,7 @@ path = "src/lib.rs"
 doctest = false
 
 [[bin]]
-name = "AI-Telier"
+name = "Ai-telier"
 path = "src/main.rs"
 
 [dependencies]

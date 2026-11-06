@@ -201,7 +201,7 @@ impl App {
     fn side(&mut self, ui: &mut egui::Ui) {
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
-            ui.heading("AI-Telier");
+            ui.heading("Ai-telier");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
@@ -495,7 +495,7 @@ impl App {
                         if ui.small_button("Retirer").clicked() {
                             let target = name.clone();
                             self.dialog = Dialog::Confirm {
-                                text: format!("Retirer « {name} » de l'AI-Telier ? Son dossier n'est pas touché."),
+                                text: format!("Retirer « {name} » de l'Ai-telier ? Son dossier n'est pas touché."),
                                 yes: Box::new(move |atelier| atelier.remove_project(&target).map_err(|p| p.to_string())),
                             };
                         }
@@ -938,7 +938,7 @@ impl App {
                 }
                 Dialog::AddAccount { name, provider } => {
                     ui.heading("Ajouter un compte");
-                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'AI-Telier ne voit jamais ton mot de passe.");
+                    ui.weak("Chaque compte a son propre dossier de connexion. Ouvre une session libre avec lui : il te demandera de te connecter toi-même, l'Ai-telier ne voit jamais ton mot de passe.");
                     ui.horizontal(|ui| {
                         ui.label("Nom");
                         ui.text_edit_singleline(name);
@@ -1010,7 +1010,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         if now_waiting.len() != self.waiting.len() {
-            let title = if now_waiting.is_empty() { "AI-Telier".to_owned() } else { format!("({}) AI-Telier", now_waiting.len()) };
+            let title = if now_waiting.is_empty() { "Ai-telier".to_owned() } else { format!("({}) Ai-telier", now_waiting.len()) };
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
         self.waiting = now_waiting;

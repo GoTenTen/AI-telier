@@ -1,11 +1,11 @@
-//! The AI-Telier as a native window: no browser, a single program.
+//! The Ai-telier as a native window: no browser, a single program.
 //!
-//!     AI-Telier.exe                     the app
-//!     AI-Telier.exe --mcp ...           the conductors' tools (mcp.rs), started by their sessions
-//!     AI-Telier.exe --probe out.png 20  off-screen, draws for 20 s, saves a picture, quits
+//!     Ai-telier.exe                     the app
+//!     Ai-telier.exe --mcp ...           the conductors' tools (mcp.rs), started by their sessions
+//!     Ai-telier.exe --probe out.png 20  off-screen, draws for 20 s, saves a picture, quits
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-#![allow(non_snake_case)] // the program is named AI-Telier
+#![allow(non_snake_case)] // the program is named Ai-telier
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ fn main() -> eframe::Result {
     };
     atelier.port.store(server.port, std::sync::atomic::Ordering::SeqCst);
     atelier.start_monitor();
-    let mut viewport = egui::ViewportBuilder::default().with_title("AI-Telier").with_inner_size([1400.0, 860.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]);
     if probe.is_some() {
         // Tested while the player works on this PC: nothing on the screen or the taskbar.
         viewport = viewport.with_position([-6000.0, 100.0]).with_taskbar(false).with_active(false);
@@ -57,7 +57,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     alacritty_terminal::tty::setup_env();
     eframe::run_native(
-        "AI-Telier",
+        "Ai-telier",
         options,
         Box::new(move |creation| {
             let ctx = creation.egui_ctx.clone();

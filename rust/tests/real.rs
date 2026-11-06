@@ -29,7 +29,7 @@ fn the_whole_chain_with_the_real_programs() {
     git(&["commit", "-q", "-m", "start"], &repo).unwrap();
     let paths = Paths::under(&top.join("home"));
     config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": ["bash", "./test.sh"]}}})).unwrap();
-    let exe = env!("CARGO_BIN_EXE_AI-Telier");
+    let exe = env!("CARGO_BIN_EXE_Ai-telier");
     let atelier = Atelier::new(paths, Options { exe: exe.into(), ..Options::default() });
     let route: Arc<Route> = {
         let atelier = atelier.clone();
@@ -115,7 +115,7 @@ fn the_real_gemini_starts_on_a_mission() {
     git(&["commit", "-q", "-m", "start"], &repo).unwrap();
     let paths = Paths::under(&top.join("home"));
     config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}}})).unwrap();
-    let atelier = Atelier::new(paths, Options { exe: env!("CARGO_BIN_EXE_AI-Telier").into(), ..Options::default() });
+    let atelier = Atelier::new(paths, Options { exe: env!("CARGO_BIN_EXE_Ai-telier").into(), ..Options::default() });
     let account = atelier.add_account("Essai", "gemini").unwrap();
     let mission = atelier.start_mission("Say hello", Some("Demo"), &account.id).unwrap();
     let terminal = atelier.terminals().into_iter().find(|t| Some(t.id.as_str()) == mission["terminal"].as_str()).unwrap();

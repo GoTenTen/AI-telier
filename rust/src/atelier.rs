@@ -188,7 +188,7 @@ impl Default for Options {
             helper: None,
             rojo_answers: Arc::new(projects::rojo_answers),
             studio_open: Arc::new(projects::studio_open),
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("AI-Telier.exe")),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Ai-telier.exe")),
         }
     }
 }
@@ -210,7 +210,7 @@ impl Atelier {
                 let me = me.clone();
                 Arc::new(move |question: &str| match me.upgrade() {
                     Some(atelier) => atelier.ask_claude(question),
-                    None => Err("the AI-Telier has stopped".to_owned()),
+                    None => Err("the Ai-telier has stopped".to_owned()),
                 })
             });
             Self {
@@ -463,7 +463,7 @@ impl Atelier {
                 let first = head(summary.lines().next().unwrap_or(""), 70).to_owned();
                 let root = &working.setup.root;
                 let saved = git(&["add", "-A"], root)
-                    .and_then(|_| git(&["commit", "-m", &format!("AI-Telier agent: {first}"), "--allow-empty"], root));
+                    .and_then(|_| git(&["commit", "-m", &format!("Ai-telier agent: {first}"), "--allow-empty"], root));
                 if let Err(error) = saved {
                     working.note(&format!("could not commit: {error}"));
                 }
@@ -1092,9 +1092,9 @@ impl Atelier {
             git(&["add", "-A"], &folder)?;
             let mut args = Vec::new();
             if git_value(&["config", "user.name"], &folder).is_empty() {
-                args.extend(["-c", "user.name=AI-Telier", "-c", "user.email=atelier@localhost"]);
+                args.extend(["-c", "user.name=Ai-telier", "-c", "user.email=atelier@localhost"]);
             }
-            args.extend(["commit", "-q", "--allow-empty", "-m", "Start with the AI-Telier"]);
+            args.extend(["commit", "-q", "--allow-empty", "-m", "Start with the Ai-telier"]);
             git(&args, &folder)?;
         }
         let test = test.trim();

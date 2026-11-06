@@ -612,7 +612,7 @@ fn projects_are_any_folder() {
     assert!(!plain.join(".git").exists(), "nothing done before the answer");
     atelier.add_project("Plain", &format!("\"{shown}\""), "bash ./t.sh", true, true).unwrap();
     assert!(plain.join(".git").exists());
-    assert!(git(&["log", "--oneline"], &plain).unwrap().contains("Start with the AI-Telier"));
+    assert!(git(&["log", "--oneline"], &plain).unwrap().contains("Start with the Ai-telier"));
     assert_eq!(atelier.active_project().as_deref(), Some("Plain"), "the new one is the current one");
     let stored = config::load(&atelier.paths);
     assert_eq!(stored["projects"]["Plain"]["test"], "bash ./t.sh");
@@ -682,7 +682,7 @@ fn the_real_program_speaks_mcp_on_its_console_streams() {
     // The program has no console window of its own: its streams must still work,
     // or no conductor would ever get its tools.
     let _guard = one_at_a_time();
-    let exe = env!("CARGO_BIN_EXE_AI-Telier");
+    let exe = env!("CARGO_BIN_EXE_Ai-telier");
     let mut child = Command::new(exe).args(["--mcp", "--port", "1", "--task", "t1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     {
         use std::io::Write;

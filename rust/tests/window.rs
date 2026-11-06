@@ -301,7 +301,7 @@ fn super_agents_sit_between_the_sessions_and_the_local_agents() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    assert!(window.query_by_label("AI-Telier").is_some(), "the new name");
+    assert!(window.query_by_label("Ai-telier").is_some(), "the new name");
     let top = |window: &Harness<'_, App>, label: &str| window.get_by_label(label).rect().min.y;
     let (sessions, supers, agents) = (top(&window, "Sessions d'IA"), top(&window, "Super agents"), top(&window, "Agents locaux"));
     assert!(sessions < supers && supers < agents, "{sessions} {supers} {agents}");
@@ -321,7 +321,7 @@ fn a_mission_starts_from_its_dialog() {
         helper: Some(Arc::new(|_: &str| Ok(String::new()))),
         rojo_answers: Arc::new(|| false),
         studio_open: Arc::new(|| false),
-        exe: PathBuf::from(r"C:\fake\AI-Telier.exe"),
+        exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
