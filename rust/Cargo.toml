@@ -1,0 +1,15 @@
+[package]
+name = "atelier"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "0.26"
+eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
