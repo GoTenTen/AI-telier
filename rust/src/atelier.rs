@@ -39,12 +39,74 @@ const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 pub const IMAGE_COUNT: usize = 10;
 const USAGE_EVERY: f64 = 300.0;
 
+/// What a mission does without asking anyone, besides reading and editing in its copy.
+const MISSION_COMMANDS: [&str; 6] = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
+/// How long a command its chief approved may run.
+const REQUEST_LIMIT: u64 = 600;
+
+fn toml_text(text: &str) -> String {
+    json!(text).to_string() // JSON's escapes are valid in a TOML string
+}
+
+/// The rules Gemini CLI enforces on a mission. Every other command is refused,
+/// whatever it is chained to, so a missing link never lets one through.
+pub fn mission_policy(test: &[String]) -> String {
+    let mut commands: Vec<String> = MISSION_COMMANDS.iter().map(|c| (*c).to_owned()).collect();
+    if !test.is_empty() {
+        commands.push(test.join(" "));
+        if test[0] == "bash" && test.len() > 1 {
+            commands.push(test[1..].join(" ")); // the same script, started directly
+        }
+    }
+    let listed = commands.iter().map(|c| toml_text(c)).collect::<Vec<_>>().join(", ");
+    let mut policy = format!(
+        "[[rule]]\ntoolName = [\"write_file\", \"replace\"]\ndecision = \"allow\"\npriority = 100\n\n\
+         [[rule]]\ntoolName = \"run_shell_command\"\ncommandPrefix = [{listed}]\ndecision = \"allow\"\npriority = 100\n\n\
+         [[rule]]\ntoolName = \"run_shell_command\"\ncommandRegex = \".*\"\ndecision = \"deny\"\npriority = 50\n\
+         denyMessage = \"Not allowed directly. Use the ask_chief tool with this exact command and your reason.\"\n");
+    for tool in AGENT_TOOLS.iter().chain(&["ask_chief"]) {
+        policy.push_str(&format!("\n[[rule]]\nmcpName = \"atelier\"\ntoolName = \"{tool}\"\ndecision = \"allow\"\npriority = 100\n"));
+    }
+    policy
+}
+
+/// Why a mission's command can never run, even if its chief says yes. Not a
+/// wall (a script can hide anything), the chief reads each command too.
+pub fn forbidden(command: &str) -> Option<&'static str> {
+    const GIT: [&str; 11] = ["push", "merge", "rebase", "reset", "clean", "checkout", "switch", "worktree", "remote", "config", "filter-branch"];
+    const OTHERS: [&str; 10] = ["rmdir", "rd", "del", "erase", "format", "shutdown", "reboot", "mkfs", "reg", "sudo"];
+    let lower = command.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| c.is_whitespace() || ";&|()`$\"'<>".contains(c)).filter(|w| !w.is_empty()).collect();
+    let named = |word: &str, name: &str| word == name || word.strip_suffix(".exe") == Some(name);
+    if let Some(at) = words.iter().position(|w| named(w, "git"))
+        && words[at..].iter().any(|w| GIT.contains(w)) {
+        return Some("a mission stays on its branch: no push, no merge, nothing that rewrites history or changes git's settings");
+    }
+    if words.iter().enumerate().any(|(at, w)| named(w, "rm") && (at == 0 || !named(words[at - 1], "git"))) {
+        return Some("no deleting with rm: use git rm, which can be undone");
+    }
+    if words.iter().any(|w| OTHERS.iter().any(|name| named(w, name))) {
+        return Some("this command can do damage outside the mission's copy");
+    }
+    None
+}
+
+/// One line for the chief's console: nothing a console would read as a key or a command.
+fn console_line(text: &str, limit: usize) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat = flat.trim();
+    if flat.chars().count() > limit { format!("{}…", head(flat, limit)) } else { flat.to_owned() }
+}
+
 /// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
 
 const SUPER_RULES: &str = "\n\nYou are a super agent on one mission, working on your own for long stretches. Rules of a mission: \
 add new files rather than changing existing ones, unless the mission says otherwise; run the project's tests before every commit, and commit only when they pass; \
-make no design decision and merge nothing: ask the user. End the mission with one single report, in French: what is done, on which branch, what the user must check.";
+make no design decision and merge nothing: ask the user. End the mission with one single report, in French: what is done, on which branch, what the user must check. \\
+You may edit files in your copy, run the project's tests and use git status, diff, log, show, add and commit: everything else is refused. For any other command, call ask_chief with the exact command and your reason: \\
+your chief decides, and if it says yes the command runs in your copy and you get its output. If the answer says it is still waiting, call ask_chief again with the same command; meanwhile do what you can without it. \\
+Your sub-agents never call ask_chief: they tell you what they need, and you decide.";
 
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
 discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \
@@ -167,6 +229,7 @@ pub struct Atelier {
     usage_now: AtomicBool,
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
+    requests: Mutex<Vec<Value>>,
     wake: Mutex<Wake>,
     pub port: AtomicU16,
     pub show: AtomicBool,
@@ -229,6 +292,7 @@ impl Atelier {
                 usage_now: AtomicBool::new(false),
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
+                requests: Mutex::new(Vec::new()),
                 wake: Mutex::new(Arc::new(|| {})),
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
@@ -785,7 +849,11 @@ impl Atelier {
             spec.effort = config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned();
         } else {
             // Gemini gets its local agents from settings in the copy, kept out of git.
-            let settings = json!({"mcpServers": self.mcp_server(Some(&ident))});
+            let mut servers = self.mcp_server(Some(&ident));
+            if task["super"] == true {
+                servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--mission"));
+            }
+            let settings = json!({"mcpServers": servers});
             config::write(&folder.join(".gemini").join("settings.json"), &settings).map_err(|e| e.to_string())?;
             let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], &folder);
             if !exclude.is_empty() {
@@ -796,11 +864,17 @@ impl Atelier {
                 }
             }
             // The brief and the task go through a file: cmd.exe would read & and | in them as commands.
-            let prompts = self.paths.data.join("prompts");
-            fs::create_dir_all(&prompts).map_err(|e| e.to_string())?;
-            let prompt = prompts.join(format!("{ident}.md"));
+            // In the copy, kept out of git: a folder outside it would mean one more question to the user.
+            let prompt = folder.join(".gemini").join("mission.md");
             fs::write(&prompt, format!("{brief}\n\nYour task:\n\n{message}\n")).map_err(|e| e.to_string())?;
-            let mut extra = vec!["--include-directories".to_owned(), prompts.to_string_lossy().into_owned()];
+            let mut extra = Vec::new();
+            if task["super"] == true {
+                let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
+                let rules = self.paths.data.join("policies").join(format!("{ident}.toml"));
+                fs::create_dir_all(rules.parent().expect("just joined")).map_err(|e| e.to_string())?;
+                fs::write(&rules, mission_policy(&test)).map_err(|e| e.to_string())?;
+                extra.extend(["--policy".to_owned(), rules.to_string_lossy().into_owned()]);
+            }
             if !images.is_empty() {
                 extra.extend(["--include-directories".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
             }
@@ -848,6 +922,105 @@ impl Atelier {
     pub fn supers_running(&self) -> usize {
         let tasks = self.tasks.lock().unwrap().clone();
         tasks.iter().filter(|t| t["super"] == true && self.running_terminal(t).is_some()).count()
+    }
+
+    /// The session the requests go to: the first free Claude Code session.
+    fn chief(&self) -> Option<Arc<Terminal>> {
+        self.terminals().into_iter().find(|t| t.spec.kind == "claude" && t.spec.task.is_none() && t.alive())
+    }
+
+    /// Writes a request in the chief's console, as if pasted and sent: an idle
+    /// session only wakes up on a message.
+    fn tell_chief(&self, request: &mut Value) {
+        let Some(chief) = self.chief() else { return };
+        let line = format!(
+            "[Ai-telier] Demande {} du super agent « {} » : lancer `{}` dans sa copie. Sa raison, donnée par lui : {}. Applique tes règles sur les demandes, puis réponds avec answer_request.",
+            request["id"].as_str().unwrap_or(""), console_line(request["title"].as_str().unwrap_or(""), 80),
+            console_line(request["command"].as_str().unwrap_or(""), 800), console_line(request["why"].as_str().unwrap_or(""), 400));
+        chief.write(format!("\x1b[200~{line}\x1b[201~").into_bytes());
+        request["told"] = json!(true);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200)); // Enter apart from the paste, or it joins it
+            chief.write(b"\r".to_vec());
+        });
+    }
+
+    /// A super agent asks its chief to run a command it may not run itself.
+    pub fn ask_chief(&self, ident: &str, command: &str, why: &str) -> Answer {
+        let task = self.task(ident)?;
+        if task["super"] != true {
+            return bad("only a super agent asks its chief");
+        }
+        let command = command.trim();
+        if command.is_empty() {
+            return bad("a command is needed");
+        }
+        if let Some(reason) = forbidden(command) {
+            return Ok(json!({"status": "refused", "reason": reason}));
+        }
+        let mut requests = self.requests.lock().unwrap();
+        if let Some(known) = requests.iter_mut().find(|r| r["task"] == ident && r["command"] == command && r["delivered"] != true) {
+            if known["status"] == "done" || known["status"] == "refused" {
+                known["delivered"] = json!(true);
+            }
+            return Ok(known.clone());
+        }
+        let mut request = json!({"id": new_ident(), "task": ident, "title": task["title"], "command": command, "why": why, "status": "waiting"});
+        self.tell_chief(&mut request);
+        requests.push(request.clone());
+        Ok(request)
+    }
+
+    /// Where a request stands. Asked again and again while it waits, so a chief
+    /// opened later still hears of it.
+    pub fn request_status(&self, ident: &str) -> Answer {
+        let mut requests = self.requests.lock().unwrap();
+        let request = requests.iter_mut().find(|r| r["id"] == ident).ok_or(Problem::NotFound)?;
+        if request["status"] == "waiting" && request["told"] != true {
+            self.tell_chief(request);
+        }
+        if request["status"] == "done" || request["status"] == "refused" {
+            request["delivered"] = json!(true);
+        }
+        Ok(request.clone())
+    }
+
+    pub fn waiting_requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().iter().filter(|r| r["status"] == "waiting").cloned().collect()
+    }
+
+    /// The chief's answer. A yes runs the command in the mission's copy, once.
+    pub fn answer_request(self: &Arc<Self>, ident: &str, approve: bool, reason: &str) -> Answer {
+        let mut requests = self.requests.lock().unwrap();
+        let request = requests.iter_mut().find(|r| r["id"] == ident).ok_or(Problem::NotFound)?;
+        if request["status"] != "waiting" {
+            return bad("this request has already been answered");
+        }
+        let command = request["command"].as_str().unwrap_or("").to_owned();
+        request["reason"] = json!(reason);
+        let refusal = forbidden(&command);
+        if !approve || refusal.is_some() {
+            if let Some(refusal) = refusal {
+                request["reason"] = json!(refusal);
+            }
+            request["status"] = json!("refused");
+            return Ok(request.clone());
+        }
+        let me = self.clone();
+        let folder = PathBuf::from(self.task(request["task"].as_str().unwrap_or(""))?["folder"].as_str().unwrap_or(""));
+        request["status"] = json!("running");
+        let view = request.clone();
+        let ident = ident.to_owned();
+        std::thread::spawn(move || {
+            let (status, output) = run_request(&me.paths.data.join("requests"), &ident, &command, &folder);
+            if let Some(request) = me.requests.lock().unwrap().iter_mut().find(|r| r["id"] == ident.as_str()) {
+                request["status"] = json!("done");
+                request["exit"] = json!(status);
+                request["output"] = json!(output);
+            }
+            me.wake();
+        });
+        Ok(view)
     }
 
     fn room_for_a_super(&self) -> Answer<()> {
@@ -1196,7 +1369,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "gpu": self.gpu_reading(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task
@@ -1273,6 +1446,10 @@ impl Atelier {
                 json!({"ok": true})
             }),
             ("POST", ["api", "agent", id, "discard"]) => self.discard(id).map(|_| json!({"ok": true})),
+            ("POST", ["api", "requests"]) => self.ask_chief(&text("task").unwrap_or_default(), &text("command").unwrap_or_default(), &text("why").unwrap_or_default()),
+            ("GET", ["api", "requests"]) => Ok(json!(self.waiting_requests())),
+            ("GET", ["api", "request", id]) => self.request_status(id),
+            ("POST", ["api", "request", id]) => self.answer_request(id, body["approve"] == true, &text("reason").unwrap_or_default()),
             ("POST", ["api", "show"]) => {
                 self.show.store(true, Ordering::SeqCst);
                 self.wake();
@@ -1287,6 +1464,38 @@ impl Atelier {
             Err(Problem::Bad(text)) => (400, json!({"error": text})),
         }
     }
+}
+
+/// Runs an approved command in a mission's copy: its exit code and the end of its output.
+fn run_request(place: &Path, ident: &str, command: &str, folder: &Path) -> (i32, String) {
+    let _ = fs::create_dir_all(place);
+    let path = place.join(format!("{ident}.log"));
+    let Some(bash) = git_bash() else { return (-1, "Git Bash is missing".to_owned()) };
+    let files = fs::File::create(&path).and_then(|out| Ok((out.try_clone()?, out)));
+    let Ok((out, err)) = files else { return (-1, "no room for its output".to_owned()) };
+    let started = quiet(bash).args(["-c", command]).current_dir(folder)
+        .stdin(std::process::Stdio::null()).stdout(out).stderr(err).spawn();
+    let mut child = match started {
+        Ok(child) => child,
+        Err(error) => return (-1, error.to_string()),
+    };
+    let begun = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) if begun.elapsed().as_secs() >= REQUEST_LIMIT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                return (-1, format!("{}\n[stopped after {REQUEST_LIMIT} s]", tail(&text, 8000)));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(error) => return (-1, error.to_string()),
+        }
+    };
+    let bytes = fs::read(&path).unwrap_or_default();
+    let _ = fs::remove_file(&path);
+    (status, tail(&String::from_utf8_lossy(&bytes), 8000).to_owned())
 }
 
 fn save_agent(paths: &Paths, agent: &Agent) {

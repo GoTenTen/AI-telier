@@ -344,7 +344,7 @@ fn a_mission_starts_from_its_dialog() {
     frames(&mut window);
     click(&mut window, "Lancer");
     wait_until(&mut window, "the super agent", || !world.cli_runs().is_empty());
-    assert!(world.cli_runs()[0]["argv"].to_string().contains("--include-directories"), "Gemini's way of starting");
+    assert!(world.cli_runs()[0]["argv"].to_string().contains("--policy"), "under a mission's rules");
     wait_until(&mut window, "its panel", || !atelier.terminals().is_empty());
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);

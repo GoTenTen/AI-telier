@@ -20,6 +20,15 @@ fn main() {
         println!("answer to: {}", question.trim());
         return;
     }
+    // What arrives in its console, for the tests of a chief's session.
+    if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{log}.typed")).unwrap();
+                writeln!(file, "{line}").unwrap();
+            }
+        });
+    }
     println!("fake-cli-ready");
     std::thread::sleep(std::time::Duration::from_secs(60));
 }

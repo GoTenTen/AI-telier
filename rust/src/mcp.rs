@@ -23,6 +23,8 @@ const WAIT_POLL: f64 = 3.0;
 // for an agent's whole half hour: the conductor calls again.
 pub const WAIT_DEFAULT: f64 = 5.0;
 pub const WAIT_MAX: f64 = 10.0;
+const ASK_WAIT: f64 = 300.0;
+const ASK_POLL: f64 = 2.0;
 
 fn title_schema() -> Value {
     json!({"type": "string", "description": "a short title, 3 to 6 words, shown on the agent's column so the user sees at a glance what it does"})
@@ -58,22 +60,35 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "agent_diff", "description": "The changes an agent made in its working copy.", "inputSchema": id_only()}),
         json!({"name": "stop_agent", "description": "Ask an agent to stop after its current step.", "inputSchema": id_only()}),
         json!({"name": "discard_agent", "description": "Remove an agent with its working copy and branch.", "inputSchema": id_only()}),
+        json!({"name": "ask_chief",
+               "description": "Ask your chief to run a shell command you may not run yourself. If it agrees, the command runs in your working copy and you get its exit code and output; if not, you get its reason. If it says it is still waiting, call again with the same command: the same request goes on.",
+               "inputSchema": {"type": "object", "properties": {"command": {"type": "string", "description": "the exact command"},
+                   "why": {"type": "string", "description": "why the mission needs it, in one sentence"}},
+                   "required": ["command", "why"]}}),
+        json!({"name": "list_requests", "description": "The requests from super agents waiting for your answer.",
+               "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "answer_request",
+               "description": "Answer a super agent's request. approve: true runs its command in its working copy, and it gets the output. false refuses, and it reads your reason.",
+               "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "approve": {"type": "boolean"},
+                   "reason": {"type": "string", "description": "why, in one sentence: the super agent reads it"}},
+                   "required": ["id", "approve", "reason"]}}),
     ]
 }
 
 pub struct Mcp {
     pub port: u16,
     pub task: Option<String>,
+    pub mission: bool,
 }
 
 impl Mcp {
     pub fn tools(&self) -> Vec<Value> {
         if self.task.is_none() {
-            return all_tools();
+            return all_tools().into_iter().filter(|tool| tool["name"] != "ask_chief").collect();
         }
         all_tools()
             .into_iter()
-            .filter(|tool| AGENT_TOOLS.contains(&tool["name"].as_str().unwrap_or("")))
+            .filter(|tool| AGENT_TOOLS.contains(&tool["name"].as_str().unwrap_or("")) || (self.mission && tool["name"] == "ask_chief"))
             .map(|mut tool| {
                 if tool["name"] == "spawn_agent" { // the project is the task's
                     let text = format!("{} It starts from your branch's last commit; merge its branch (atelier/<id>) into yours once you have checked its diff.", tool["description"].as_str().unwrap_or(""));
@@ -112,8 +127,26 @@ impl Mcp {
         }
     }
 
+    /// Asks, then waits for the answer, for a while: Gemini CLI gives up on a tool after 10 minutes.
+    pub fn ask_chief(&self, task: &str, args: &Value, wait: f64, poll: f64, clock: &dyn Fn() -> f64, sleep: &dyn Fn(f64)) -> Value {
+        let mut view = self.call("/api/requests", Some(json!({"task": task, "command": args["command"], "why": args["why"]})));
+        let start = clock();
+        loop {
+            let status = view["status"].as_str().unwrap_or("");
+            if view.get("error").is_some() || (status != "waiting" && status != "running") {
+                return view;
+            }
+            if clock() - start >= wait {
+                view["note"] = json!("your chief has not finished with it: do what you can without it, then call ask_chief again with the same command");
+                return view;
+            }
+            sleep(poll);
+            view = self.call(&format!("/api/request/{}", view["id"].as_str().unwrap_or("")), None);
+        }
+    }
+
     pub fn run_tool(&self, name: &str, args: &Value) -> Value {
-        if self.task.is_some() && !AGENT_TOOLS.contains(&name) {
+        if self.task.is_some() && !AGENT_TOOLS.contains(&name) && !(self.mission && name == "ask_chief") {
             return json!({"error": format!("unknown tool: {name}")});
         }
         let id = args["id"].as_str().unwrap_or("");
@@ -146,6 +179,12 @@ impl Mcp {
             "agent_diff" => self.call(&format!("/api/agent/{id}/diff"), None),
             "stop_agent" => self.call(&format!("/api/agent/{id}/stop"), Some(json!({}))),
             "discard_agent" => self.call(&format!("/api/agent/{id}/discard"), Some(json!({}))),
+            "ask_chief" => match &self.task {
+                Some(task) => self.ask_chief(task, args, ASK_WAIT, ASK_POLL, &now, &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
+                None => json!({"error": format!("unknown tool: {name}")}),
+            },
+            "list_requests" => self.call("/api/requests", None),
+            "answer_request" => self.call(&format!("/api/request/{id}"), Some(json!({"approve": args["approve"], "reason": args["reason"]}))),
             _ => json!({"error": format!("unknown tool: {name}")}),
         }
     }
@@ -173,12 +212,13 @@ impl Mcp {
     }
 }
 
-/// `Ai-telier.exe --mcp [--port N] [--task id]`: speaks over stdin and stdout until they close.
+/// `Ai-telier.exe --mcp [--port N] [--task id] [--mission]`: speaks over stdin and stdout until they close.
 pub fn main(args: &[String]) {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).cloned();
     let mcp = Mcp {
         port: value_of("--port").and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT),
         task: value_of("--task"),
+        mission: args.iter().any(|a| a == "--mission"),
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -204,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_protocol() {
-        let mcp = Mcp { port: 1, task: None };
+        let mcp = Mcp { port: 1, task: None, mission: false };
         let tool = |_: &str, _: &Value| json!({"id": "x1"});
         let init = mcp.handle(&json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &tool).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "atelier");
@@ -223,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_task_gets_the_local_agents_only() {
-        let mcp = Mcp { port: 1, task: Some("t1".to_owned()) };
+        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false };
         let tools = mcp.tools();
         assert_eq!(tools.len(), AGENT_TOOLS.len());
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
@@ -236,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_atelier_down_is_reported() {
-        let mcp = Mcp { port: 1, task: None };
+        let mcp = Mcp { port: 1, task: None, mission: false };
         assert!(mcp.run_tool("list_agents", &json!({}))["error"].as_str().unwrap().contains("not running"));
     }
 
@@ -255,7 +295,7 @@ mod tests {
     #[test]
     fn wait_agent_polls_until_the_end_and_caps_the_wait() {
         let (port, asked) = fake_atelier(vec!["queued", "running", "running", "stopped"]);
-        let mcp = Mcp { port, task: None };
+        let mcp = Mcp { port, task: None, mission: false };
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |seconds: f64| time.set(time.get() + seconds));
         let view = mcp.wait_agent("a1", Some(&json!(5)), 3.0, &clock, &sleep);
@@ -264,7 +304,7 @@ mod tests {
         assert!(asked.lock().unwrap().iter().all(|path| path == "/api/agent/a1/status"));
 
         let (port, _) = fake_atelier(vec![]);
-        let mcp = Mcp { port, task: None };
+        let mcp = Mcp { port, task: None, mission: false };
         let polls = RefCell::new(0);
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |_: f64| { *polls.borrow_mut() += 1; time.set(time.get() + 120.0); });

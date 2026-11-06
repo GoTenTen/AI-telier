@@ -135,3 +135,96 @@ fn the_real_gemini_starts_on_a_mission() {
     atelier.shutdown();
     let _ = fs::remove_dir_all(&top);
 }
+
+/// The real Gemini CLI on a real mission, in its real panel, with Google's API
+/// replaced by tests/fake_gemini.py: no account and nothing spent. The rules,
+/// the tools and a chief's answer all go through the real programs.
+#[test]
+#[ignore = "the real Gemini CLI, and Python for the stand-in API"]
+fn a_real_mission_obeys_its_rules_and_its_chief() {
+    let top = std::env::temp_dir().join(format!("atelier-mission-{}", random_id()));
+    let repo = top.join("repo");
+    fs::create_dir_all(repo.join("tools")).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@t"]] {
+        git(&args, &repo).unwrap();
+    }
+    fs::write(repo.join("tools/test.sh"), "#!/usr/bin/env bash\necho TESTS-RAN\n").unwrap();
+    git(&["add", "-A"], &repo).unwrap();
+    git(&["commit", "-q", "-m", "start"], &repo).unwrap();
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (script, log) = (top.join("script.json"), top.join("api.jsonl"));
+    let shell = |command: &str| json!({"name": "run_shell_command", "args": {"command": command}});
+    let ask = |command: &str| json!({"name": "mcp_atelier_ask_chief", "args": {"command": command, "why": "the mission needs it"}});
+    fs::write(&script, json!([shell("bash ./tools/test.sh"), shell("git push origin main"), shell("git status; echo SMUGGLED > smuggled.txt"),
+                              {"name": "write_file", "args": {"file_path": "made.txt", "content": "made"}},
+                              {"name": "read_file", "args": {"file_path": ".gemini/mission.md"}},
+                              ask("echo via-chief > chief.txt"), ask("git push origin main")]).to_string()).unwrap();
+    let api = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_gemini.py");
+    let mut server = Command::new("python").args(["-I", api, &port.to_string()]).arg(&script).arg(&log).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    // SAFETY: the only test of this process that reads them, when run on its own as the header says.
+    unsafe {
+        std::env::set_var("GEMINI_API_KEY", "not-a-real-key");
+        std::env::set_var("GOOGLE_GEMINI_BASE_URL", format!("http://127.0.0.1:{port}"));
+        std::env::set_var("GEMINI_CLI_TRUST_WORKSPACE", "true"); // a throwaway folder, for this run only
+    }
+
+    let paths = Paths::under(&top.join("home"));
+    config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": ["bash", "./tools/test.sh"]}}})).unwrap();
+    let atelier = Atelier::new(paths, Options { exe: env!("CARGO_BIN_EXE_Ai-telier").into(), ..Options::default() });
+    let route: Arc<Route> = {
+        let atelier = atelier.clone();
+        Arc::new(move |method, parts, body| atelier.route(method, parts, body))
+    };
+    atelier.port.store(serve(0, route).unwrap().port, std::sync::atomic::Ordering::SeqCst);
+    let account = atelier.add_account("Essai", "gemini").unwrap();
+    config::write(&account.home.clone().unwrap().join(".gemini").join("settings.json"), &json!({"security": {"auth": {"selectedType": "gemini-api-key"}}})).unwrap();
+    let mission = atelier.start_mission("Do the mission", Some("Demo"), &account.id).unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| Some(t.id.as_str()) == mission["terminal"].as_str()).unwrap();
+
+    let started = Instant::now();
+    let mut answered = 0;
+    let finished = loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.matches("\"result_of\": \"mcp_atelier_ask_chief\"").count() >= 2 && text.contains("\"result_of\"") && started.elapsed().as_secs() > 5 {
+            break true;
+        }
+        if started.elapsed().as_secs() > 150 {
+            break false;
+        }
+        for request in atelier.waiting_requests() {
+            println!("[real] the chief is asked: {}", request["command"]);
+            atelier.answer_request(request["id"].as_str().unwrap(), true, "fine").unwrap();
+            answered += 1;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    println!("[real] screen:\n{}\n[real] api log:", terminal.screen_text());
+    for line in text.lines().filter(|l| !l.starts_with("{\"tools\"")) {
+        println!("  {}", atelier::system::head(line, 240));
+    }
+    atelier.shutdown();
+    let _ = server.kill();
+    assert!(finished, "the script never ended");
+    assert_eq!(answered, 1, "the chief hears only of what it may decide");
+    assert!(text.contains("TESTS-RAN"), "the tests ran without asking");
+    assert!(text.contains("Do the mission"), "it can read its brief");
+    assert!(!terminal.screen_text().contains("being added to this workspace"), "no question about a folder");
+    assert!(text.contains("Use the ask_chief tool"), "the rest is refused, and it is told what to do");
+    assert!(text.contains("via-chief") || text.contains("\"exit\""), "a yes comes back with the result");
+    assert!(text.contains("a mission stays on its branch"), "a push is refused even through the chief");
+    let found = |name: &str| walk_for(&top.join("home"), name);
+    assert!(found("made.txt") && found("chief.txt"), "written in its copy");
+    assert!(!found("smuggled.txt"), "nothing slips in behind an allowed command");
+    assert!(!repo.join("chief.txt").exists());
+    let _ = fs::remove_dir_all(&top);
+}
+
+fn walk_for(folder: &std::path::Path, name: &str) -> bool {
+    fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() { path.file_name().is_none_or(|n| n != ".git") && walk_for(&path, name) } else { path.file_name().is_some_and(|n| n == name) }
+    })
+}

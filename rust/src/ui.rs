@@ -308,6 +308,12 @@ impl App {
                 }
             });
             ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
+            let requests = self.state["requests"].as_u64().unwrap_or(0);
+            if requests > 0 {
+                let text = if self.state["chief"] == true { format!("{requests} demande(s) en attente du chef") }
+                           else { format!("{requests} demande(s) en attente : ouvre une session libre Claude") };
+                ui.colored_label(WAIT, text);
+            }
             if wide(ui, "Nouvelle mission") {
                 self.dialog = Dialog::NewMission { project: self.current_project(), account: chosen.clone(), mission: String::new() };
             }

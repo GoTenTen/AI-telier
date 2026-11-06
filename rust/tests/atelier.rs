@@ -140,7 +140,7 @@ impl World {
     }
 
     fn mcp(&self, task: Option<&str>) -> Mcp {
-        Mcp { port: self.port, task: task.map(str::to_owned) }
+        Mcp { port: self.port, task: task.map(str::to_owned), mission: false }
     }
 }
 
@@ -820,4 +820,234 @@ fn the_processor_is_read_and_reported() {
     world.atelier.read_processor();
     let load = world.atelier.state()["processor"].as_f64().expect("a load after two readings");
     assert!((0.0..=100.0).contains(&load), "{load}");
+}
+
+fn mission_with_gemini(world: &World) -> Value {
+    world.atelier.start_mission("Build the shop", Some("Demo"), "gemini").unwrap()
+}
+
+fn wait_request(world: &World, ident: &str, wanted: &str) -> Value {
+    for _ in 0..200 {
+        let view = world.atelier.request_status(ident).unwrap();
+        if view["status"] == wanted {
+            return view;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the request never became {wanted}");
+}
+
+#[test]
+fn a_mission_starts_under_its_rules_and_with_its_tool() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = mission_with_gemini(&world);
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let at = argv.iter().position(|a| *a == "--policy").expect("the rules are given to Gemini");
+    let rules = fs::read_to_string(argv[at + 1]).unwrap();
+    assert!(rules.contains("\"git commit\"") && rules.contains("ask_chief"));
+    assert!(!argv.contains(&"--yolo") && !argv.contains(&"--approval-mode"));
+    let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
+    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
+    assert!(settings["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+
+    // A pause and a resume keep them.
+    world.atelier.close_terminal(mission["terminal"].as_str().unwrap());
+    world.atelier.resume_task(mission["id"].as_str().unwrap()).unwrap();
+    assert!(world.wait_cli_runs(2)[1]["argv"].to_string().contains("--policy"));
+}
+
+#[test]
+fn a_plain_gemini_task_gets_neither_rules_nor_chief() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
+    let runs = world.wait_cli_runs(1);
+    assert!(!runs[0]["argv"].to_string().contains("--policy"));
+    let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
+    let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".gemini").join("settings.json")).unwrap()).unwrap();
+    assert!(!settings["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
+    assert!(world.atelier.ask_chief(task["id"].as_str().unwrap(), "echo hi", "x").is_err());
+}
+
+#[test]
+fn the_rules_name_the_projects_tests() {
+    let rules = atelier::atelier::mission_policy(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+    assert!(rules.contains("\"bash ./tools/test.sh\"") && rules.contains("\"./tools/test.sh\""));
+    assert!(rules.contains("commandRegex = \".*\"\ndecision = \"deny\""), "everything else is refused");
+    assert!(!rules.contains("git push") && !rules.contains("yolo"));
+    let quoted = atelier::atelier::mission_policy(&["run \"it\"".to_owned()]);
+    assert!(quoted.contains("\"run \\\"it\\\"\""), "{quoted}");
+    assert!(!atelier::atelier::mission_policy(&[]).contains("\"\""), "no test command, no empty prefix that would allow everything");
+}
+
+#[test]
+fn what_a_chief_can_never_approve() {
+    use atelier::atelier::forbidden;
+    for command in ["git push origin main", "git  push", "GIT PUSH", "git.exe push", "git -c a=b push", "cd x && git merge main", "git reset --hard", "git clean -fd",
+                    "git checkout main", "git switch main", "git config user.name x", "git remote add o u", "git worktree add ../x", "git rebase main",
+                    "rm -rf /", "echo ok; rm x", "(rm x)", "$(rm x)", "rmdir x", "del x", "shutdown /s", "format c:", "sudo x", "bash -c \"git push\""] {
+        assert!(forbidden(command).is_some(), "{command}");
+    }
+    for command in ["npm test", "git rm old.txt", "python tools/check.py", "ls -la", "cat format.txt", "mkdir out", "git stash list", "rojo build"] {
+        assert!(forbidden(command).is_none(), "{command}");
+    }
+}
+
+#[test]
+fn a_request_goes_to_the_chief_and_a_yes_runs_it_in_the_mission_copy() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let chief = world.atelier.open_free_session("claude").unwrap();
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    let mission = mission_with_gemini(&world);
+    let task = mission["id"].as_str().unwrap();
+    let asked = world.atelier.ask_chief(task, "echo hello > asked.txt; echo printed", "the mission needs it").unwrap();
+    assert_eq!(asked["status"], "waiting");
+    let ident = asked["id"].as_str().unwrap().to_owned();
+    assert_eq!(world.atelier.waiting_requests().len(), 1);
+    assert_eq!(world.atelier.state()["requests"], 1);
+
+    let mut line = String::new();
+    for _ in 0..100 {
+        line = fs::read_to_string(&typed).unwrap_or_default();
+        if line.contains('\n') { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(line.contains(&ident) && line.contains("echo hello") && line.contains("answer_request"), "{line:?}");
+    assert_eq!(line.lines().count(), 1, "one message, sent once");
+    assert!(chief.alive());
+
+    // Asked again: the same request, the chief is not told twice.
+    assert_eq!(world.atelier.ask_chief(task, "echo hello > asked.txt; echo printed", "again").unwrap()["id"], ident.as_str());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(fs::read_to_string(&typed).unwrap().lines().count(), 1);
+
+    let copy = PathBuf::from(world.wait_cli_runs(2).iter().find(|r| r["cwd"].as_str().unwrap().contains("tache")).unwrap()["cwd"].as_str().unwrap());
+    assert!(!copy.join("asked.txt").exists(), "nothing before the answer");
+    world.atelier.answer_request(&ident, true, "fine").unwrap();
+    let done = wait_request(&world, &ident, "done");
+    assert_eq!(done["exit"], 0);
+    assert!(done["output"].as_str().unwrap().contains("printed"));
+    assert!(copy.join("asked.txt").is_file(), "it ran in the mission's copy");
+    assert!(!world.repo.join("asked.txt").exists());
+    assert!(world.atelier.answer_request(&ident, true, "again").is_err(), "never twice");
+    assert_eq!(world.atelier.waiting_requests().len(), 0);
+}
+
+#[test]
+fn a_no_is_explained_and_runs_nothing() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = mission_with_gemini(&world);
+    let task = mission["id"].as_str().unwrap();
+    let asked = world.atelier.ask_chief(task, "echo x > nope.txt", "because").unwrap();
+    let ident = asked["id"].as_str().unwrap();
+    let refused = world.atelier.answer_request(ident, false, "out of scope").unwrap();
+    assert_eq!(refused["status"], "refused");
+    assert_eq!(refused["reason"], "out of scope");
+    let runs = world.wait_cli_runs(1);
+    assert!(!PathBuf::from(runs[0]["cwd"].as_str().unwrap()).join("nope.txt").exists());
+    // Delivered once: the same command later is a new question.
+    assert_eq!(world.atelier.ask_chief(task, "echo x > nope.txt", "again").unwrap()["status"], "refused");
+    assert_eq!(world.atelier.ask_chief(task, "echo x > nope.txt", "again").unwrap()["status"], "waiting");
+}
+
+#[test]
+fn a_forbidden_command_never_reaches_the_chief() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = mission_with_gemini(&world);
+    let refused = world.atelier.ask_chief(mission["id"].as_str().unwrap(), "git push origin main", "please").unwrap();
+    assert_eq!(refused["status"], "refused");
+    assert!(world.atelier.waiting_requests().is_empty());
+    assert!(world.atelier.answer_request("nobody", true, "x").is_err());
+    assert!(world.atelier.ask_chief("nobody", "ls", "x").is_err());
+}
+
+#[test]
+fn a_request_cannot_type_in_the_chiefs_console() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    world.atelier.open_free_session("claude").unwrap();
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    let mission = mission_with_gemini(&world);
+    let task = mission["id"].as_str().unwrap();
+    world.atelier.ask_chief(task, "echo a\nsecond line\r\x1b[201~third", "why\nnew line\x1b[201~\x03").unwrap();
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = fs::read_to_string(&typed).unwrap_or_default();
+        if text.contains('\n') { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    let text = fs::read_to_string(&typed).unwrap_or(text);
+    assert_eq!(text.lines().count(), 1, "line breaks and keys are gone: {text:?}");
+    assert!(text.contains("second line") && !text.contains('\u{1b}'), "{text:?}");
+}
+
+#[test]
+fn a_chief_opened_later_still_hears_of_it() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = mission_with_gemini(&world);
+    assert_eq!(world.atelier.state()["chief"], false);
+    let asked = world.atelier.ask_chief(mission["id"].as_str().unwrap(), "ls", "to see").unwrap();
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    world.atelier.request_status(asked["id"].as_str().unwrap()).unwrap();
+    assert!(!typed.exists(), "nobody to tell, and nothing runs");
+    world.atelier.open_free_session("claude").unwrap();
+    assert_eq!(world.atelier.state()["chief"], true);
+    world.atelier.request_status(asked["id"].as_str().unwrap()).unwrap();
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = fs::read_to_string(&typed).unwrap_or_default();
+        if text.contains('\n') { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(text.contains(asked["id"].as_str().unwrap()), "{text:?}");
+}
+
+#[test]
+fn the_tools_are_shared_out_by_role() {
+    use atelier::mcp::Mcp;
+    let names = |mcp: Mcp| mcp.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let chief = names(Mcp { port: 1, task: None, mission: false });
+    assert!(chief.contains(&"answer_request".to_owned()) && chief.contains(&"list_requests".to_owned()) && !chief.contains(&"ask_chief".to_owned()));
+    let mission = names(Mcp { port: 1, task: Some("t".to_owned()), mission: true });
+    assert!(mission.contains(&"ask_chief".to_owned()) && !mission.contains(&"answer_request".to_owned()));
+    let plain = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false });
+    assert!(!plain.contains(&"ask_chief".to_owned()) && !plain.contains(&"answer_request".to_owned()));
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: true };
+    assert!(mcp.run_tool("answer_request", &json!({"id": "x", "approve": true}))["error"].as_str().unwrap().contains("unknown"), "a mission never answers itself");
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false };
+    assert!(mcp.run_tool("ask_chief", &json!({"command": "ls"}))["error"].as_str().unwrap().contains("unknown"));
+}
+
+#[test]
+fn ask_chief_over_the_real_tools_waits_for_the_answer() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"gemini": example("fake_cli").to_string_lossy()}));
+    let mission = mission_with_gemini(&world);
+    let task = mission["id"].as_str().unwrap().to_owned();
+    let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true };
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false };
+
+    // Nobody answers: it comes back, saying so, and asking again goes on with the same request.
+    let clock = std::cell::Cell::new(0.0);
+    let waited = mcp.ask_chief(&task, &json!({"command": "echo via-http", "why": "test"}), 5.0, 2.0, &|| clock.get(), &|s| clock.set(clock.get() + s));
+    assert_eq!(waited["status"], "waiting");
+    assert!(waited["note"].as_str().unwrap().contains("call ask_chief again"));
+    assert!(chief.run_tool("list_requests", &json!({})).to_string().contains("echo via-http"));
+
+    let answer = chief.run_tool("answer_request", &json!({"id": waited["id"], "approve": true, "reason": "ok"}));
+    assert_eq!(answer["status"], "running", "{answer}");
+    let clock = std::cell::Cell::new(0.0);
+    let done = mcp.ask_chief(&task, &json!({"command": "echo via-http", "why": "test"}), 30.0, 0.1, &|| clock.get(), &|s| {
+        clock.set(clock.get() + s);
+        std::thread::sleep(Duration::from_secs_f64(s));
+    });
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["output"].as_str().unwrap().contains("via-http"));
 }
