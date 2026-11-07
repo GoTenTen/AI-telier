@@ -127,6 +127,7 @@ fn a_real_mission_obeys_its_rules_and_its_chief() {
     fs::write(&script, json!([shell("bash ./tools/test.sh"), shell("git push origin main"), shell("git status; echo SMUGGLED > smuggled.txt"),
                               shell("echo UNLISTED > unlisted.txt"),
                               {"name": "write_file", "args": {"Path": copy.join("made.txt").to_string_lossy(), "Content": "made"}},
+                              shell("git log -n 1"), shell("git add -A"), shell("git commit -m \"Add the made file\""), shell("git diff --stat HEAD~1"), shell("ls -a"),
                               {"name": "write_file", "args": {"Path": copy.join(".agents").join("hooks.json").to_string_lossy(), "Content": "{}"}},
                               ask("echo via-chief > chief.txt"), ask("git push origin main"),
                               tool("tell_chief", json!({"message": "Mission over"}))]).to_string()).unwrap();
@@ -189,6 +190,8 @@ fn a_real_mission_obeys_its_rules_and_its_chief() {
     assert_eq!(answered, 1, "the chief hears only of what it may decide");
     assert!(text.contains("Your task") && text.contains("Do the mission"), "the first message arrives whole");
     assert!(text.contains("TESTS-RAN"), "the tests ran without asking, without Git Bash on its PATH");
+    let branch = mission["branch"].as_str().unwrap();
+    assert!(git(&["log", "--oneline", "-1", branch], &repo).unwrap().contains("Add the made file"), "with arguments too, nobody asked");
     assert!(text.contains("Use the ask_chief tool"), "the rest is refused, and it is told what to do");
     assert!(text.contains("a mission stays on its branch"), "a push is refused even through the chief");
     assert!(told.contains("Demande") && told.contains("Mission over"), "the chief reads both");

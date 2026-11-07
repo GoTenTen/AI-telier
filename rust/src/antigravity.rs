@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::system::quiet;
 
 /// What a mission does without asking anyone, besides reading and editing in its copy.
-const MISSION_COMMANDS: [&str; 6] = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
+const MISSION_COMMANDS: [&str; 13] = ["git status", "git diff", "git log", "git show", "git add", "git commit", "git rev-parse", "git branch --show-current",
+                                     "ls", "dir", "pwd", "Get-ChildItem", "Get-Location"];
 /// Refused in every mode, whatever else allows them.
 const MISSION_DENIED: [&str; 11] = ["git push", "git merge", "git rebase", "git reset", "git clean", "git checkout", "git switch",
                                     "git worktree", "git remote", "git config", "rm"];
@@ -90,7 +91,8 @@ pub fn hook_answer(input: &Value, settings: &Value) -> Value {
         .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
     // Git writes wherever --output says, and the shell splits on quotes as it likes.
     if allowed && !command.contains(|c| NOT_PLAIN.contains(c)) && !command.contains("--output") {
-        return json!({"decision": "allow"});
+        // Not "allow": a rule of the settings only covers a command alone, and with its arguments the player would be asked.
+        return json!({"decision": "auto_approve"});
     }
     json!({"decision": "deny", "reason": ASK_INSTEAD})
 }
@@ -150,11 +152,11 @@ mod tests {
     #[test]
     fn the_hook_lets_only_plain_allowed_commands_through() {
         let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
-        for line in ["git status", "git diff --stat", "git commit -m done", "bash ./tools/test.sh", "./tools/test.sh --fast"] {
-            assert_eq!(hook_answer(&command(line), &settings)["decision"], "allow", "{line}");
+        for line in ["git status", "git diff --stat", "git log -n 1", "git add -A", "git commit -m \"Add the shop\"", "git branch --show-current", "bash ./tools/test.sh", "./tools/test.sh --fast", "ls -la"] {
+            assert_eq!(hook_answer(&command(line), &settings)["decision"], "auto_approve", "{line}");
         }
         for line in ["git push origin main", "git statusx", "git status; rm x", "git status && rm x", "git status | sh", "git status > out", "git log --output=../x", "git log $(rm x)", "git log `rm x`",
-                     "git status\nrm x", "echo hi", "", "git commit -m \"a\"; curl x"] {
+                     "git status\nrm x", "echo hi", "", "git commit -m \"a\"; curl x", "git branch -D main", "lsx"] {
             let answer = hook_answer(&command(line), &settings);
             assert_eq!(answer["decision"], "deny", "{line}");
             assert!(answer["reason"].as_str().unwrap().contains("ask_chief"));

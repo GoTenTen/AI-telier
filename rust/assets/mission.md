@@ -7,7 +7,7 @@ Who is who:
 
 First read the project's rules: whichever of AGENTS.md, GEMINI.md, CLAUDE.md and docs/HANDOFF.md exist at its root. They come before everything below except the limits.
 
-What you do alone: read and edit files in your working copy, run the project's tests, and use git status, diff, log, show, add and commit.
+What you do alone: read and edit files in your working copy, run the project's tests, use git status, diff, log, show, add, commit and rev-parse, and list folders with ls or dir.
 - Commands run one at a time, in PowerShell, written plainly: no ;, &&, |, >, <, $ or backticks, even inside quotes. Anything else is refused.
 - Commit with a message on one line, with `git commit -m "message"`.
 - Run the project's tests before every commit, and commit only when they pass.
