@@ -20,7 +20,7 @@ use crate::antigravity;
 use crate::backend::Backend;
 use crate::claude_info;
 use crate::config::{self, Paths};
-use crate::mcp::AGENT_TOOLS;
+use crate::mcp::{AGENT_TOOLS, CHIEF_TOOLS};
 use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
 use crate::projects::{self, Projects, command_of};
 use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
@@ -65,6 +65,54 @@ pub fn forbidden(command: &str) -> Option<&'static str> {
 }
 
 /// One line for the chief's console: nothing a console would read as a key or a command.
+fn console_block(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
+}
+
+/// Writes in a console as if pasted and sent: Enter apart from the paste, or it joins it.
+fn send_message(terminal: &Arc<Terminal>, text: &str) {
+    terminal.write(format!("\x1b[200~{text}\x1b[201~").into_bytes());
+    let terminal = terminal.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        terminal.write(b"\r".to_vec());
+    });
+}
+
+/// Once an Antigravity session shows its prompt: connects its tools, which it
+/// only does for a turn after /mcp was opened, then sends its first message. It
+/// shows no prompt while it asks whether to trust the folder: that answer is the player's.
+fn prepare_antigravity(terminal: Arc<Terminal>, first_message: Option<String>) {
+    std::thread::spawn(move || {
+        let wait_for = |what: &str, seconds: u64| {
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs() < seconds {
+                if !terminal.alive() {
+                    return false;
+                }
+                if terminal.screen_text().contains(what) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            false
+        };
+        if !wait_for("for shortcuts", 3600) {
+            return;
+        }
+        terminal.write(b"/mcp".to_vec());
+        std::thread::sleep(Duration::from_millis(300));
+        terminal.write(b"\r".to_vec());
+        wait_for("Tools:", 20);
+        terminal.write(b"\x1b".to_vec());
+        wait_for("for shortcuts", 5);
+        std::thread::sleep(Duration::from_millis(300));
+        if let Some(message) = first_message {
+            send_message(&terminal, &message);
+        }
+    });
+}
+
 fn console_line(text: &str, limit: usize) -> String {
     let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let flat = flat.trim();
@@ -74,12 +122,8 @@ fn console_line(text: &str, limit: usize) -> String {
 /// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
 
-const SUPER_RULES: &str = "\n\nYou are a super agent on one mission, working on your own for long stretches. Rules of a mission: \
-add new files rather than changing existing ones, unless the mission says otherwise; run the project's tests before every commit, and commit only when they pass; \
-make no design decision and merge nothing: ask the user. End the mission with one single report, in French: what is done, on which branch, what the user must check. \\
-You may edit files in your copy, run the project's tests and use git status, diff, log, show, add and commit: everything else is refused. For any other command, call ask_chief with the exact command and your reason: \\
-your chief decides, and if it says yes the command runs in your copy and you get its output. If the answer says it is still waiting, call ask_chief again with the same command; meanwhile do what you can without it. \\
-Your sub-agents never call ask_chief: they tell you what they need, and you decide.";
+const SUPER_RULES: &str = include_str!("../assets/mission.md");
+const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
 
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
 discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \
@@ -202,6 +246,9 @@ pub struct Atelier {
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
+    mission_settings: Option<Value>,
+    chosen_chief: Mutex<Option<String>>,
+    unread_reports: Mutex<Vec<String>>,
     logins: Mutex<HashMap<String, Value>>,
     agy_usage: Mutex<Vec<Value>>,
     agy_models: Mutex<Vec<Value>>,
@@ -218,6 +265,8 @@ pub struct Options {
     pub rojo_answers: projects::Check,
     pub studio_open: projects::Check,
     pub exe: PathBuf,
+    /// More settings for a mission: only the tests have any.
+    pub mission_settings: Option<Value>,
 }
 
 impl Default for Options {
@@ -228,6 +277,7 @@ impl Default for Options {
             rojo_answers: Arc::new(projects::rojo_answers),
             studio_open: Arc::new(projects::studio_open),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Ai-telier.exe")),
+            mission_settings: None,
         }
     }
 }
@@ -269,6 +319,8 @@ impl Atelier {
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
                 requests: Mutex::new(Vec::new()),
+                chosen_chief: Mutex::new(None),
+                unread_reports: Mutex::new(Vec::new()),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_models: Mutex::new(Vec::new()),
@@ -277,6 +329,7 @@ impl Atelier {
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
                 exe: options.exe,
+                mission_settings: options.mission_settings,
                 config: Mutex::new(config),
             }
         })
@@ -437,11 +490,11 @@ impl Atelier {
         self.config.lock().unwrap()["projects"].get(project).is_some()
     }
 
-    fn worktree(&self, repo: &Path, ident: &str, where_: &Path, name: &str) -> Result<PathBuf, String> {
+    fn worktree(&self, repo: &Path, ident: &str, where_: &Path, name: &str, start: &str) -> Result<PathBuf, String> {
         let folder = where_.join(name);
         fs::create_dir_all(where_).map_err(|e| e.to_string())?;
         let branch = format!("atelier/{ident}");
-        git(&["worktree", "add", "-b", &branch, &folder.to_string_lossy(), "HEAD"], repo)?;
+        git(&["worktree", "add", "-b", &branch, &folder.to_string_lossy(), start], repo)?;
         Ok(folder)
     }
 
@@ -470,7 +523,7 @@ impl Atelier {
         }
         let ident = new_ident();
         let repo = source.unwrap_or_else(|| self.project_path(&project));
-        let folder = self.worktree(&repo, &ident, &self.paths.agents_work, &ident)?;
+        let folder = self.worktree(&repo, &ident, &self.paths.agents_work, &ident, "HEAD")?;
         let config = self.config();
         let test = command_of(config["projects"][&project].get("test")).join(" ");
         let effort = config["settings"]["agent_effort"].as_str().unwrap_or("medium");
@@ -791,19 +844,44 @@ impl Atelier {
     pub fn open_free_session(&self, account: &str) -> Answer<Arc<Terminal>> {
         let account = self.account_of(account);
         let folder = self.conductor_folder()?;
-        let argv = if account.provider == "claude" { self.claude_argv(&[])? } else { self.agy_argv(&[])? };
+        let argv = if account.provider == "claude" {
+            self.claude_argv(&["--allowedTools".to_owned(), Self::chief_allowed()])?
+        } else {
+            self.agy_argv(&[])?
+        };
         let config = self.config();
         let is_claude = account.provider == "claude";
-        self.open(Spec {
+        let terminal = self.open(Spec {
             title: account.name.clone(),
             argv,
             folder,
-            env: account.env(),
+            env: self.session_env(&account),
             kind: account.provider.clone(),
             task: None,
             model: config["settings"][if is_claude { "claude_model" } else { "agy_model" }].as_str().unwrap_or("").to_owned(),
             effort: if is_claude { config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned() } else { String::new() },
-        })
+        })?;
+        if !is_claude {
+            prepare_antigravity(terminal.clone(), None);
+        }
+        Ok(terminal)
+    }
+
+    /// Antigravity runs its commands in PowerShell, where the project's `bash` must be found too.
+    fn session_env(&self, account: &Account) -> HashMap<String, String> {
+        let mut env = account.env();
+        if account.provider == "antigravity"
+            && let Some(bin) = git_bash().as_deref().and_then(Path::parent).map(Path::to_path_buf)
+        {
+            let path = std::env::var("PATH").unwrap_or_default();
+            env.insert("PATH".to_owned(), format!("{};{path}", bin.display()));
+        }
+        env
+    }
+
+    /// The tools a chief uses without being asked each time. Starting a mission stays the player's to allow.
+    fn chief_allowed() -> String {
+        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| **name != "start_mission")).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     fn mcp_server(&self, task: Option<&str>) -> Value {
@@ -908,15 +986,23 @@ impl Atelier {
              in parallel, each on its own branch. Stay on your branch and commit your work there, following the project's rules. \
              Never merge into another branch and never push: the user decides that. Speak French to the user.\n\n{DELEGATE}");
         if task["super"] == true {
+            brief.push_str("\n\n");
             brief.push_str(SUPER_RULES);
         }
         let config = self.config();
-        let mut spec = Spec { title, argv: Vec::new(), folder: folder.clone(), env: account.env(), kind: account.provider.clone(),
+        let mut first_message = None;
+        let mut antigravity_session = false;
+        let mut spec = Spec { title, argv: Vec::new(), folder: folder.clone(), env: self.session_env(&account), kind: account.provider.clone(),
                               task: Some(ident.clone()), model: String::new(), effort: String::new() };
         if account.provider == "claude" {
             let tools_file = self.task_tools_file(&ident);
-            config::write(&tools_file, &json!({"mcpServers": self.mcp_server(Some(&ident))})).map_err(|e| e.to_string())?;
-            let allowed = AGENT_TOOLS.iter().map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",");
+            // Any Claude session can be chosen as a chief.
+            let mut servers = self.mcp_server(Some(&ident));
+            servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--chief"));
+            config::write(&tools_file, &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
+            let allowed = Self::chief_allowed();
+            brief.push_str("\n\n");
+            brief.push_str(CHIEF_BRIEF);
             let mut extra = vec!["--append-system-prompt".to_owned(), brief, "-n".to_owned(), spec.title.clone(),
                                  "--mcp-config".to_owned(), tools_file.to_string_lossy().into_owned(),
                                  "--allowedTools".to_owned(), allowed];
@@ -939,13 +1025,15 @@ impl Atelier {
                 servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--mission"));
                 let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
                 let rules = self.paths.data.join("policies").join(format!("{ident}.json"));
-                config::write(&rules, &antigravity::mission_settings(&test)).map_err(|e| e.to_string())?;
-                // Through a file: the shell that starts a hook breaks on quotes. A hook that fails blocks the command.
-                let guard = format!("@\"{}\" --mission-hook \"{}\"
-", self.exe.display(), rules.display());
-                fs::create_dir_all(folder.join(".agents")).map_err(|e| e.to_string())?;
-                fs::write(folder.join(".agents").join("guard.cmd"), guard).map_err(|e| e.to_string())?;
-                let place = folder.join(".agents").join("guard.cmd").to_string_lossy().replace(' ', "^ ");
+                let mut settings = antigravity::mission_settings(&test);
+                if let (Some(fields), Some(more)) = (settings.as_object_mut(), self.mission_settings.as_ref().and_then(Value::as_object)) {
+                    fields.extend(more.clone());
+                }
+                config::write(&rules, &settings).map_err(|e| e.to_string())?;
+                // Through a file, out of its copy: the shell that starts a hook breaks on quotes. A hook that fails blocks the command.
+                let guard_file = rules.with_extension("cmd");
+                fs::write(&guard_file, format!("@\"{}\" --mission-hook \"{}\"\r\n", self.exe.display(), rules.display())).map_err(|e| e.to_string())?;
+                let place = guard_file.to_string_lossy().replace(' ', "^ ");
                 let hooks = json!({"mission-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": place, "timeout": 10}]}]}});
                 config::write(&folder.join(".agents").join("hooks.json"), &hooks).map_err(|e| e.to_string())?;
                 extra.extend(["--settings".to_owned(), rules.to_string_lossy().into_owned(), "--mode".to_owned(), "accept-edits".to_owned()]);
@@ -965,12 +1053,16 @@ impl Atelier {
             if resume {
                 extra.push("--continue".to_owned());
             } else {
-                extra.extend(["-i".to_owned(), format!("{brief}\n\nYour task:\n\n{message}\n")]);
+                first_message = Some(console_block(&format!("{brief}\n\nYour task:\n\n{message}")));
             }
             spec.argv = self.agy_argv(&extra)?;
+            antigravity_session = true;
             spec.model = config["settings"]["agy_model"].as_str().unwrap_or("").to_owned();
         }
         let terminal = self.open(spec)?;
+        if antigravity_session {
+            prepare_antigravity(terminal.clone(), first_message);
+        }
         let mut tasks = self.tasks.lock().unwrap();
         if let Some(entry) = tasks.iter_mut().find(|t| t["id"] == ident.as_str()) {
             entry["terminal"] = json!(terminal.id);
@@ -991,7 +1083,7 @@ impl Atelier {
     }
 
     pub fn start_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>) -> Answer {
-        self.begin_task(task, project, images, account, false)
+        self.begin_task(task, project, images, account, false, None)
     }
 
     /// How many super agents may run at once, as the player set it.
@@ -1004,25 +1096,80 @@ impl Atelier {
         tasks.iter().filter(|t| t["super"] == true && self.running_terminal(t).is_some()).count()
     }
 
-    /// The session the requests go to: the first free Claude Code session.
-    fn chief(&self) -> Option<Arc<Terminal>> {
-        self.terminals().into_iter().find(|t| t.spec.kind == "claude" && t.spec.task.is_none() && t.alive())
+    /// The sessions that can be a chief: Claude Code's, free ones first.
+    pub fn chief_candidates(&self) -> Vec<Arc<Terminal>> {
+        let mut found: Vec<Arc<Terminal>> = self.terminals().into_iter().filter(|t| t.spec.kind == "claude" && t.alive()).collect();
+        found.sort_by_key(|t| t.spec.task.is_some());
+        found
     }
 
-    /// Writes a request in the chief's console, as if pasted and sent: an idle
-    /// session only wakes up on a message.
+    /// The session the requests go to: the one the player chose, or the first there is.
+    fn chief(&self) -> Option<Arc<Terminal>> {
+        let candidates = self.chief_candidates();
+        let chosen = self.chosen_chief.lock().unwrap().clone();
+        candidates.iter().find(|t| Some(&t.id) == chosen.as_ref()).cloned().or_else(|| candidates.into_iter().next())
+    }
+
+    pub fn choose_chief(&self, terminal: &str) {
+        *self.chosen_chief.lock().unwrap() = Some(terminal.to_owned());
+    }
+
+    /// Writes a request in the chief's console. An idle session only wakes up on a message.
     fn tell_chief(&self, request: &mut Value) {
         let Some(chief) = self.chief() else { return };
         let line = format!(
             "[Ai-telier] Demande {} du super agent « {} » : lancer `{}` dans sa copie. Sa raison, donnée par lui : {}. Applique tes règles sur les demandes, puis réponds avec answer_request.",
             request["id"].as_str().unwrap_or(""), console_line(request["title"].as_str().unwrap_or(""), 80),
             console_line(request["command"].as_str().unwrap_or(""), 800), console_line(request["why"].as_str().unwrap_or(""), 400));
-        chief.write(format!("\x1b[200~{line}\x1b[201~").into_bytes());
+        send_message(&chief, &line);
         request["told"] = json!(true);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200)); // Enter apart from the paste, or it joins it
-            chief.write(b"\r".to_vec());
-        });
+    }
+
+    /// A super agent's message for its chief, kept until a chief is there to read it.
+    pub fn report_to_chief(&self, ident: &str, message: &str) -> Answer {
+        let task = self.task(ident)?;
+        if task["super"] != true {
+            return bad("only a super agent tells its chief");
+        }
+        let message = message.trim();
+        if message.is_empty() {
+            return bad("a message is needed");
+        }
+        let line = format!("[Ai-telier] Message du super agent « {} » ({}, branche {}) : {}",
+                           console_line(task["title"].as_str().unwrap_or(""), 80), ident, task["branch"].as_str().unwrap_or(""), console_line(message, 3000));
+        let mut waiting = self.unread_reports.lock().unwrap();
+        waiting.push(line);
+        let told = self.deliver_reports(&mut waiting);
+        Ok(json!({"told": told, "note": if told { "your chief has it" } else { "no chief is open: it will read this when one is" }}))
+    }
+
+    fn deliver_reports(&self, waiting: &mut Vec<String>) -> bool {
+        let Some(chief) = self.chief() else { return false };
+        for line in waiting.drain(..) {
+            send_message(&chief, &line);
+        }
+        true
+    }
+
+    fn running_mission(&self, ident: &str) -> Answer<Arc<Terminal>> {
+        let task = self.task(ident)?;
+        if task["super"] != true {
+            return bad("this task is not a mission");
+        }
+        self.running_terminal(&task).ok_or_else(|| Problem::Bad("this mission is paused".to_owned()))
+    }
+
+    pub fn mission_screen(&self, ident: &str) -> Answer {
+        Ok(json!({"screen": self.running_mission(ident)?.screen_text()}))
+    }
+
+    pub fn tell_mission(&self, ident: &str, message: &str) -> Answer {
+        let message = console_block(message);
+        if message.trim().is_empty() {
+            return bad("a message is needed");
+        }
+        send_message(&self.running_mission(ident)?, &format!("[Ai-telier, de la part de ton chef] {message}"));
+        Ok(json!({"ok": true}))
     }
 
     /// A super agent asks its chief to run a command it may not run itself.
@@ -1113,12 +1260,26 @@ impl Atelier {
 
     /// A super agent: an Antigravity CLI session on one mission, in its own copy
     /// and branch like a task, under a limit so the quota lasts.
-    pub fn start_mission(&self, mission: &str, project: Option<&str>) -> Answer {
+    pub fn start_mission(&self, mission: &str, project: Option<&str>, from_branch: Option<&str>) -> Answer {
         self.room_for_a_super()?;
-        self.begin_task(mission, project, Vec::new(), Some("antigravity"), true)
+        self.begin_task(mission, project, Vec::new(), Some("antigravity"), true, from_branch.filter(|b| !b.is_empty()))
     }
 
-    fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, mission: bool) -> Answer {
+    /// A project's branches, the most recent first, and the one open in its folder.
+    pub fn project_branches(&self, project: Option<&str>) -> Answer {
+        let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
+            return bad("unknown project: none");
+        };
+        if !self.has_project(&project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let repo = self.project_path(&project);
+        let listed = git(&["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(subject)", "refs/heads"], &repo)?;
+        let branches: Vec<Value> = listed.lines().filter_map(|line| line.split_once('\t')).map(|(name, last)| json!({"name": name, "last_commit": last})).collect();
+        Ok(json!({"project": project, "open": git_value(&["branch", "--show-current"], &repo).trim(), "branches": branches}))
+    }
+
+    fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, mission: bool, from_branch: Option<&str>) -> Answer {
         let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
             return bad("unknown project: none");
         };
@@ -1136,10 +1297,20 @@ impl Atelier {
         if account.provider == "claude" { self.claude_argv(&[])?; } else { self.agy_argv(&[])?; }
         let repo = self.project_path(&project);
         let ident = new_ident();
-        let base = git(&["rev-parse", "HEAD"], &repo)?.trim().to_owned();
-        let base_branch = git(&["branch", "--show-current"], &repo)?.trim().to_owned();
+        let start = match from_branch {
+            Some(branch) => format!("refs/heads/{branch}"),
+            None => "HEAD".to_owned(),
+        };
+        let Ok(base) = git(&["rev-parse", "--verify", "--quiet", &start], &repo) else {
+            return bad(format!("il n'y a pas de branche {} dans ce projet", from_branch.unwrap_or("")));
+        };
+        let base = base.trim().to_owned();
+        let base_branch = match from_branch {
+            Some(branch) => branch.to_owned(),
+            None => git(&["branch", "--show-current"], &repo)?.trim().to_owned(),
+        };
         let slot = self.free_slot();
-        let folder = self.worktree(&repo, &ident, &self.paths.tasks_work, &slot)?;
+        let folder = self.worktree(&repo, &ident, &self.paths.tasks_work, &slot, &start)?;
         let first = task.lines().next().unwrap_or("");
         let title = if first.chars().count() > TITLE_LIMIT { format!("{}…", head(first, TITLE_LIMIT)) } else { first.to_owned() };
         let mut entry = json!({"id": ident, "project": project, "task": task, "title": title,
@@ -1446,7 +1617,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task
@@ -1460,6 +1631,7 @@ impl Atelier {
             let mut has_gpu = true;
             loop {
                 me.read_processor();
+                me.deliver_reports(&mut me.unread_reports.lock().unwrap());
                 if tick % 3 == 0 {
                     me.refresh_stats();
                     if has_gpu {
@@ -1529,6 +1701,11 @@ impl Atelier {
                 json!({"ok": true})
             }),
             ("POST", ["api", "agent", id, "discard"]) => self.discard(id).map(|_| json!({"ok": true})),
+            ("POST", ["api", "missions"]) => self.start_mission(&text("mission").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()),
+            ("POST", ["api", "branches"]) => self.project_branches(text("project").as_deref()),
+            ("POST", ["api", "mission", id, "report"]) => self.report_to_chief(id, &text("message").unwrap_or_default()),
+            ("POST", ["api", "mission", id, "message"]) => self.tell_mission(id, &text("message").unwrap_or_default()),
+            ("GET", ["api", "mission", id, "screen"]) => self.mission_screen(id),
             ("POST", ["api", "requests"]) => self.ask_chief(&text("task").unwrap_or_default(), &text("command").unwrap_or_default(), &text("why").unwrap_or_default()),
             ("GET", ["api", "requests"]) => Ok(json!(self.waiting_requests())),
             ("GET", ["api", "request", id]) => self.request_status(id),

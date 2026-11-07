@@ -42,7 +42,7 @@ enum Dialog {
     None,
     NewAgent { project: String, title: String, task: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
-    NewMission { project: String, mission: String },
+    NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String },
     AddProject { path: String, name: String, named: bool, test: String, roblox: bool },
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
@@ -224,6 +224,13 @@ impl App {
             .filter_map(|p| p["name"].as_str().map(|n| (n.to_owned(), n.to_owned()))).collect()
     }
 
+    /// The branch open in a project's folder, and them all for a list.
+    fn branches_of(&self, project: &str) -> (String, Vec<(String, String)>) {
+        let Ok(view) = self.atelier.project_branches(Some(project)) else { return (String::new(), Vec::new()) };
+        let names = view["branches"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|name| (name.to_owned(), name.to_owned())).collect();
+        (view["open"].as_str().unwrap_or("").to_owned(), names)
+    }
+
     fn current_project(&self) -> String {
         self.state["project"].as_str().unwrap_or("").to_owned()
     }
@@ -335,14 +342,27 @@ impl App {
                 }
             });
             ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
+            let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), t.spec.title.clone())).collect();
+            if chiefs.is_empty() {
+                ui.colored_label(WAIT, "Pas de chef : ouvre une session Claude");
+            } else {
+                let current = self.state["chief_id"].as_str().unwrap_or("").to_owned();
+                ui.horizontal(|ui| {
+                    ui.label("Chef");
+                    if let Some(id) = pick(ui, "chief", &current, &chiefs) {
+                        self.atelier.choose_chief(&id);
+                        self.read_state();
+                    }
+                });
+            }
             let requests = self.state["requests"].as_u64().unwrap_or(0);
             if requests > 0 {
-                let text = if self.state["chief"] == true { format!("{requests} demande(s) en attente du chef") }
-                           else { format!("{requests} demande(s) en attente : ouvre une session libre Claude") };
-                ui.colored_label(WAIT, text);
+                ui.colored_label(WAIT, format!("{requests} demande(s) en attente du chef"));
             }
             if wide(ui, "Nouvelle mission") {
-                self.dialog = Dialog::NewMission { project: self.current_project(), mission: String::new() };
+                let project = self.current_project();
+                let (from, branches) = self.branches_of(&project);
+                self.dialog = Dialog::NewMission { project, from, branches, mission: String::new() };
             }
         });
         card(ui, |ui| {
@@ -1016,21 +1036,29 @@ impl App {
                         }
                     });
                 }
-                Dialog::NewMission { project, mission } => {
+                Dialog::NewMission { project, from, branches, mission } => {
                     ui.heading("Nouvelle mission");
                     ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il modifie sa copie et lance les tests seul ; pour le reste, il demande au chef.");
                     if let Some(value) = pick(ui, "mission-project", project, &projects) {
                         *project = value;
+                        (*from, *branches) = self.branches_of(project);
                     }
+                    ui.horizontal(|ui| {
+                        ui.label("Partir de la branche");
+                        if let Some(value) = pick(ui, "mission-branch", from, branches) {
+                            *from = value;
+                        }
+                    });
+                    ui.weak("Il ne verra que cette branche, et ne pourra pas en changer.");
                     ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("La fiche de mission : le but, les fichiers, ce qu'il ne faut pas toucher."));
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
                         if ui.button("Lancer").clicked() {
-                            let (mission, project) = (mission.clone(), project.clone());
+                            let (mission, project, from) = (mission.clone(), project.clone(), from.clone());
                             self.in_background(ctx, move |atelier| {
-                                atelier.start_mission(&mission, Some(&project)).map(|_| ()).map_err(|p| p.to_string())
+                                atelier.start_mission(&mission, Some(&project), Some(&from)).map(|_| ()).map_err(|p| p.to_string())
                             });
                             keep = false;
                         }

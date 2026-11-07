@@ -17,6 +17,10 @@ use crate::system::now;
 pub const AGENT_TOOLS: [&str; 7] =
     ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
+/// What a chief has, besides the local agents.
+pub const CHIEF_TOOLS: [&str; 8] = ["start_mission", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request"];
+/// What a super agent has, besides the local agents.
+pub const MISSION_TOOLS: [&str; 2] = ["ask_chief", "tell_chief"];
 const WAITING: [&str; 2] = ["queued", "running"];
 const WAIT_POLL: f64 = 3.0;
 // One call waits at most this long, so a message from the user is not held up
@@ -65,6 +69,20 @@ fn all_tools() -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"command": {"type": "string", "description": "the exact command"},
                    "why": {"type": "string", "description": "why the mission needs it, in one sentence"}},
                    "required": ["command", "why"]}}),
+        json!({"name": "tell_chief",
+               "description": "Tell your chief something it must know: you are blocked, you need a decision, or your mission is over (your one final report, in French). It arrives in its session at once.",
+               "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}),
+        json!({"name": "start_mission",
+               "description": "Start a super agent: an Antigravity session on one mission, using the user's Google quota, in its own working copy and branch (atelier/<id>), in a new panel. It only sees from_branch and cannot change branch, so choose it on purpose. At most 2 or 3 run at once. Returns its id and branch.",
+               "inputSchema": {"type": "object", "properties": {"mission": {"type": "string", "description": "the files, the expected result, what not to touch, how to check it"},
+                   "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
+                   "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
+                   "required": ["mission"]}}),
+        json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
+               "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
+        json!({"name": "mission_screen", "description": "What a super agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
+        json!({"name": "tell_mission", "description": "Write a message to a running super agent, in its session: an answer, a correction, the next step.",
+               "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "message": {"type": "string"}}, "required": ["id", "message"]}}),
         json!({"name": "list_requests", "description": "The requests from super agents waiting for your answer.",
                "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "answer_request",
@@ -79,18 +97,24 @@ pub struct Mcp {
     pub port: u16,
     pub task: Option<String>,
     pub mission: bool,
+    pub chief: bool,
 }
 
 impl Mcp {
-    pub fn tools(&self) -> Vec<Value> {
-        if self.task.is_none() {
-            return all_tools().into_iter().filter(|tool| tool["name"] != "ask_chief").collect();
+    /// Who gets what: a free session is a chief, a Claude task can be one, a mission asks.
+    fn allowed(&self, name: &str) -> bool {
+        match &self.task {
+            None => !MISSION_TOOLS.contains(&name),
+            Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && MISSION_TOOLS.contains(&name)) || (self.chief && CHIEF_TOOLS.contains(&name)),
         }
+    }
+
+    pub fn tools(&self) -> Vec<Value> {
         all_tools()
             .into_iter()
-            .filter(|tool| AGENT_TOOLS.contains(&tool["name"].as_str().unwrap_or("")) || (self.mission && tool["name"] == "ask_chief"))
+            .filter(|tool| self.allowed(tool["name"].as_str().unwrap_or("")))
             .map(|mut tool| {
-                if tool["name"] == "spawn_agent" { // the project is the task's
+                if self.task.is_some() && tool["name"] == "spawn_agent" { // the project is the task's
                     let text = format!("{} It starts from your branch's last commit; merge its branch (atelier/<id>) into yours once you have checked its diff.", tool["description"].as_str().unwrap_or(""));
                     tool["description"] = json!(text);
                     tool["inputSchema"]["properties"].as_object_mut().expect("written above").remove("project");
@@ -146,7 +170,7 @@ impl Mcp {
     }
 
     pub fn run_tool(&self, name: &str, args: &Value) -> Value {
-        if self.task.is_some() && !AGENT_TOOLS.contains(&name) && !(self.mission && name == "ask_chief") {
+        if !self.allowed(name) {
             return json!({"error": format!("unknown tool: {name}")});
         }
         let id = args["id"].as_str().unwrap_or("");
@@ -183,6 +207,14 @@ impl Mcp {
                 Some(task) => self.ask_chief(task, args, ASK_WAIT, ASK_POLL, &now, &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
                 None => json!({"error": format!("unknown tool: {name}")}),
             },
+            "tell_chief" => match &self.task {
+                Some(task) => self.call(&format!("/api/mission/{task}/report"), Some(json!({"message": args["message"]}))),
+                None => json!({"error": format!("unknown tool: {name}")}),
+            },
+            "start_mission" => self.call("/api/missions", Some(json!({"mission": args["mission"], "from_branch": args["from_branch"], "project": args["project"]}))),
+            "list_branches" => self.call("/api/branches", Some(json!({"project": args["project"]}))),
+            "mission_screen" => self.call(&format!("/api/mission/{id}/screen"), None),
+            "tell_mission" => self.call(&format!("/api/mission/{id}/message"), Some(json!({"message": args["message"]}))),
             "list_requests" => self.call("/api/requests", None),
             "answer_request" => self.call(&format!("/api/request/{id}"), Some(json!({"approve": args["approve"], "reason": args["reason"]}))),
             _ => json!({"error": format!("unknown tool: {name}")}),
@@ -212,13 +244,14 @@ impl Mcp {
     }
 }
 
-/// `Ai-telier.exe --mcp [--port N] [--task id] [--mission]`: speaks over stdin and stdout until they close.
+/// `Ai-telier.exe --mcp [--port N] [--task id] [--mission] [--chief]`: speaks over stdin and stdout until they close.
 pub fn main(args: &[String]) {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).cloned();
     let mcp = Mcp {
         port: value_of("--port").and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT),
         task: value_of("--task"),
         mission: args.iter().any(|a| a == "--mission"),
+        chief: args.iter().any(|a| a == "--chief"),
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -244,14 +277,14 @@ mod tests {
 
     #[test]
     fn the_protocol() {
-        let mcp = Mcp { port: 1, task: None, mission: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false };
         let tool = |_: &str, _: &Value| json!({"id": "x1"});
         let init = mcp.handle(&json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &tool).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "atelier");
         assert_eq!(mcp.handle(&json!({"method": "notifications/initialized"}), &tool), None);
         let list = mcp.handle(&json!({"id": 2, "method": "tools/list"}), &tool).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
-        for name in AGENT_TOOLS.iter().chain(&["start_task", "list_tasks", "task_diff"]) {
+        for name in AGENT_TOOLS.iter().chain(&CHIEF_TOOLS).chain(&["start_task"]) {
             assert!(names.iter().any(|n| n == name), "{name}");
         }
         let reply = mcp.handle(&json!({"id": 3, "method": "tools/call", "params": {"name": "spawn_agent", "arguments": {"task": "do it"}}}), &tool).unwrap();
@@ -263,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_task_gets_the_local_agents_only() {
-        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false };
+        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false };
         let tools = mcp.tools();
         assert_eq!(tools.len(), AGENT_TOOLS.len());
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
@@ -276,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_atelier_down_is_reported() {
-        let mcp = Mcp { port: 1, task: None, mission: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false };
         assert!(mcp.run_tool("list_agents", &json!({}))["error"].as_str().unwrap().contains("not running"));
     }
 
@@ -295,7 +328,7 @@ mod tests {
     #[test]
     fn wait_agent_polls_until_the_end_and_caps_the_wait() {
         let (port, asked) = fake_atelier(vec!["queued", "running", "running", "stopped"]);
-        let mcp = Mcp { port, task: None, mission: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false };
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |seconds: f64| time.set(time.get() + seconds));
         let view = mcp.wait_agent("a1", Some(&json!(5)), 3.0, &clock, &sleep);
@@ -304,7 +337,7 @@ mod tests {
         assert!(asked.lock().unwrap().iter().all(|path| path == "/api/agent/a1/status"));
 
         let (port, _) = fake_atelier(vec![]);
-        let mcp = Mcp { port, task: None, mission: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false };
         let polls = RefCell::new(0);
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |_: f64| { *polls.borrow_mut() += 1; time.set(time.get() + 120.0); });

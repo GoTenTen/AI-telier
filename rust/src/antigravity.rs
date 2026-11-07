@@ -72,10 +72,12 @@ pub fn mission_settings(test: &[String]) -> Value {
             allow.push(format!("command({})", test[1..].join(" "))); // the same script, started directly
         }
     }
-    for tool in crate::mcp::AGENT_TOOLS.iter().chain(&["ask_chief"]) {
+    for tool in crate::mcp::AGENT_TOOLS.iter().chain(&crate::mcp::MISSION_TOOLS) {
         allow.push(format!("mcp(atelier/{tool})"));
     }
-    let deny: Vec<String> = MISSION_DENIED.iter().map(|c| format!("command({c})")).collect();
+    let mut deny: Vec<String> = MISSION_DENIED.iter().map(|c| format!("command({c})")).collect();
+    // Its tools and hook are read from there: a mission never rewrites its own limits.
+    deny.extend(["write_file(.agents)".to_owned(), "write_file(.git)".to_owned()]);
     json!({"permissions": {"allow": allow, "deny": deny}, "artifactReviewPolicy": "always-proceed"})
 }
 
@@ -86,7 +88,8 @@ pub fn hook_answer(input: &Value, settings: &Value) -> Value {
     let allowed = settings["permissions"]["allow"].as_array().into_iter().flatten()
         .filter_map(|rule| rule.as_str()?.strip_prefix("command(")?.strip_suffix(')'))
         .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
-    if allowed && !command.contains(|c| NOT_PLAIN.contains(c)) {
+    // Git writes wherever --output says, and the shell splits on quotes as it likes.
+    if allowed && !command.contains(|c| NOT_PLAIN.contains(c)) && !command.contains("--output") {
         return json!({"decision": "allow"});
     }
     json!({"decision": "deny", "reason": ASK_INSTEAD})
@@ -135,10 +138,11 @@ mod tests {
     fn a_mission_is_allowed_little_and_nothing_wide() {
         let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
         let allow = settings["permissions"]["allow"].to_string();
-        assert!(allow.contains("command(bash ./tools/test.sh)") && allow.contains("command(./tools/test.sh)") && allow.contains("mcp(atelier/ask_chief)"));
+        assert!(allow.contains("command(bash ./tools/test.sh)") && allow.contains("command(./tools/test.sh)") && allow.contains("mcp(atelier/ask_chief)") && allow.contains("mcp(atelier/tell_chief)"));
         assert!(!allow.contains("(*)") && !allow.contains("git push"), "{allow}");
         let deny = settings["permissions"]["deny"].to_string();
         assert!(deny.contains("command(git push)") && deny.contains("command(rm)"));
+        assert!(deny.contains("write_file(.agents)"), "its own limits are not its to edit");
         assert!(settings.get("toolPermission").is_none(), "the prompts stay for what is not allowed");
         assert!(!mission_settings(&[])["permissions"]["allow"].to_string().contains("command()"), "no test command, no empty prefix");
     }
@@ -149,7 +153,7 @@ mod tests {
         for line in ["git status", "git diff --stat", "git commit -m done", "bash ./tools/test.sh", "./tools/test.sh --fast"] {
             assert_eq!(hook_answer(&command(line), &settings)["decision"], "allow", "{line}");
         }
-        for line in ["git push origin main", "git statusx", "git status; rm x", "git status && rm x", "git status | sh", "git status > out", "git log $(rm x)", "git log `rm x`",
+        for line in ["git push origin main", "git statusx", "git status; rm x", "git status && rm x", "git status | sh", "git status > out", "git log --output=../x", "git log $(rm x)", "git log `rm x`",
                      "git status\nrm x", "echo hi", "", "git commit -m \"a\"; curl x"] {
             let answer = hook_answer(&command(line), &settings);
             assert_eq!(answer["decision"], "deny", "{line}");

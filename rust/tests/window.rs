@@ -57,6 +57,7 @@ impl World {
             rojo_answers: Arc::new(|| false),
             studio_open: Arc::new(|| false),
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
+            mission_settings: None,
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log }
@@ -310,6 +311,7 @@ fn super_agents_sit_between_the_sessions_and_the_local_agents() {
     let (sessions, supers, agents) = (top(&window, "Sessions d'IA"), top(&window, "Super agents"), top(&window, "Agents locaux"));
     assert!(sessions < supers && supers < agents, "{sessions} {supers} {agents}");
     assert!(window.query_by_label("En cours : 0 / 2").is_some());
+    assert!(window.query_by_label_contains("Pas de chef").is_some(), "says it before anyone needs one");
 }
 
 #[test]
@@ -326,6 +328,7 @@ fn a_mission_starts_from_its_dialog() {
         rojo_answers: Arc::new(|| false),
         studio_open: Arc::new(|| false),
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
+        mission_settings: None,
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -339,6 +342,8 @@ fn a_mission_starts_from_its_dialog() {
     frames(&mut window);
     click(&mut window, "Nouvelle mission");
     assert!(window.query_by_label_contains("un seul compte rendu").is_some());
+    assert!(window.query_by_label("Partir de la branche").is_some(), "says where it starts from");
+    assert!(window.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("main")), "the open branch by default");
     click(&mut window, "Annuler");
     assert_eq!(world.cli_runs().len(), 0, "cancelling starts nothing");
     click(&mut window, "Nouvelle mission");
@@ -440,6 +445,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         rojo_answers: Arc::new(|| false),
         studio_open: Arc::new(|| false),
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
+        mission_settings: None,
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();

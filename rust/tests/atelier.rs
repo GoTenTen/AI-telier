@@ -83,6 +83,7 @@ impl World {
             rojo_answers: Arc::new(|| false),
             studio_open: Arc::new(|| false),
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
+            mission_settings: None,
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
@@ -140,7 +141,7 @@ impl World {
     }
 
     fn mcp(&self, task: Option<&str>) -> Mcp {
-        Mcp { port: self.port, task: task.map(str::to_owned), mission: false }
+        Mcp { port: self.port, task: task.map(str::to_owned), mission: false, chief: false }
     }
 }
 
@@ -393,13 +394,14 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     let brief = first[first.iter().position(|a| *a == "--append-system-prompt").unwrap() + 1];
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
-    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len(), "these tools only: {allowed}");
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 1, "these tools only: {allowed}");
+    assert!(!allowed.contains("start_mission"), "the player allows that one: {allowed}");
     assert!(allowed.contains("mcp__atelier__wait_agent"));
     let tools_file = first[first.iter().position(|a| *a == "--mcp-config").unwrap() + 1];
     let tools: Value = serde_json::from_str(&fs::read_to_string(tools_file).unwrap()).unwrap();
     assert_eq!(tools["mcpServers"]["atelier"]["command"], r"C:\fake\atelier.exe");
     let args: Vec<&str> = tools["mcpServers"]["atelier"]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    assert_eq!(args, ["--mcp", "--port", &world.port.to_string(), "--task", one["id"].as_str().unwrap()]);
+    assert_eq!(args, ["--mcp", "--port", &world.port.to_string(), "--task", one["id"].as_str().unwrap(), "--chief"]);
 }
 
 #[test]
@@ -487,10 +489,19 @@ fn task_changes_show_commits_and_new_files() {
     assert_eq!((view["commits"].as_i64(), view["changes"].as_i64()), (Some(1), Some(1)));
 }
 
-fn prompt_of(run: &Value) -> String {
-    let argv = run["argv"].as_array().unwrap();
-    let at = argv.iter().position(|a| a == "-i").expect("a first message");
-    argv[at + 1].as_str().unwrap().to_owned()
+/// What a mission's session was first told, once its prompt showed.
+fn first_message(world: &World) -> String {
+    let typed = PathBuf::from(format!("{}.typed-agy", world.cli_log.display()));
+    let mut text = String::new();
+    for _ in 0..200 {
+        text = fs::read_to_string(&typed).unwrap_or_default();
+        if text.contains("Your task") {
+            std::thread::sleep(Duration::from_millis(600));
+            return fs::read_to_string(&typed).unwrap_or(text);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("it was never told: {text:?}");
 }
 
 #[test]
@@ -500,8 +511,11 @@ fn antigravity_gets_its_task_and_its_tools_out_of_git() {
     let task = world.atelier.start_task("Fix & test | this", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
     assert_eq!(task["account"], "antigravity");
     let runs = world.wait_cli_runs(1);
-    let written = prompt_of(&runs[0]);
+    let written = first_message(&world);
     assert!(written.contains("Fix & test | this") && written.contains("spawn_agent"));
+    assert!(written.contains("/mcp"), "its tools get connected first: {written:?}");
+    assert!(written.find("/mcp") < written.find("Your task"));
+    assert!(!runs[0]["argv"].to_string().contains("\"-i\""), "not on its command line: its tools would not be there");
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
     let settings: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
     assert_eq!(settings["mcpServers"]["atelier"]["args"][0], "--mcp");
@@ -509,7 +523,7 @@ fn antigravity_gets_its_task_and_its_tools_out_of_git() {
     world.atelier.close_terminal(task["terminal"].as_str().unwrap());
     world.atelier.resume_task(task["id"].as_str().unwrap()).unwrap();
     let runs = world.wait_cli_runs(2);
-    assert!(runs[1]["argv"].to_string().contains("--continue") && !runs[1]["argv"].to_string().contains("\"-i\""));
+    assert!(runs[1]["argv"].to_string().contains("--continue"));
 }
 
 #[test]
@@ -558,7 +572,10 @@ fn a_free_session_opens_with_the_conductors_instructions_and_tools() {
     let terminal = world.atelier.open_free_session("claude").unwrap();
     assert_eq!(terminal.view()["model"], "sonnet");
     let runs = world.wait_cli_runs(1);
-    assert_eq!(runs[0]["argv"], json!(["--model", "sonnet", "--effort", "high"]));
+    assert_eq!(runs[0]["argv"].as_array().unwrap()[..4], json!(["--model", "sonnet", "--effort", "high"]).as_array().unwrap()[..]);
+    assert_eq!(runs[0]["argv"][4], "--allowedTools");
+    let allowed = runs[0]["argv"][5].as_str().unwrap();
+    assert!(allowed.contains("mcp__atelier__answer_request") && !allowed.contains("start_mission"), "{allowed}");
     let folder = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
     let rules = fs::read_to_string(folder.join("CLAUDE.md")).unwrap();
     assert!(rules.contains("chef d'orchestre") && rules.contains("wait_agent") && !rules.contains("Atelier.pyw"));
@@ -721,14 +738,15 @@ fn asking_claude_uses_the_real_path_with_a_stand_in() {
 fn a_mission_gets_its_rules_and_its_own_branch() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
-    let mission = world.atelier.start_mission("Build the shop & its tests", Some("Demo")).unwrap();
+    let mission = world.atelier.start_mission("Build the shop & its tests", Some("Demo"), None).unwrap();
     assert_eq!(mission["super"], true);
     assert_eq!(mission["account"], "antigravity");
     let runs = world.wait_cli_runs(1);
     assert!(!runs[0]["argv"].to_string().contains("--dangerously-skip-permissions"), "the prompts stay for what is not allowed");
-    let written = prompt_of(&runs[0]);
+    let written = first_message(&world);
     assert!(written.contains("Build the shop & its tests"));
-    assert!(written.contains("super agent") && written.contains("merge nothing") && written.contains("one single report"));
+    assert!(written.contains("super agent") && written.contains("one single report") && written.contains("ask_chief") && written.contains("tell_chief"));
+    assert!(written.contains("AGENTS.md") && written.contains("CLAUDE.md"), "the project's rules, whichever file has them");
     assert!(branches(&world.repo).contains(mission["branch"].as_str().unwrap()));
 }
 
@@ -739,8 +757,7 @@ fn a_plain_task_has_no_mission_rules_and_does_not_count() {
     let task = world.atelier.start_task("A plain task", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
     assert_eq!(task["super"], false);
     assert_eq!(world.atelier.supers_running(), 0);
-    let runs = world.wait_cli_runs(1);
-    assert!(!prompt_of(&runs[0]).contains("super agent"));
+    assert!(!first_message(&world).contains("super agent"));
 }
 
 #[test]
@@ -749,23 +766,23 @@ fn the_limit_of_super_agents_holds_for_starts_and_resumes() {
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let atelier = &world.atelier;
     assert_eq!(atelier.super_limit(), 2, "2 unless the player says otherwise");
-    let first = atelier.start_mission("One", Some("Demo")).unwrap();
-    atelier.start_mission("Two", Some("Demo")).unwrap();
+    let first = atelier.start_mission("One", Some("Demo"), None).unwrap();
+    atelier.start_mission("Two", Some("Demo"), None).unwrap();
     let before = branches(&world.repo);
-    let refused = atelier.start_mission("Three", Some("Demo")).unwrap_err();
+    let refused = atelier.start_mission("Three", Some("Demo"), None).unwrap_err();
     assert!(refused.to_string().contains("Déjà 2 super agents"), "{refused}");
     assert_eq!(branches(&world.repo), before, "no copy for a refused mission");
 
     // A pause frees a place, and taking it back needs one.
     atelier.close_terminal(first["terminal"].as_str().unwrap());
     assert_eq!(atelier.supers_running(), 1);
-    let third = atelier.start_mission("Three", Some("Demo")).unwrap();
+    let third = atelier.start_mission("Three", Some("Demo"), None).unwrap();
     assert!(atelier.resume_task(first["id"].as_str().unwrap()).is_err(), "full again");
 
     atelier.change_setting("super_limit", "3").unwrap();
     atelier.resume_task(first["id"].as_str().unwrap()).unwrap();
     assert_eq!(atelier.supers_running(), 3);
-    assert!(atelier.start_mission("Four", Some("Demo")).is_err(), "3 is the most");
+    assert!(atelier.start_mission("Four", Some("Demo"), None).is_err(), "3 is the most");
     assert!(atelier.change_setting("super_limit", "4").is_err());
     assert!(atelier.change_setting("super_limit", "1").is_err());
     atelier.close_terminal(third["terminal"].as_str().unwrap());
@@ -777,7 +794,7 @@ fn antigravity_has_one_account_and_the_rest_refuses_nonsense() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let atelier = &world.atelier;
-    assert!(atelier.start_mission("  ", Some("Demo")).is_err());
+    assert!(atelier.start_mission("  ", Some("Demo"), None).is_err());
     assert_eq!(branches(&world.repo).trim(), "");
     let refused = atelier.add_account("Second", "antigravity").unwrap_err();
     assert!(refused.to_string().contains("un seul compte Google"), "{refused}");
@@ -792,7 +809,7 @@ fn antigravity_has_one_account_and_the_rest_refuses_nonsense() {
 fn a_missing_antigravity_refuses_a_mission_before_any_copy() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": "C:/nowhere/agy.exe"}));
-    let refused = world.atelier.start_mission("x", Some("Demo")).unwrap_err();
+    let refused = world.atelier.start_mission("x", Some("Demo"), None).unwrap_err();
     assert!(refused.to_string().contains("Antigravity n'est pas installé"));
     assert_eq!(branches(&world.repo).trim(), "");
 }
@@ -814,7 +831,7 @@ fn the_processor_is_read_and_reported() {
 }
 
 fn a_mission(world: &World) -> Value {
-    world.atelier.start_mission("Build the shop", Some("Demo")).unwrap()
+    world.atelier.start_mission("Build the shop", Some("Demo"), None).unwrap()
 }
 
 fn wait_request(world: &World, ident: &str, wanted: &str) -> Value {
@@ -845,9 +862,12 @@ fn a_mission_starts_under_its_rules_and_with_its_tool() {
     let tools: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
     assert!(tools["mcpServers"]["atelier"]["args"].as_array().unwrap().contains(&json!("--mission")));
     let hooks = fs::read_to_string(copy.join(".agents").join("hooks.json")).unwrap();
-    assert!(hooks.contains("guard.cmd") && hooks.contains("run_command"), "{hooks}");
-    let guard = fs::read_to_string(copy.join(".agents").join("guard.cmd")).unwrap();
+    let settings: Value = serde_json::from_str(&hooks).unwrap();
+    let place = settings["mission-guard"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace("^ ", " ");
+    assert!(!place.contains("tache-"), "out of its copy: {place}");
+    let guard = fs::read_to_string(&place).unwrap();
     assert!(guard.contains("--mission-hook") && guard.contains(argv[at + 1]), "{guard}");
+    assert!(runs[0]["path"].as_str().unwrap().contains(r"Git\bin"), "the project's bash is found");
     assert_eq!(git(&["status", "--porcelain"], &copy).unwrap().trim(), "", "nothing to commit by mistake");
 
     // A pause and a resume keep them.
@@ -914,7 +934,7 @@ fn a_task_from_gemini_cli_goes_on_with_antigravity() {
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let task = world.atelier.start_task("Old", Some("Demo"), Vec::new(), Some("gemini")).unwrap();
     assert_eq!(task["account"], "antigravity");
-    assert!(world.wait_cli_runs(1)[0]["argv"].to_string().contains("\"-i\""));
+    first_message(&world);
 }
 
 #[test]
@@ -1048,15 +1068,21 @@ fn a_chief_opened_later_still_hears_of_it() {
 fn the_tools_are_shared_out_by_role() {
     use atelier::mcp::Mcp;
     let names = |mcp: Mcp| mcp.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let chief = names(Mcp { port: 1, task: None, mission: false });
+    let chief = names(Mcp { port: 1, task: None, mission: false, chief: false });
     assert!(chief.contains(&"answer_request".to_owned()) && chief.contains(&"list_requests".to_owned()) && !chief.contains(&"ask_chief".to_owned()));
-    let mission = names(Mcp { port: 1, task: Some("t".to_owned()), mission: true });
+    let mission = names(Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false });
     assert!(mission.contains(&"ask_chief".to_owned()) && !mission.contains(&"answer_request".to_owned()));
-    let plain = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false });
+    let plain = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false });
     assert!(!plain.contains(&"ask_chief".to_owned()) && !plain.contains(&"answer_request".to_owned()));
-    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: true };
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false };
     assert!(mcp.run_tool("answer_request", &json!({"id": "x", "approve": true}))["error"].as_str().unwrap().contains("unknown"), "a mission never answers itself");
-    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false };
+    assert!(mcp.run_tool("start_mission", &json!({"mission": "x"}))["error"].as_str().unwrap().contains("unknown"), "nor starts another");
+    let task_as_chief = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: true });
+    for name in atelier::mcp::CHIEF_TOOLS {
+        assert!(task_as_chief.iter().any(|n| n == name), "{name}");
+    }
+    assert!(!task_as_chief.iter().any(|n| n == "ask_chief" || n == "start_task"));
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false };
     assert!(mcp.run_tool("ask_chief", &json!({"command": "ls"}))["error"].as_str().unwrap().contains("unknown"));
 }
 
@@ -1066,8 +1092,8 @@ fn ask_chief_over_the_real_tools_waits_for_the_answer() {
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap().to_owned();
-    let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true };
-    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false };
+    let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true, chief: false };
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false };
 
     // Nobody answers: it comes back, saying so, and asking again goes on with the same request.
     let clock = std::cell::Cell::new(0.0);
@@ -1161,4 +1187,134 @@ fn signing_in_keeps_the_login_window_from_being_a_chief() {
     let run = world.wait_cli_runs(1);
     assert!(run[0]["cwd"].as_str().unwrap().ends_with("login"), "no project and no tools there");
     world.atelier.close_terminal(&login.id);
+}
+
+fn branch_with_file(world: &World, branch: &str, file: &str) {
+    git(&["branch", branch], &world.repo).unwrap();
+    git(&["switch", "-q", branch], &world.repo).unwrap();
+    fs::write(world.repo.join(file), "x").unwrap();
+    git(&["add", "-A"], &world.repo).unwrap();
+    git(&["commit", "-q", "-m", &format!("Add {file}")], &world.repo).unwrap();
+    git(&["switch", "-q", "-"], &world.repo).unwrap();
+}
+
+#[test]
+fn a_mission_starts_from_the_branch_it_is_given() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    branch_with_file(&world, "army", "army.txt");
+    let open_before = git(&["branch", "--show-current"], &world.repo).unwrap();
+
+    let view = world.atelier.project_branches(Some("Demo")).unwrap();
+    assert_eq!(view["branches"].as_array().unwrap().len(), 2);
+    assert_eq!(view["open"], open_before.trim());
+    assert!(view["branches"].to_string().contains("Add army.txt"), "with its last commit: {view}");
+    assert!(world.atelier.project_branches(Some("Nope")).is_err());
+
+    let refused = world.atelier.start_mission("x", Some("Demo"), Some("nope")).unwrap_err();
+    assert!(refused.to_string().contains("pas de branche nope"), "{refused}");
+    assert_eq!(world.atelier.state()["tasks"].as_array().unwrap().len(), 0, "no copy for that");
+
+    let mission = world.atelier.start_mission("From the army", Some("Demo"), Some("army")).unwrap();
+    assert_eq!(mission["base_branch"], "army");
+    let copy = PathBuf::from(world.wait_cli_runs(1)[0]["cwd"].as_str().unwrap());
+    assert!(copy.join("army.txt").is_file(), "it sees that branch");
+    assert_eq!(git(&["branch", "--show-current"], &copy).unwrap().trim(), mission["branch"].as_str().unwrap(), "and works on its own");
+    assert_eq!(git(&["branch", "--show-current"], &world.repo).unwrap(), open_before, "the project's folder does not move");
+    assert!(!world.repo.join("army.txt").exists());
+    assert_eq!(world.atelier.task_diff(mission["id"].as_str().unwrap()).unwrap().trim().lines().filter(|l| l.contains("army.txt")).count(), 0, "its diff starts from there");
+
+    world.atelier.start_mission("From what is open", Some("Demo"), None).unwrap();
+    let copy = PathBuf::from(world.wait_cli_runs(2)[1]["cwd"].as_str().unwrap());
+    assert!(!copy.join("army.txt").exists(), "by default, what is open in the folder");
+}
+
+#[test]
+fn a_mission_reports_to_its_chief_and_a_chief_to_its_mission() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
+    let task = mission["id"].as_str().unwrap();
+    first_message(&world);
+
+    // No chief yet: kept for later, not lost.
+    let waiting = world.atelier.report_to_chief(task, "All\ndone \x1b[201~now").unwrap();
+    assert_eq!(waiting["told"], false);
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    assert!(!typed.exists());
+    world.atelier.open_free_session("claude").unwrap();
+    let told = world.atelier.report_to_chief(task, "A second one").unwrap();
+    assert_eq!(told["told"], true);
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = fs::read_to_string(&typed).unwrap_or_default();
+        if text.lines().count() >= 2 { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(text.contains("All done") && text.contains("A second one") && text.contains(mission["branch"].as_str().unwrap()), "{text:?}");
+    assert_eq!(text.lines().count(), 2, "one line each, and no key from the message: {text:?}");
+    assert!(!text.contains('\u{1b}'));
+    assert!(world.atelier.report_to_chief(task, "  ").is_err());
+
+    let screen = world.atelier.mission_screen(task).unwrap();
+    assert!(screen["screen"].as_str().unwrap().contains("a"), "{screen}");
+    world.atelier.tell_mission(task, "Do the next step").unwrap();
+    let agy = PathBuf::from(format!("{}.typed-agy", world.cli_log.display()));
+    let mut told = String::new();
+    for _ in 0..100 {
+        told = fs::read_to_string(&agy).unwrap_or_default();
+        if told.contains("Do the next step") { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(told.contains("de la part de ton chef") && told.contains("Do the next step"), "{told:?}");
+
+    world.atelier.close_terminal(mission["terminal"].as_str().unwrap());
+    assert!(world.atelier.tell_mission(task, "x").is_err(), "paused: nobody to tell");
+    assert!(world.atelier.mission_screen(task).is_err());
+    let plain = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
+    assert!(world.atelier.report_to_chief(plain["id"].as_str().unwrap(), "x").is_err());
+}
+
+#[test]
+fn the_chief_is_a_free_session_a_claude_task_or_the_one_chosen() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    assert_eq!(world.atelier.state()["chief"], false);
+    let task = world.atelier.start_task("A Claude task", Some("Demo"), Vec::new(), Some("claude")).unwrap();
+    let task_terminal = task["terminal"].as_str().unwrap().to_owned();
+    assert_eq!(world.atelier.state()["chief_id"], task_terminal.as_str(), "a task will do");
+    let runs = world.wait_cli_runs(1);
+    let tools = runs[0]["argv"].to_string();
+    assert!(tools.contains("mcp__atelier__answer_request") && !tools.contains("mcp__atelier__start_mission"), "asks first to start one: {tools}");
+    let mcp_at = runs[0]["argv"].as_array().unwrap().iter().position(|a| a == "--mcp-config").unwrap();
+    assert!(fs::read_to_string(runs[0]["argv"][mcp_at + 1].as_str().unwrap()).unwrap().contains("--chief"));
+
+    let free = world.atelier.open_free_session("claude").unwrap();
+    assert_eq!(world.atelier.state()["chief_id"], free.id.as_str(), "a free one first");
+    world.atelier.choose_chief(&task_terminal);
+    assert_eq!(world.atelier.state()["chief_id"], task_terminal.as_str(), "the player's choice wins");
+    assert_eq!(world.atelier.chief_candidates().len(), 2);
+    world.atelier.close_terminal(&task_terminal);
+    assert_eq!(world.atelier.state()["chief_id"], free.id.as_str(), "closed: the next one");
+
+    let mission = a_mission(&world);
+    assert_eq!(world.atelier.chief_candidates().len(), 1, "a mission is never one");
+    world.atelier.close_terminal(mission["terminal"].as_str().unwrap());
+}
+
+#[test]
+fn the_chiefs_tools_work_over_the_real_route() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    branch_with_file(&world, "army", "army.txt");
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false };
+    assert!(chief.run_tool("list_branches", &json!({"project": "Demo"})).to_string().contains("army"));
+    let started = chief.run_tool("start_mission", &json!({"mission": "Go", "project": "Demo", "from_branch": "army"}));
+    assert_eq!(started["base_branch"], "army", "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    first_message(&world);
+    assert!(!chief.run_tool("mission_screen", &json!({"id": id}))["screen"].as_str().unwrap().trim().is_empty());
+    assert_eq!(chief.run_tool("tell_mission", &json!({"id": id, "message": "Next"}))["ok"], true);
+    let mission = atelier::mcp::Mcp { port: world.port, task: Some(id), mission: true, chief: false };
+    assert_eq!(mission.run_tool("tell_chief", &json!({"message": "Done"}))["told"], false);
 }

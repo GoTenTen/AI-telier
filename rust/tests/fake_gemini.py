@@ -16,6 +16,10 @@ def log(item):
         out.write(json.dumps(item, ensure_ascii=False) + "\n")
 
 
+def tools_wanted(body):
+    return any(t.get("functionDeclarations") for t in body.get("tools", []))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -39,6 +43,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(answer).encode())
             return
         contents = body.get("contents", [])
+        if tools_wanted(body) and not state.get("first_user"):
+            state["first_user"] = True
+            log({"first_user": json.dumps(contents, ensure_ascii=False)[:20000]})
         last = contents[-1] if contents else {}
         results = [p["functionResponse"] for p in last.get("parts", []) if "functionResponse" in p]
         tools = [d.get("name") for t in body.get("tools", []) for d in t.get("functionDeclarations", [])]

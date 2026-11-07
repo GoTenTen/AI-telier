@@ -43,7 +43,7 @@ fn main() {
     }
     if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
         let line = json!({"argv": argv, "cwd": std::env::current_dir().unwrap().to_string_lossy(),
-                          "home": std::env::var("CLAUDE_CONFIG_DIR").ok()});
+                          "home": std::env::var("CLAUDE_CONFIG_DIR").ok(), "path": std::env::var("PATH").ok()});
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
         writeln!(file, "{line}").unwrap();
     }
@@ -55,13 +55,18 @@ fn main() {
     }
     // What arrives in its console, for the tests of a chief's session.
     if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
+        // A chief's session and a mission's are told apart by how they start.
+        let which = if argv.iter().any(|a| a == "--allowedTools") { "typed" } else { "typed-agy" };
         std::thread::spawn(move || {
             for line in std::io::stdin().lines().map_while(Result::ok) {
-                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{log}.typed")).unwrap();
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{log}.{which}")).unwrap();
                 writeln!(file, "{line}").unwrap();
+                if line.contains("/mcp") {
+                    println!("atelier Tools: ask_chief");
+                }
             }
         });
     }
-    println!("fake-cli-ready");
+    println!("fake-cli-ready ? for shortcuts");
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
