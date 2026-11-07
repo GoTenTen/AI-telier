@@ -136,6 +136,11 @@ pub struct Terminal {
     size: Mutex<(Size, (u16, u16))>,
 }
 
+/// A session stopped on a question only the player answers, with its own words for it.
+pub fn asks_the_player(screen: &str) -> bool {
+    ["Requesting permission for", "Run this command?", "Do you trust", "Do you want to"].iter().any(|words| screen.contains(words))
+}
+
 impl Terminal {
     pub fn start(spec: Spec, wake: Wake) -> std::io::Result<Arc<Self>> {
         let size = Size { columns: 100, lines: 30 };
@@ -228,10 +233,11 @@ impl Terminal {
     }
 
     pub fn view(&self) -> Value {
+        let asking = self.alive() && asks_the_player(&self.screen_text());
         let (working, waiting) = self.activity.lock().unwrap().state(self.alive(), now());
         json!({"id": self.id, "title": self.spec.title, "alive": self.alive(), "kind": self.spec.kind,
                "model": self.spec.model, "effort": self.spec.effort, "task": self.spec.task,
-               "working": working, "waiting": waiting, "worked": self.worked().round() as i64,
+               "working": working, "waiting": waiting, "asking": asking, "worked": self.worked().round() as i64,
                "live_model": self.live_model.lock().unwrap().clone()})
     }
 }

@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
 use crate::opencode::Agent;
+use crate::sounds::{self, Sound};
 use crate::terminal::Terminal;
 use crate::view;
 
@@ -61,6 +62,9 @@ pub struct App {
     reveal: Option<String>,
     project_view: Value,
     logins_read_at: Option<Instant>,
+    watch: sounds::Watch,
+    playing: Arc<std::sync::Mutex<Option<Sound>>>,
+    dialog_notice: String,
     project_read: Instant,
     waiting: Vec<String>,
     probe: Option<Probe>,
@@ -201,7 +205,7 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, logins_read_at: None,
+        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -659,6 +663,19 @@ impl App {
         if wide(ui, "Ajouter un compte") {
             self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
         }
+        ui.add_space(6.0);
+        card(ui, |ui| {
+            ui.strong("Sons");
+            let playing = *self.playing.lock().unwrap();
+            for (number, sound) in sounds::ORDER.iter().enumerate() {
+                let name = RichText::new(format!("{}. {}", number + 1, sound.name())).strong();
+                ui.label(if playing == Some(*sound) { name.color(RUN) } else { name });
+                ui.weak(sound.meaning());
+            }
+            if ui.add_enabled(playing.is_none(), egui::Button::new("Écouter les sons").min_size(vec2(ui.available_width(), 26.0))).clicked() {
+                self.play_all_sounds(ui.ctx());
+            }
+        });
     }
 
     fn model_tab(&mut self, ui: &mut egui::Ui) {
@@ -1196,22 +1213,42 @@ impl App {
         self.read_at = Instant::now();
     }
 
-    /// Sessions that worked and went quiet are waiting for you: say so in the
-    /// list and the title, with a sound and the taskbar when it just happened.
+    /// What just happened is said by its sound. Sessions that worked and went
+    /// quiet are waiting for you: the list and the title say so, and the taskbar.
     fn announce_waiting(&mut self, ctx: &egui::Context) {
         let now_waiting: Vec<String> = self.state["terminals"].as_array().into_iter().flatten()
             .filter(|t| t["waiting"] == true).filter_map(|t| t["id"].as_str().map(str::to_owned)).collect();
         let fresh = now_waiting.iter().any(|id| !self.waiting.contains(id));
-        if fresh && self.probe.is_none() {
-            // SAFETY: MessageBeep only plays the system sound.
-            unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK) };
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        let notice = if self.notice.is_empty() { self.dialog_notice.clone() } else { self.notice.clone() };
+        let sound = self.watch.next(&self.state, &notice, crate::system::now());
+        if self.probe.is_none() {
+            if let Some(sound) = sound {
+                (self.atelier.sound)(sound);
+            }
+            if fresh {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
         }
         if now_waiting.len() != self.waiting.len() {
             let title = if now_waiting.is_empty() { "Ai-telier".to_owned() } else { format!("({}) Ai-telier", now_waiting.len()) };
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
         self.waiting = now_waiting;
+    }
+
+    /// Plays them all, one after the other, the list showing which is which.
+    fn play_all_sounds(&self, ctx: &egui::Context) {
+        let (atelier, playing, ctx) = (self.atelier.clone(), self.playing.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            for sound in sounds::ORDER {
+                *playing.lock().unwrap() = Some(sound);
+                ctx.request_repaint();
+                (atelier.sound)(sound);
+                std::thread::sleep(std::time::Duration::from_millis(sound.milliseconds() as u64 + 700));
+            }
+            *playing.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
     }
 
     fn take_picture(&mut self, ctx: &egui::Context) {

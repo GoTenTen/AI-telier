@@ -247,6 +247,8 @@ pub struct Atelier {
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
     mission_settings: Option<Value>,
+    pub sound: Sounds,
+    answered_at: Mutex<f64>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
     logins: Mutex<HashMap<String, Value>>,
@@ -267,7 +269,11 @@ pub struct Options {
     pub exe: PathBuf,
     /// More settings for a mission: only the tests have any.
     pub mission_settings: Option<Value>,
+    pub sound: Sounds,
 }
+
+/// Plays a sound. The tests listen instead, in silence.
+pub type Sounds = Arc<dyn Fn(crate::sounds::Sound) + Send + Sync>;
 
 impl Default for Options {
     fn default() -> Self {
@@ -278,6 +284,7 @@ impl Default for Options {
             studio_open: Arc::new(projects::studio_open),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Ai-telier.exe")),
             mission_settings: None,
+            sound: Arc::new(crate::sounds::play),
         }
     }
 }
@@ -330,6 +337,8 @@ impl Atelier {
                 show: AtomicBool::new(false),
                 exe: options.exe,
                 mission_settings: options.mission_settings,
+                sound: options.sound,
+                answered_at: Mutex::new(0.0),
                 config: Mutex::new(config),
             }
         })
@@ -1223,6 +1232,7 @@ impl Atelier {
         if request["status"] != "waiting" {
             return bad("this request has already been answered");
         }
+        *self.answered_at.lock().unwrap() = now();
         let command = request["command"].as_str().unwrap_or("").to_owned();
         request["reason"] = json!(reason);
         let refusal = forbidden(&command);
@@ -1617,7 +1627,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task

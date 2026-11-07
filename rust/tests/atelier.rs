@@ -84,6 +84,7 @@ impl World {
             studio_open: Arc::new(|| false),
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
+            sound: Arc::new(|_| {}),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
@@ -1317,4 +1318,14 @@ fn the_chiefs_tools_work_over_the_real_route() {
     assert_eq!(chief.run_tool("tell_mission", &json!({"id": id, "message": "Next"}))["ok"], true);
     let mission = atelier::mcp::Mcp { port: world.port, task: Some(id), mission: true, chief: false };
     assert_eq!(mission.run_tool("tell_chief", &json!({"message": "Done"}))["told"], false);
+}
+
+#[test]
+fn a_session_stopped_on_a_question_is_told_apart() {
+    use atelier::terminal::asks_the_player;
+    assert!(asks_the_player("Requesting permission for:\n  git log\nRun this command?"), "Antigravity");
+    assert!(asks_the_player("Do you trust the contents of this directory?"));
+    assert!(asks_the_player("Do you want to proceed?"), "Claude Code");
+    assert!(!asks_the_player("? for shortcuts"));
+    assert!(!asks_the_player("I ran the command and it passed."));
 }

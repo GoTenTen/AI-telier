@@ -10,6 +10,7 @@ pub mod http;
 pub mod mcp;
 pub mod opencode;
 pub mod projects;
+pub mod sounds;
 pub mod system;
 pub mod terminal;
 pub mod ui;
