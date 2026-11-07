@@ -418,7 +418,7 @@ mod prompt_box_tests {
                 row.push((c, dim));
                 dim = false;
             }
-            row.resize(60, (' ', false));
+            row.resize(row.len().max(90), (' ', false));
             row
         }).collect()
     }
