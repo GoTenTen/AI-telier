@@ -23,6 +23,54 @@ const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
 const BAD: Color32 = Color32::from_rgb(230, 110, 100);
 const OFF: Color32 = Color32::from_gray(90);
+const REQUEST: Color32 = Color32::from_rgb(86, 190, 205);
+const BAR_ROWS: usize = 6;
+
+/// The colour of each kind of news, the same everywhere it shows.
+fn sound_colour(sound: Sound) -> Color32 {
+    match sound {
+        Sound::Request => REQUEST,
+        Sound::Blocked => WAIT,
+        Sound::Error => BAD,
+        Sound::Done => OK,
+    }
+}
+
+/// A session's dot: yellow when it needs the player, green when it has finished.
+fn session_colour(view: &Value) -> Color32 {
+    if view["asking"] == true {
+        sound_colour(Sound::Blocked)
+    } else if view["waiting"] == true {
+        sound_colour(Sound::Done)
+    } else if view["working"] == true {
+        RUN
+    } else if view["alive"] == true {
+        OK
+    } else {
+        BAD
+    }
+}
+
+/// What the player is writing in a session's bar.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    rows: usize,
+}
+
+/// A microphone, in lines.
+fn paint_microphone(painter: &egui::Painter, centre: egui::Pos2, colour: Color32) {
+    let stroke = egui::Stroke::new(1.6, colour);
+    let capsule = egui::Rect::from_center_size(centre - vec2(0.0, 3.0), vec2(7.0, 11.0));
+    painter.rect_filled(capsule, 3.5, colour);
+    let arc: Vec<egui::Pos2> = (0..=12).map(|step| {
+        let angle = std::f32::consts::PI * step as f32 / 12.0;
+        centre + vec2(6.5 * angle.cos(), 6.5 * angle.sin() - 2.0)
+    }).collect();
+    painter.add(egui::Shape::line(arc, stroke));
+    painter.line_segment([centre + vec2(0.0, 4.5), centre + vec2(0.0, 8.0)], stroke);
+    painter.line_segment([centre + vec2(-3.5, 8.0), centre + vec2(3.5, 8.0)], stroke);
+}
 
 /// What one tile of the work area shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +179,7 @@ pub struct App {
     focused: Option<String>,
     reveal: Option<String>,
     tree: egui_tiles::Tree<Pane>,
+    drafts: std::collections::HashMap<String, Draft>,
     project_view: Value,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
@@ -276,7 +325,7 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
+        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), drafts: Default::default(), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -432,7 +481,7 @@ impl App {
             }
             let requests = self.state["requests"].as_u64().unwrap_or(0);
             if requests > 0 {
-                ui.colored_label(WAIT, format!("{requests} demande(s) en attente du chef"));
+                ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
             }
             if wide(ui, "Nouvelle mission") {
                 let project = self.current_project();
@@ -466,7 +515,8 @@ impl App {
             empty = false;
             let terminal = by_id(&task["terminal"]);
             let (colour, tag) = match terminal {
-                Some(t) if t["waiting"] == true => (WAIT, "t'attend".to_owned()),
+                Some(t) if t["asking"] == true => (sound_colour(Sound::Blocked), "t'attend".to_owned()),
+                Some(t) if t["waiting"] == true => (sound_colour(Sound::Done), "a fini".to_owned()),
                 Some(t) if t["working"] == true => (RUN, "travaille".to_owned()),
                 Some(_) => (OK, match task["commits"].as_i64().unwrap_or(0) {
                     0 => "ouverte".to_owned(),
@@ -497,7 +547,7 @@ impl App {
         }
         for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
             empty = false;
-            let colour = if terminal["waiting"] == true { WAIT } else if terminal["working"] == true { RUN } else if terminal["alive"] == true { OK } else { BAD };
+            let colour = session_colour(&terminal);
             let tag = duration(terminal["worked"].as_i64().unwrap_or(0));
             if self.row(ui, colour, terminal["title"].as_str().unwrap_or(""), &tag) {
                 self.reveal_terminal(terminal["id"].as_str().unwrap_or(""));
@@ -750,7 +800,10 @@ impl App {
             let playing = *self.playing.lock().unwrap();
             for (number, sound) in sounds::ORDER.iter().enumerate() {
                 let name = RichText::new(format!("{}. {}", number + 1, sound.name())).strong();
-                ui.label(if playing == Some(*sound) { name.color(RUN) } else { name });
+                ui.horizontal(|ui| {
+                    dot(ui, sound_colour(*sound));
+                    ui.label(if playing == Some(*sound) { name.color(RUN) } else { name });
+                });
                 ui.weak(sound.meaning());
             }
             let mut volume: f32 = self.state["settings"]["sound_volume"].as_str().and_then(|v| v.parse().ok()).unwrap_or(100.0);
@@ -940,7 +993,7 @@ impl App {
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let view = terminal.view();
-        let colour = if view["waiting"] == true { WAIT } else if view["working"] == true { RUN } else if view["alive"] == true { OK } else { BAD };
+        let colour = session_colour(&view);
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
         ui.horizontal_wrapped(|ui| {
@@ -968,13 +1021,6 @@ impl App {
                         self.focused = Some(terminal.id.clone());
                     }
                 }
-            }
-            if ui.small_button("Coller une image").on_hover_text("Ou Ctrl+V dans la session, ou glisse l'image dans la fenêtre.").clicked() {
-                match (self.atelier.clipboard)().image {
-                    Some(image) => self.attach_image(terminal, &image),
-                    None => self.notice = NO_IMAGE.to_owned(),
-                }
-                self.focused = Some(terminal.id.clone());
             }
             if let Some(task) = &task {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
@@ -1020,17 +1066,26 @@ impl App {
                 self.read_state();
             }
         });
-        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let with_bar = view["alive"] == true && terminal.spec.kind != "login";
+        let bar_id = egui::Id::new(("bar", &terminal.id));
+        let rows = self.drafts.get(&terminal.id).map_or(1, |draft| draft.rows).clamp(1, BAR_ROWS);
+        let row_height = ui.text_style_height(&egui::TextStyle::Body);
+        let bar_height = if with_bar { rows as f32 * row_height + 18.0 } else { 0.0 };
+        let (rect, _) = ui.allocate_exact_size(ui.available_size() - vec2(0.0, if with_bar { bar_height + 6.0 } else { 0.0 }), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, view::BACKGROUND);
-        let focused = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
-        let edge = if focused { RUN } else { Color32::from_gray(60) };
+        let in_use = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
+        let writing_in_bar = ui.memory(|memory| memory.has_focus(bar_id));
+        // The bar keeps the keyboard while the player writes in it.
+        let focused = in_use && !writing_in_bar;
+        let edge = if in_use { RUN } else { Color32::from_gray(60) };
         ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         if view::screen(ui, terminal, rect, focused) {
             self.focused = Some(terminal.id.clone());
             terminal.acknowledge();
         }
-        if view["alive"] == true && terminal.spec.kind != "login" {
-            self.microphone_button(ui, terminal, rect);
+        if with_bar {
+            ui.add_space(6.0);
+            self.input_bar(ui, terminal, bar_id, bar_height);
         }
         if view["alive"] == false {
             ui.painter().text(rect.right_bottom() - vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "[terminal fermé]",
@@ -1038,27 +1093,123 @@ impl App {
         }
     }
 
-    /// In the corner of the screen, by the line the player types in.
-    fn microphone_button(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, screen: egui::Rect) {
-        let stage = self.atelier.dictation_stage(&terminal.id);
-        let (text, width) = match stage {
-            Some("listening") => ("Terminer la dictée", 124.0),
-            Some(_) => ("Transcription…", 108.0),
-            None => ("Micro", 52.0),
-        };
-        let place = egui::Rect::from_min_size(screen.right_bottom() - vec2(width + 8.0, 30.0), vec2(width, 24.0));
-        let label = if stage == Some("listening") { RichText::new(text).color(Color32::WHITE) } else { RichText::new(text) };
-        let mut button = egui::Button::new(label);
-        if stage == Some("listening") {
-            button = button.fill(BAD);
+    /// What the player writes to a session: the + for images, the text, the microphone.
+    fn input_bar(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, id: egui::Id, height: f32) {
+        let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let writing = ui.memory(|memory| memory.has_focus(id));
+        let edge = if writing { RUN } else { Color32::from_gray(70) };
+        ui.painter().rect(place, 16.0, Color32::from_gray(44), egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        // Taken before the text field sees it: there, Enter alone would start a new line.
+        if writing && ui.input_mut(|input| input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            let draft = self.drafts.remove(&terminal.id).unwrap_or_default();
+            self.atelier.send_text(terminal, &draft.text);
         }
-        let clicked = ui.put(place, button).on_hover_text("Clique, parle, puis reclique : le texte s'écrit ici, et tu l'envoies avec Entrée.").clicked();
+        // Placed by hand: a centred row would let the growing text push the buttons down.
+        let middle = place.center().y;
+        let plus = egui::Rect::from_center_size(egui::pos2(place.left() + 22.0, middle), vec2(28.0, 28.0));
+        let microphone = egui::Rect::from_center_size(egui::pos2(place.right() - 22.0, middle), vec2(28.0, 28.0));
+        let text = egui::Rect::from_min_max(egui::pos2(plus.right() + 6.0, place.top() + 7.0), egui::pos2(microphone.left() - 6.0, place.bottom() - 7.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| self.bar_images_menu(ui, terminal));
+        let draft = self.drafts.entry(terminal.id.clone()).or_default();
+        let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
+            egui::ScrollArea::vertical().id_salt(("bar-scroll", &terminal.id)).auto_shrink([false, false]).show(ui, |ui| {
+                egui::TextEdit::multiline(&mut draft.text)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .desired_width(ui.available_width())
+                    .desired_rows(1)
+                    .lock_focus(true)
+                    .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)))
+                    .hint_text("Écris ou dicte ici. Entrée envoie, Maj+Entrée va à la ligne.")
+                    .show(ui)
+            }).inner
+        }).inner;
+        draft.rows = shown.galley.rows.len();
+        if shown.response.has_focus() {
+            self.focused = Some(terminal.id.clone());
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(microphone), |ui| self.microphone_button(ui, terminal));
+    }
+
+    fn bar_images_menu(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let plus = RichText::new("+").size(18.0);
+        let menu = ui.menu_button(plus, |ui| {
+            if ui.button("Coller une image").clicked() {
+                match (self.atelier.clipboard)().image {
+                    Some(image) => self.attach_image(terminal, &image),
+                    None => self.notice = NO_IMAGE.to_owned(),
+                }
+                self.focused = Some(terminal.id.clone());
+                ui.close();
+            }
+            if ui.button("Choisir une image…").clicked() {
+                if let Some(files) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]).pick_files() {
+                    for file in files {
+                        match std::fs::read(&file) {
+                            Ok(raw) => self.attach_image(terminal, &raw),
+                            Err(error) => self.notice = error.to_string(),
+                        }
+                    }
+                }
+                self.focused = Some(terminal.id.clone());
+                ui.close();
+            }
+        });
+        menu.response.on_hover_text("Ajouter une image. Ctrl+V ou glisser-déposer marchent aussi.");
+    }
+
+    fn microphone_button(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let stage = self.atelier.dictation_stage(&terminal.id);
+        let (place, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+        let label = match stage {
+            Some("listening") => "Terminer la dictée",
+            Some(_) => "Transcription…",
+            None => "Micro",
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        let hovered = response.hovered();
+        match stage {
+            Some("writing") => {
+                ui.put(place, egui::Spinner::new().size(16.0));
+                ui.ctx().request_repaint();
+            }
+            Some(_) => {
+                ui.painter().circle_filled(place.center(), 14.0, BAD);
+                paint_microphone(ui.painter(), place.center(), Color32::WHITE);
+            }
+            None => {
+                if hovered {
+                    ui.painter().circle_filled(place.center(), 14.0, Color32::from_gray(70));
+                }
+                paint_microphone(ui.painter(), place.center(), Color32::from_gray(220));
+            }
+        }
+        let clicked = response.on_hover_text("Clique, parle, puis reclique : le texte arrive ici, à toi de le relire et de l'envoyer.").clicked();
         if clicked && stage != Some("writing") {
             if let Err(problem) = self.atelier.toggle_dictation(terminal) {
                 self.notice = problem.to_string();
             }
             self.focused = Some(terminal.id.clone());
         }
+    }
+
+    /// What Whisper wrote, into the bar of the session it was meant for.
+    fn take_dictated(&mut self, ctx: &egui::Context) {
+        let Some((id, text)) = self.atelier.take_dictated() else { return };
+        let draft = self.drafts.entry(id.clone()).or_default();
+        if !draft.text.is_empty() && !draft.text.ends_with([' ', '\n']) {
+            draft.text.push(' ');
+        }
+        draft.text.push_str(&text);
+        if self.focused.as_deref() == Some(&id) && matches!(self.dialog, Dialog::None) {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(("bar", &id))));
+        }
+    }
+
+    /// What is written in a session's bar, as the tests see it.
+    pub fn draft(&self, terminal: &str) -> String {
+        self.drafts.get(terminal).map(|draft| draft.text.clone()).unwrap_or_default()
     }
 
     fn agent_panel(&mut self, ui: &mut egui::Ui, agent: &Arc<Agent>) {
@@ -1499,6 +1650,7 @@ impl App {
         self.take_picture(ctx);
         self.paste_image();
         self.drop_images(ctx);
+        self.take_dictated(ctx);
         if let Some(problem) = self.atelier.take_dictation_problem() {
             self.notice = problem;
         }

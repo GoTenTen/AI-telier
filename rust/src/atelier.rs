@@ -264,6 +264,7 @@ pub struct Atelier {
     microphone: crate::voice::Microphone,
     dictation: Mutex<Option<Dictation>>,
     dictation_problem: Mutex<Option<String>>,
+    dictated: Mutex<Option<(String, String)>>,
     answered_at: Mutex<f64>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
@@ -372,6 +373,7 @@ impl Atelier {
                 microphone: options.microphone,
                 dictation: Mutex::new(None),
                 dictation_problem: Mutex::new(None),
+                dictated: Mutex::new(None),
                 answered_at: Mutex::new(0.0),
                 config: Mutex::new(config),
             }
@@ -1109,8 +1111,7 @@ impl Atelier {
                 if !terminal.alive() {
                     return Err("cette session s'est fermée pendant la dictée".to_owned());
                 }
-                crate::view::paste(&terminal, &text);
-                terminal.write(b" ".to_vec()); // the next phrase follows on, and nothing is sent
+                *atelier.dictated.lock().unwrap() = Some((terminal.id.clone(), text)); // for the session's bar: nothing is sent
                 Ok(())
             });
             *atelier.dictation_problem.lock().unwrap() = written.err();
@@ -1123,6 +1124,27 @@ impl Atelier {
     /// "listening" or "writing" for the session dictating, nothing for the others.
     pub fn dictation_stage(&self, terminal: &str) -> Option<&'static str> {
         self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal).map(|d| if d.writing { "writing" } else { "listening" })
+    }
+
+    /// What was just dictated, and for which session.
+    pub fn take_dictated(&self) -> Option<(String, String)> {
+        self.dictated.lock().unwrap().take()
+    }
+
+    /// Sends what the player wrote in a session's bar, as if typed at its prompt. With
+    /// nothing written, Enter alone: what is already at the prompt goes, or a menu answers.
+    pub fn send_text(&self, terminal: &Arc<Terminal>, text: &str) {
+        let text = console_block(text);
+        if text.trim().is_empty() {
+            terminal.write(b"\r".to_vec());
+            return;
+        }
+        crate::view::paste(terminal, &text);
+        let terminal = terminal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            terminal.write(b"\r".to_vec());
+        });
     }
 
     pub fn take_dictation_problem(&self) -> Option<String> {
