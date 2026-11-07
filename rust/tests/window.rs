@@ -1251,3 +1251,27 @@ fn each_sound_shows_its_colour_where_it_is_explained() {
     world.atelier.shutdown();
 }
 
+#[test]
+fn the_bar_shows_it_takes_text_and_a_click_anywhere_on_it_writes_there() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let terminal = a_session(&world.atelier, &mut window);
+    let bar = bar_of(&window, 0);
+    // The edge of the bar, off the words, near the +.
+    let edge = egui::pos2(bar.left() + 4.0, bar.center().y);
+    window.event(egui::Event::PointerMoved(edge));
+    frames(&mut window);
+    assert_eq!(window.output().platform_output.cursor_icon, egui::CursorIcon::Text);
+
+    // Somewhere else first, then the edge of the bar.
+    window.state_mut().show_terminal("nobody");
+    frames(&mut window);
+    drag(&mut window, edge, edge);
+    window.event(egui::Event::Text("ici".to_owned()));
+    frames(&mut window);
+    assert_eq!(window.state().draft(&terminal.id), "ici");
+    world.atelier.shutdown();
+}
+

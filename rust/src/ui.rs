@@ -1122,8 +1122,15 @@ impl App {
     /// What the player writes to a session: the + for images, the text, the microphone.
     fn input_bar(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, id: egui::Id, place: egui::Rect) {
         let writing = ui.memory(|memory| memory.has_focus(id));
-        let edge = if writing { RUN } else { Color32::from_gray(70) };
-        ui.painter().rect(place, 16.0, Color32::from_gray(44), egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        // All of it says it takes text, not only the words: a click anywhere writes there.
+        let area = ui.interact(place, id.with("area"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+        if area.clicked() {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            self.focused = Some(terminal.id.clone());
+        }
+        let edge = if writing { RUN } else if area.hovered() { Color32::from_gray(120) } else { Color32::from_gray(70) };
+        let fill = if area.hovered() && !writing { Color32::from_gray(50) } else { Color32::from_gray(44) };
+        ui.painter().rect(place, 16.0, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         // Taken before the text field sees it: there, Enter alone would start a new line.
         let dictating = self.atelier.dictation_stage(&terminal.id).is_some();
         if writing && !dictating && ui.input_mut(|input| input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
@@ -1252,7 +1259,7 @@ impl App {
             }
         }
         let hint = blocked.clone().unwrap_or_else(|| "Clique, parle, puis reclique : le texte arrive ici, à toi de le relire et de l'envoyer.".to_owned());
-        let clicked = response.on_hover_text(hint).clicked();
+        let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked();
         if clicked && stage != Some("writing") && blocked.is_none() {
             if let Err(problem) = self.atelier.toggle_dictation(terminal) {
                 self.notice = problem.to_string();

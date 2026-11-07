@@ -146,10 +146,11 @@ pub struct PromptBox {
     pub empty: bool,
 }
 
-/// A line drawn across, which may carry the session's name, however long it is.
+/// A line drawn across. In a narrow window the session's name takes nearly all of
+/// it, and only a few strokes are left at each end.
 fn is_rule(row: &[(char, bool)]) -> bool {
     let text: Vec<char> = row.iter().map(|cell| cell.0).filter(|c| !c.is_whitespace()).collect();
-    text.first() == Some(&'─') && text.last() == Some(&'─') && text.iter().filter(|c| **c == '─').count() >= 8
+    text.first() == Some(&'─') && text.last() == Some(&'─') && text.iter().filter(|c| **c == '─').count() >= 2
 }
 
 /// Looks from the bottom up. A menu has a rule too, but no prompt sign right under it
@@ -440,6 +441,13 @@ mod prompt_box_tests {
     }
 
     #[test]
+    fn a_narrow_window_leaves_few_strokes_around_the_name() {
+        let named = "──── Gros chantier de nuit sur LaMenace : refonte complète du jeu… ─";
+        let screen = rows(&["ended", "", named, "❯", "──────────────────────────────", "  ⏵⏵ auto mode on · status"]);
+        assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 2, last: 4, empty: true }));
+    }
+
+    #[test]
     fn antigravitys_box_is_found() {
         let screen = rows(&["talk", RULE, ">", RULE, "? for shortcuts", "", "", ""]);
         assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 1, last: 3, empty: true }));
@@ -476,7 +484,7 @@ mod prompt_box_tests {
     fn a_narrow_rule_with_a_title_still_counts_and_words_do_not() {
         assert!(is_rule(&rows(&["────────────────── title ──────────────────"])[0]));
         assert!(!is_rule(&rows(&["-- not a rule at all, only some words ---"])[0]));
-        assert!(!is_rule(&rows(&["───"])[0]));
+        assert!(!is_rule(&rows(&["─"])[0]), "a single stroke");
         assert!(!is_rule(&rows(&["──────── a heading the text ends on"])[0]), "a line of talk");
     }
 }
