@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use atelier::atelier::{Atelier, Options};
 use atelier::config::{self, Paths};
@@ -546,6 +546,18 @@ fn the_button_plays_the_sounds_in_order() {
     for sound in ORDER {
         assert!(window.query_by_label_contains(sound.name()).is_some(), "{}", sound.name());
     }
+    // The accounts read in the background move the button when they arrive: wait for it to stay put.
+    let mut place = window.get_by_label("Écouter les sons").rect();
+    let mut still = Instant::now();
+    while still.elapsed() < Duration::from_millis(1500) {
+        window.step();
+        let now = window.get_by_label("Écouter les sons").rect();
+        if now != place {
+            place = now;
+            still = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     click(&mut window, "Écouter les sons");
     wait_until(&mut window, "them all", || heard.lock().unwrap().len() == 4);
     assert_eq!(*heard.lock().unwrap(), vec![(Sound::Request, 100), (Sound::Blocked, 100), (Sound::Error, 100), (Sound::Done, 100)]);
@@ -847,5 +859,126 @@ fn one_dictation_at_a_time_in_the_session_it_started_in() {
     wait_until(&mut window, "its words", || first.screen_text().contains("dans-la-premiere"));
     assert!(!second.screen_text().contains("dans-la-premiere"));
     atelier.shutdown();
+}
+
+fn drag(window: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    window.event(egui::Event::PointerMoved(from));
+    window.step();
+    window.event(button(from, true));
+    window.step();
+    for part in [0.1, 0.5, 0.9, 1.0] {
+        window.event(egui::Event::PointerMoved(from + (to - from) * part));
+        window.step();
+    }
+    window.step();
+    window.event(button(to, false));
+    frames(window);
+}
+
+fn place_of(window: &Harness<'_, App>, pane: &atelier::ui::Pane) -> egui::Rect {
+    window.state().pane_places().into_iter().find(|(p, _)| p == pane).map(|(_, rect)| rect).expect("on show")
+}
+
+fn tab_of(rect: egui::Rect) -> egui::Pos2 {
+    egui::pos2(rect.left() + 20.0, rect.top() - 12.0)
+}
+
+#[test]
+fn sessions_are_tiles_the_player_arranges() {
+    use atelier::ui::Pane;
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let panes: Vec<Pane> = (0..4).map(|_| Pane::Terminal(world.atelier.open_shell().unwrap().id.clone())).collect();
+    frames(&mut window);
+
+    // Four sessions make four squares, none over another.
+    let places = window.state().pane_places();
+    assert_eq!(places.len(), 4);
+    let (a, b, c, d) = (place_of(&window, &panes[0]), place_of(&window, &panes[1]), place_of(&window, &panes[2]), place_of(&window, &panes[3]));
+    assert!(a.right() <= b.left() && (a.top() - b.top()).abs() < 1.0, "first row: {a:?} {b:?}");
+    assert!(c.right() <= d.left() && (c.top() - d.top()).abs() < 1.0, "second row: {c:?} {d:?}");
+    assert!(a.bottom() <= c.top() && b.bottom() <= d.top(), "two rows");
+    assert!((a.width() - d.width()).abs() < 2.0 && (a.height() - d.height()).abs() < 2.0, "the same size");
+
+    // The edge between two columns is pulled: one grows, the other gives way.
+    let edge = egui::pos2((a.right() + b.left()) / 2.0, a.center().y);
+    drag(&mut window, edge, edge + egui::vec2(150.0, 0.0));
+    let (wider, narrower) = (place_of(&window, &panes[0]), place_of(&window, &panes[1]));
+    assert!(wider.width() > a.width() + 100.0, "{a:?} {wider:?}");
+    assert!(narrower.width() < b.width() - 100.0, "{b:?} {narrower:?}");
+
+    // And the edge between two rows.
+    let (a, c) = (place_of(&window, &panes[0]), place_of(&window, &panes[2]));
+    let edge = egui::pos2(a.center().x, a.bottom() + 2.0); // above the tab bar of the one below
+    drag(&mut window, edge, edge + egui::vec2(0.0, 100.0));
+    assert!(place_of(&window, &panes[0]).height() > a.height() + 60.0);
+    assert!(place_of(&window, &panes[2]).height() < c.height() - 60.0);
+
+    // A session taken by its tab goes on top of another's: one tile, two tabs.
+    let (first, second) = (place_of(&window, &panes[0]), place_of(&window, &panes[1]));
+    drag(&mut window, tab_of(second), tab_of(first));
+    assert_eq!(window.state().pane_places().len(), 3, "one is now behind the other");
+
+    // Asking for the one behind brings it to the front, with what the layout was.
+    let hidden = panes[..2].iter().find(|pane| !window.state().pane_places().iter().any(|(p, _)| p == *pane)).unwrap().clone();
+    let Pane::Terminal(id) = &hidden else { unreachable!() };
+    window.state_mut().show_terminal(id);
+    frames(&mut window);
+    assert!(window.state().pane_places().iter().any(|(p, _)| *p == hidden));
+    assert_eq!(window.state().pane_places().len(), 3);
+
+    // A closed session leaves; what remains stays and fills its place.
+    world.atelier.close_terminal(id);
+    frames(&mut window);
+    assert_eq!(window.state().pane_places().len(), 3, "the one that was behind comes back");
+    let Pane::Terminal(last) = &panes[3] else { unreachable!() };
+    world.atelier.close_terminal(last);
+    frames(&mut window);
+    assert_eq!(window.state().pane_places().len(), 2);
+
+    // A new one finds a place without disturbing the layout.
+    let new = Pane::Terminal(world.atelier.open_shell().unwrap().id.clone());
+    frames(&mut window);
+    assert!(window.state().pane_places().iter().any(|(p, _)| *p == new));
+    assert_eq!(window.state().pane_places().len(), 3);
+
+    for terminal in world.atelier.terminals() {
+        world.atelier.close_terminal(&terminal.id);
+    }
+    frames(&mut window);
+    assert!(window.state().pane_places().is_empty());
+    world.atelier.open_shell().unwrap();
+    frames(&mut window);
+    assert_eq!(window.state().pane_places().len(), 1, "and it starts again from nothing");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_keyboard_follows_a_session_moved_elsewhere() {
+    use atelier::ui::Pane;
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let first = world.atelier.open_shell().unwrap();
+    let second = world.atelier.open_shell().unwrap();
+    frames(&mut window);
+    wait_until(&mut window, "the prompts", || first.screen_text().contains('$') && second.screen_text().contains('$'));
+    let (a, b) = (place_of(&window, &Pane::Terminal(first.id.clone())), place_of(&window, &Pane::Terminal(second.id.clone())));
+    // Dropped on the first one's left edge: the second takes its place.
+    drag(&mut window, tab_of(b), egui::pos2(a.left() + 10.0, a.center().y));
+    let (a2, b2) = (place_of(&window, &Pane::Terminal(first.id.clone())), place_of(&window, &Pane::Terminal(second.id.clone())));
+    assert!(b2.right() <= a2.left(), "swapped: {a2:?} {b2:?}");
+
+    drag(&mut window, b2.center(), b2.center());
+    window.event(egui::Event::Text("moved-here".to_owned()));
+    window.step();
+    // Git Bash can drop the first letter typed after a resize.
+    wait_until(&mut window, "the words at its prompt", || second.screen_text().contains("ved-here"));
+    assert!(!first.screen_text().contains("ved-here"));
+    world.atelier.shutdown();
 }
 

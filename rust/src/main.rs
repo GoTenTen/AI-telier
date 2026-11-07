@@ -38,6 +38,12 @@ fn main() -> eframe::Result {
     });
     let paths = std::env::var_os("ATELIER_HOME").map(|top| Paths::under(&PathBuf::from(top))).unwrap_or_else(Paths::standard);
     let atelier = Atelier::new(paths, Options::default());
+    if probe.is_some() {
+        // To see the layout of several sessions in the picture.
+        for _ in 0..std::env::var("ATELIER_PROBE_SHELLS").ok().and_then(|n| n.parse().ok()).unwrap_or(0) {
+            let _ = atelier.open_shell();
+        }
+    }
     let wanted = atelier.config()["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16;
     let route: Arc<Route> = {
         let atelier = atelier.clone();

@@ -16,13 +16,83 @@ use crate::sounds::{self, Sound};
 use crate::terminal::Terminal;
 use crate::view;
 
-const PANEL_MIN: f32 = 460.0;
+const PANE_MIN: f32 = 160.0;
 const SIDE: f32 = 280.0;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
 const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
 const BAD: Color32 = Color32::from_rgb(230, 110, 100);
 const OFF: Color32 = Color32::from_gray(90);
+
+/// What one tile of the work area shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pane {
+    Terminal(String),
+    Agent(String),
+}
+
+/// Lets the tiles draw what the window knows how to draw.
+struct Panes<'a> {
+    app: &'a mut App,
+    terminals: Vec<Arc<Terminal>>,
+    agents: Vec<Arc<Agent>>,
+}
+
+impl Panes<'_> {
+    fn title(&self, pane: &Pane) -> String {
+        match pane {
+            Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| t.spec.title.clone()),
+            Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id)
+                .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
+        }.unwrap_or_default()
+    }
+}
+
+impl egui_tiles::Behavior<Pane> for Panes<'_> {
+    fn pane_ui(&mut self, ui: &mut egui::Ui, _tile: egui_tiles::TileId, pane: &mut Pane) -> egui_tiles::UiResponse {
+        // The tab paints its title without naming it for screen readers.
+        let title = self.title(pane);
+        ui.allocate_response(egui::Vec2::ZERO, Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
+        egui::Frame::new().inner_margin(4.0).show(ui, |ui| {
+            match pane {
+                Pane::Terminal(id) => {
+                    if let Some(terminal) = self.terminals.iter().find(|t| t.id == *id).cloned() {
+                        self.app.terminal_panel(ui, &terminal);
+                    }
+                }
+                Pane::Agent(id) => {
+                    if let Some(agent) = self.agents.iter().find(|a| a.setup.ident == *id).cloned() {
+                        self.app.agent_panel(ui, &agent);
+                    }
+                }
+            }
+        });
+        egui_tiles::UiResponse::None
+    }
+
+    fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+        self.title(pane).into()
+    }
+
+    /// As square as can be: 4 sessions make 2 by 2.
+    fn grid_auto_column_count(&self, visible: usize, _rect: egui::Rect, _gap: f32) -> usize {
+        (visible as f32).sqrt().ceil() as usize
+    }
+
+    fn min_size(&self) -> f32 {
+        PANE_MIN
+    }
+
+    /// Wide enough to take hold of.
+    fn gap_width(&self, _style: &egui::Style) -> f32 {
+        4.0
+    }
+
+    fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
+        // Every session keeps a tab: it is what the player takes hold of to move it.
+        egui_tiles::SimplificationOptions { all_panes_must_have_tabs: true, prune_single_child_tabs: false, ..Default::default() }
+    }
+}
 
 pub struct Probe {
     pub out: PathBuf,
@@ -60,6 +130,7 @@ pub struct App {
     notice: String,
     focused: Option<String>,
     reveal: Option<String>,
+    tree: egui_tiles::Tree<Pane>,
     project_view: Value,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
@@ -205,7 +276,7 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
+        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -454,6 +525,10 @@ impl App {
                 | ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click())).clicked()
         });
         response.inner
+    }
+
+    pub fn show_terminal(&mut self, id: &str) {
+        self.reveal_terminal(id);
     }
 
     fn reveal_terminal(&mut self, id: &str) {
@@ -801,6 +876,7 @@ impl App {
     fn panels(&mut self, ui: &mut egui::Ui) {
         let terminals = self.atelier.terminals();
         let agents = self.atelier.agents();
+        self.sync_panes(&terminals, &agents);
         let count = terminals.len() + agents.len();
         if count == 0 {
             ui.centered_and_justified(|ui| {
@@ -809,34 +885,51 @@ impl App {
             });
             return;
         }
-        let height = ui.available_height();
-        let width = (ui.available_width() / count as f32).max(PANEL_MIN);
-        let reveal = self.reveal.take();
-        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for terminal in terminals {
-                    let reveal_me = reveal.as_deref() == Some(&format!("t-{}", terminal.id));
-                    let response = ui.allocate_ui_with_layout(vec2(width - 6.0, height), Layout::top_down(Align::Min), |ui| {
-                        ui.set_min_size(vec2(width - 6.0, height));
-                        self.terminal_panel(ui, &terminal);
-                    }).response;
-                    if reveal_me {
-                        response.scroll_to_me(Some(Align::Min));
-                    }
-                }
-                for agent in agents {
-                    let reveal_me = reveal.as_deref() == Some(&format!("a-{}", agent.setup.ident));
-                    let response = ui.allocate_ui_with_layout(vec2(width - 6.0, height), Layout::top_down(Align::Min), |ui| {
-                        ui.set_min_size(vec2(width - 6.0, height));
-                        self.agent_panel(ui, &agent);
-                    }).response;
-                    if reveal_me {
-                        response.scroll_to_me(Some(Align::Min));
-                    }
-                }
-            });
-        });
+        if let Some(wanted) = self.reveal.take() {
+            let wanted = if let Some(id) = wanted.strip_prefix("t-") { Pane::Terminal(id.to_owned()) } else { Pane::Agent(wanted[2..].to_owned()) };
+            self.tree.make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(pane) if *pane == wanted));
+        }
+        // Out of self for the time it draws: the panes need the rest of the window.
+        let mut tree = std::mem::replace(&mut self.tree, egui_tiles::Tree::empty("panes"));
+        tree.ui(&mut Panes { app: self, terminals, agents }, ui);
+        self.tree = tree;
+    }
+
+    /// Takes away the tiles of what closed, and finds a place for what opened,
+    /// leaving the layout the player made as it is.
+    fn sync_panes(&mut self, terminals: &[Arc<Terminal>], agents: &[Arc<Agent>]) {
+        let open: Vec<Pane> = terminals.iter().map(|t| Pane::Terminal(t.id.clone()))
+            .chain(agents.iter().map(|a| Pane::Agent(a.setup.ident.clone()))).collect();
+        let gone: Vec<egui_tiles::TileId> = self.tree.tiles.iter().filter_map(|(id, tile)| match tile {
+            egui_tiles::Tile::Pane(pane) if !open.contains(pane) => Some(*id),
+            _ => None,
+        }).collect();
+        for tile in gone {
+            self.tree.remove_recursively(tile);
+        }
+        for pane in open {
+            if self.tree.tiles.find_pane(&pane).is_some() {
+                continue;
+            }
+            let tile = self.tree.tiles.insert_pane(pane);
+            let tab = self.tree.tiles.insert_tab_tile(vec![tile]);
+            let root = self.tree.root.filter(|root| self.tree.tiles.get(*root).is_some());
+            let Some(root) = root else {
+                self.tree.root = Some(self.tree.tiles.insert_grid_tile(vec![tab]));
+                continue;
+            };
+            match self.tree.tiles.get_mut(root) {
+                Some(egui_tiles::Tile::Container(container)) if container.kind() != egui_tiles::ContainerKind::Tabs => container.add_child(tab),
+                _ => self.tree.root = Some(self.tree.tiles.insert_grid_tile(vec![root, tab])),
+            }
+        }
+    }
+
+    /// Where each session on show sits, as the tests see it.
+    pub fn pane_places(&self) -> Vec<(Pane, egui::Rect)> {
+        self.tree.active_tiles().into_iter().filter_map(|tile| {
+            Some((self.tree.tiles.get_pane(&tile)?.clone(), self.tree.tiles.rect(tile)?))
+        }).collect()
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
@@ -844,11 +937,8 @@ impl App {
         let colour = if view["waiting"] == true { WAIT } else if view["working"] == true { RUN } else if view["alive"] == true { OK } else { BAD };
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
-        ui.horizontal(|ui| {
-            dot(ui, colour);
-            ui.add(egui::Label::new(RichText::new(&terminal.spec.title).strong()).truncate());
-        });
         ui.horizontal_wrapped(|ui| {
+            dot(ui, colour);
             let worked = task.as_ref().map(|t| t["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| view["worked"].as_i64().unwrap_or(0));
             ui.small(duration(worked));
             let live = view["live_model"].as_str().unwrap_or("");
@@ -971,7 +1061,6 @@ impl App {
         let status = view["status"].as_str().unwrap_or("");
         ui.horizontal(|ui| {
             dot(ui, status_colour(status));
-            ui.add(egui::Label::new(RichText::new(if agent.setup.title.is_empty() { "Agent local" } else { &agent.setup.title }).strong()).truncate());
             if agent.setup.parent.is_some() {
                 ui.small("pour une tâche");
             }
