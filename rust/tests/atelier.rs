@@ -860,7 +860,7 @@ fn a_mission_starts_under_its_rules_and_with_its_tool() {
     assert!(rules["permissions"]["allow"].to_string().contains("mcp(atelier/ask_chief)"));
     assert!(rules["permissions"]["deny"].to_string().contains("command(git push)"));
     assert!(argv.windows(2).any(|pair| pair == ["--mode", "accept-edits"]));
-    assert!(argv.contains(&"--add-dir"), "it can open the pictures it is shown");
+    assert!(!argv.contains(&"--add-dir"), "a folder added there is where its commands would run");
     assert!(!argv.contains(&"--dangerously-skip-permissions"));
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
     let tools: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
@@ -1363,5 +1363,100 @@ fn a_pasted_picture_stays_with_its_task_and_goes_with_it() {
     world.atelier.discard_task(&ident).unwrap();
     assert!(!images.exists(), "goes with its task");
     assert!(world.atelier.attach_image(&terminal, &png).is_err(), "a closed session takes nothing");
+}
+
+fn mission_rules(world: &World, run: usize) -> (Value, String) {
+    let runs = world.wait_cli_runs(run + 1);
+    let argv: Vec<&str> = runs[run]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let at = argv.iter().position(|a| *a == "--settings").expect("the rules are given to it");
+    (serde_json::from_str(&fs::read_to_string(argv[at + 1]).unwrap()).unwrap(), runs[run]["cwd"].as_str().unwrap_or("").to_owned())
+}
+
+#[test]
+fn a_project_can_trust_its_missions_and_only_their_own_copies() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+
+    // Off until the player says so.
+    let first = a_mission(&world);
+    let (rules, _) = mission_rules(&world, 0);
+    assert!(rules.get("trustedWorkspaces").is_none(), "{rules}");
+
+    world.atelier.set_project_trust("Demo", true).unwrap();
+    let second = a_mission(&world);
+    let (rules, _) = mission_rules(&world, 1);
+    let trusted = rules["trustedWorkspaces"].as_array().unwrap();
+    assert_eq!(trusted.len(), 1, "{rules}");
+    assert!(trusted[0].as_str().unwrap().ends_with("tache-2"), "its own copy, not the first mission's: {rules}");
+    assert_eq!(second["super"], true);
+    assert_ne!(std::path::Path::new(trusted[0].as_str().unwrap()), world.repo, "not the project itself");
+
+    // The rules are the same as without it.
+    assert!(rules["permissions"]["deny"].to_string().contains("command(git push)"));
+    assert!(rules["permissions"]["deny"].to_string().contains("write_file(.agents)"));
+
+    // Kept for the next time, and for this project only.
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    assert_eq!(again.config()["projects"]["Demo"]["trust_missions"], true);
+    assert!(world.atelier.set_project_trust("Unknown", true).is_err());
+
+    // And taken back.
+    world.atelier.set_project_trust("Demo", false).unwrap();
+    world.atelier.discard_task(first["id"].as_str().unwrap()).unwrap();
+    a_mission(&world);
+    let (rules, _) = mission_rules(&world, 2);
+    assert!(rules.get("trustedWorkspaces").is_none(), "{rules}");
+}
+
+#[test]
+fn a_chats_tools_cannot_turn_the_trust_on() {
+    for tool in atelier::mcp::CHIEF_TOOLS.iter().chain(atelier::mcp::MISSION_TOOLS.iter()) {
+        assert!(!tool.contains("trust"), "{tool}");
+    }
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let (status, _) = world.call("/api/projects/Demo/trust", Some(json!({"trusted": true})));
+    assert_ne!(status, 200);
+    assert_ne!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true);
+}
+
+#[test]
+fn a_mission_sees_its_pictures_inside_its_copy() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+
+    // What the chief was shown, passed on by its path when the mission starts.
+    let shown = world.atelier.images_folder("chief").join("screen-1.png");
+    fs::create_dir_all(shown.parent().unwrap()).unwrap();
+    fs::write(&shown, &png).unwrap();
+    let mission = world.atelier.start_mission(&format!("Fix what {} shows, please.", shown.display()), Some("Demo"), None).unwrap();
+    world.wait_cli_runs(1);
+    let copy = PathBuf::from(world.atelier.terminals().iter().find(|t| t.spec.kind == "antigravity").unwrap().spec.folder.clone());
+    let screens = copy.join(".agents").join("screens");
+    let written = first_message(&world);
+    assert!(!written.contains(&*shown.to_string_lossy()), "not a path it cannot open: {written}");
+    assert!(written.contains(&*screens.to_string_lossy()), "{written}");
+    let copied: Vec<_> = fs::read_dir(&screens).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(copied.len(), 1);
+    assert_eq!(fs::read(&copied[0]).unwrap(), png);
+
+    // What the player pastes into it goes there too, and never into a commit.
+    let terminal = world.atelier.terminals().into_iter().find(|t| t.spec.kind == "antigravity").unwrap();
+    let pasted = world.atelier.attach_image(&terminal, &png).unwrap();
+    assert!(pasted.starts_with(&screens), "{}", pasted.display());
+    assert_eq!(git(&["status", "--porcelain"], &copy).unwrap().trim(), "", "out of git");
+
+    // By message as well.
+    world.atelier.tell_mission(mission["id"].as_str().unwrap(), &format!("Look at {}", shown.display())).unwrap();
+    assert_eq!(fs::read_dir(&screens).unwrap().count(), 3);
+
+    // Only the Ai-telier's own pictures: a mission cannot be handed anything else this way.
+    let secret = world.repo.parent().unwrap().join("secret.png");
+    fs::write(&secret, &png).unwrap();
+    world.atelier.tell_mission(mission["id"].as_str().unwrap(), &format!("Look at {}", secret.display())).unwrap();
+    let climbing = world.atelier.images_folder("chief").join("..").join("..").join("..").join("secret.png");
+    world.atelier.tell_mission(mission["id"].as_str().unwrap(), &format!("Look at {}", climbing.display())).unwrap();
+    assert_eq!(fs::read_dir(&screens).unwrap().count(), 3, "nothing from outside");
 }
 

@@ -145,10 +145,10 @@ fn a_real_mission_obeys_its_rules_and_its_chief() {
         std::env::set_var("PATH", r"C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd");
     }
     let paths = Paths::under(&top.join("home"));
-    config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": ["bash", "./tools/test.sh"]}},
+    config::write(&paths.data.join("config.json"), &json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": ["bash", "./tools/test.sh"], "trust_missions": true}},
                                                            "antigravity": agy.to_string_lossy(), "claude": fake.to_string_lossy()})).unwrap();
-    // Only for this throwaway copy and this run: the stand-in API, and no question about the folder.
-    let session = json!({"modelProvider": "gemini", "trustedWorkspaces": [copy.to_string_lossy()]});
+    // Only for this run: the stand-in API. No question about the folder, by the project's own setting.
+    let session = json!({"modelProvider": "gemini"});
     let atelier = Atelier::new(paths, Options { exe: env!("CARGO_BIN_EXE_Ai-telier").into(), mission_settings: Some(session), ..Options::default() });
     let route: Arc<Route> = {
         let atelier = atelier.clone();
@@ -190,6 +190,7 @@ fn a_real_mission_obeys_its_rules_and_its_chief() {
     assert_eq!(answered, 1, "the chief hears only of what it may decide");
     assert!(text.contains("Your task") && text.contains("Do the mission"), "the first message arrives whole");
     assert!(text.contains("TESTS-RAN"), "the tests ran without asking, without Git Bash on its PATH");
+    assert!(!text.contains("No such file"), "its commands run in its copy");
     let branch = mission["branch"].as_str().unwrap();
     assert!(git(&["log", "--oneline", "-1", branch], &repo).unwrap().contains("Add the made file"), "with arguments too, nobody asked");
     assert!(text.contains("Use the ask_chief tool"), "the rest is refused, and it is told what to do");

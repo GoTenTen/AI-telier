@@ -591,6 +591,12 @@ impl App {
                     }
                     self.project_read = Instant::now() - std::time::Duration::from_secs(60);
                 }
+                let mut trusted = self.atelier.config()["projects"][current.as_str()]["trust_missions"] == true;
+                let hint = "Chaque super agent travaille dans sa propre copie du projet, sur sa branche. Sans cette case, Antigravity demande s'il peut faire confiance à cette copie. Ses règles ne changent pas : push, merge et les autres commandes passent toujours par le chef.";
+                if ui.checkbox(&mut trusted, "Super agents : faire confiance à leur copie").on_hover_text(hint).changed()
+                    && let Err(problem) = self.atelier.set_project_trust(&current, trusted) {
+                    self.notice = problem.to_string();
+                }
                 if view["roblox"] == true {
                     let rojo = &view["rojo"];
                     let (running, ours) = (rojo["running"] == true, rojo["ours"] == true);

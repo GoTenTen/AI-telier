@@ -64,6 +64,18 @@ pub fn forbidden(command: &str) -> Option<&'static str> {
     None
 }
 
+/// Antigravity's files in a copy stay out of its commits.
+fn keep_agents_out_of_git(folder: &Path) {
+    let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], folder);
+    if !exclude.is_empty() {
+        let exclude = if Path::new(&exclude).is_absolute() { PathBuf::from(&exclude) } else { folder.join(&exclude) };
+        let known = fs::read_to_string(&exclude).unwrap_or_default();
+        if !known.lines().any(|line| line == ".agents/") {
+            let _ = fs::write(&exclude, format!("{known}\n.agents/\n"));
+        }
+    }
+}
+
 /// One line for the chief's console: nothing a console would read as a key or a command.
 fn console_block(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
@@ -998,11 +1010,38 @@ impl Atelier {
         self.paths.images.join(ident)
     }
 
-    /// Lets a session read the pictures without asking, those pasted later and
-    /// those a chief passes on to its missions.
+    /// Lets a Claude session read the pictures without asking. Never for Antigravity:
+    /// a folder added there becomes where its commands run, whatever its own copy is.
     fn images_readable(&self) -> Answer<[String; 2]> {
         fs::create_dir_all(&self.paths.images).map_err(|e| e.to_string())?;
         Ok(["--add-dir".to_owned(), self.paths.images.to_string_lossy().into_owned()])
+    }
+
+    /// Where Antigravity can open pictures: inside its copy, kept out of git.
+    fn antigravity_screens(&self, folder: &Path) -> Answer<PathBuf> {
+        let place = folder.join(".agents").join("screens");
+        fs::create_dir_all(&place).map_err(|e| e.to_string())?;
+        keep_agents_out_of_git(folder);
+        Ok(place)
+    }
+
+    /// The Ai-telier's pictures named in a text, copied where an Antigravity session
+    /// can open them, and the text saying so. A chief can only name what it was shown.
+    fn share_images(&self, text: &str, folder: &Path) -> Answer<String> {
+        let root = self.paths.images.to_string_lossy().into_owned();
+        let mut shared = text.to_owned();
+        let named: Vec<&str> = text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'').filter(|word| word.starts_with(&root)).collect();
+        for word in named {
+            let file = Path::new(word.trim_end_matches([',', ';', ')', ':']));
+            let inside = file.canonicalize().ok().zip(self.paths.images.canonicalize().ok()).is_some_and(|(file, root)| file.starts_with(root));
+            if !inside || !file.is_file() {
+                continue;
+            }
+            let copy = self.antigravity_screens(folder)?.join(format!("{}-{}", crate::system::random_id(), file.file_name().unwrap_or_default().to_string_lossy()));
+            fs::copy(file, &copy).map_err(|e| e.to_string())?;
+            shared = shared.replace(&*file.to_string_lossy(), &copy.to_string_lossy());
+        }
+        Ok(shared)
     }
 
     /// Keeps a picture for a session and writes where it is at its prompt: Claude
@@ -1013,7 +1052,11 @@ impl Atelier {
             return bad("cette session est fermée");
         }
         let kind = check_images(std::slice::from_ref(&raw.to_vec()))?[0];
-        let place = self.images_folder(terminal.spec.task.as_deref().unwrap_or("sessions"));
+        let place = if terminal.spec.kind == "antigravity" {
+            self.antigravity_screens(&terminal.spec.folder)?
+        } else {
+            self.images_folder(terminal.spec.task.as_deref().unwrap_or("sessions"))
+        };
         fs::create_dir_all(&place).map_err(|e| e.to_string())?;
         let file = (1..).map(|number| place.join(format!("screen-{number}.{kind}"))).find(|file| !file.exists()).expect("endless");
         fs::write(&file, raw).map_err(|e| e.to_string())?;
@@ -1146,6 +1189,10 @@ impl Atelier {
                 let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
                 let rules = self.paths.data.join("policies").join(format!("{ident}.json"));
                 let mut settings = antigravity::mission_settings(&test);
+                // The player's choice for this project, from the window only. Its own copy, nothing wider; the rules above still hold.
+                if config["projects"][task["project"].as_str().unwrap_or("")]["trust_missions"] == true {
+                    settings["trustedWorkspaces"] = json!([folder.to_string_lossy()]);
+                }
                 if let (Some(fields), Some(more)) = (settings.as_object_mut(), self.mission_settings.as_ref().and_then(Value::as_object)) {
                     fields.extend(more.clone());
                 }
@@ -1159,18 +1206,11 @@ impl Atelier {
                 extra.extend(["--settings".to_owned(), rules.to_string_lossy().into_owned(), "--mode".to_owned(), "accept-edits".to_owned()]);
             }
             config::write(&folder.join(".agents").join("mcp_config.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
-            let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], &folder);
-            if !exclude.is_empty() {
-                let exclude = if Path::new(&exclude).is_absolute() { PathBuf::from(&exclude) } else { folder.join(&exclude) };
-                let known = fs::read_to_string(&exclude).unwrap_or_default();
-                if !known.lines().any(|line| line == ".agents/") {
-                    let _ = fs::write(&exclude, format!("{known}\n.agents/\n"));
-                }
-            }
-            extra.extend(self.images_readable()?);
+            keep_agents_out_of_git(&folder);
             if resume {
                 extra.push("--continue".to_owned());
             } else {
+                let message = self.share_images(&message, &folder)?;
                 first_message = Some(console_block(&format!("{brief}\n\nYour task:\n\n{message}")));
             }
             spec.argv = self.agy_argv(&extra)?;
@@ -1286,7 +1326,9 @@ impl Atelier {
         if message.trim().is_empty() {
             return bad("a message is needed");
         }
-        send_message(&self.running_mission(ident)?, &format!("[Ai-telier, de la part de ton chef] {message}"));
+        let mission = self.running_mission(ident)?;
+        let message = self.share_images(&message, &mission.spec.folder)?;
+        send_message(&mission, &format!("[Ai-telier, de la part de ton chef] {message}"));
         Ok(json!({"ok": true}))
     }
 
@@ -1648,6 +1690,16 @@ impl Atelier {
             config["projects"][name] = entry;
             config["settings"]["project"] = json!(name);
         }
+        self.save_config();
+        Ok(())
+    }
+
+    /// Whether this project's missions start without asking to trust their copy.
+    pub fn set_project_trust(&self, name: &str, trusted: bool) -> Answer<()> {
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        self.config.lock().unwrap()["projects"][name]["trust_missions"] = json!(trusted);
         self.save_config();
         Ok(())
     }

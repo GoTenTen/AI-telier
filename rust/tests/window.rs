@@ -982,3 +982,18 @@ fn the_keyboard_follows_a_session_moved_elsewhere() {
     world.atelier.shutdown();
 }
 
+#[test]
+fn the_trust_is_ticked_project_by_project() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Projets");
+    assert_ne!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true, "off by default");
+    click(&mut window, "Super agents : faire confiance à leur copie");
+    assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true);
+    click(&mut window, "Super agents : faire confiance à leur copie");
+    assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], false);
+    world.atelier.shutdown();
+}
+
