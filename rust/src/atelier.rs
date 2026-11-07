@@ -249,6 +249,9 @@ pub struct Atelier {
     mission_settings: Option<Value>,
     sound: Sounds,
     pub clipboard: ClipboardReader,
+    microphone: crate::voice::Microphone,
+    dictation: Mutex<Option<Dictation>>,
+    dictation_problem: Mutex<Option<String>>,
     answered_at: Mutex<f64>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
@@ -272,6 +275,14 @@ pub struct Options {
     pub mission_settings: Option<Value>,
     pub sound: Sounds,
     pub clipboard: ClipboardReader,
+    pub microphone: crate::voice::Microphone,
+}
+
+/// One dictation at a time, into the session it started in.
+struct Dictation {
+    terminal: String,
+    stop: Arc<AtomicBool>,
+    writing: bool,
 }
 
 /// Reads the clipboard. The tests hand over their own, and leave the player's alone.
@@ -291,6 +302,7 @@ impl Default for Options {
             mission_settings: None,
             sound: Arc::new(crate::sounds::play),
             clipboard: Arc::new(crate::view::read_clipboard),
+            microphone: Arc::new(crate::voice::record),
         }
     }
 }
@@ -345,6 +357,9 @@ impl Atelier {
                 mission_settings: options.mission_settings,
                 sound: options.sound,
                 clipboard: options.clipboard,
+                microphone: options.microphone,
+                dictation: Mutex::new(None),
+                dictation_problem: Mutex::new(None),
                 answered_at: Mutex::new(0.0),
                 config: Mutex::new(config),
             }
@@ -950,6 +965,9 @@ impl Atelier {
 
     /// Everything stops with the window; the copies and conversations stay.
     pub fn shutdown(&self) {
+        if let Some(dictation) = self.dictation.lock().unwrap().as_ref() {
+            dictation.stop.store(true, Ordering::SeqCst);
+        }
         for agent in self.agents() {
             agent.stop();
         }
@@ -1004,6 +1022,68 @@ impl Atelier {
         crate::view::paste(terminal, &if terminal.spec.kind == "antigravity" { format!("Regarde cette image : {shown}") } else { shown });
         terminal.write(b" ".to_vec()); // apart from the paste, or Claude Code no longer sees a path
         Ok(file)
+    }
+
+    /// The microphone button: starts listening, or stops and writes what was said.
+    pub fn toggle_dictation(self: &Arc<Self>, terminal: &Arc<Terminal>) -> Answer<()> {
+        let mut dictation = self.dictation.lock().unwrap();
+        if let Some(current) = dictation.as_mut() {
+            if current.terminal != terminal.id {
+                return bad("une dictée est déjà en cours dans une autre session");
+            }
+            current.stop.store(true, Ordering::SeqCst);
+            current.writing = true;
+            return Ok(());
+        }
+        let config = self.config();
+        let path = |key: &str| PathBuf::from(config[key].as_str().unwrap_or(""));
+        let (whisper, model) = (path("whisper"), path("whisper_model"));
+        if !terminal.alive() {
+            return bad("cette session est fermée");
+        }
+        if !whisper.is_file() || !model.is_file() {
+            return bad("Whisper n'est pas installé");
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false });
+        let (atelier, terminal) = (self.clone(), terminal.clone());
+        std::thread::spawn(move || {
+            let heard = (atelier.microphone)(stop);
+            if let Some(current) = atelier.dictation.lock().unwrap().as_mut() {
+                current.writing = true; // it may have stopped by itself
+            }
+            atelier.wake();
+            let folder = atelier.paths.data.join("voice");
+            let written = heard.and_then(|samples| {
+                if !crate::voice::long_enough(&samples) {
+                    return Err("Je n'ai rien entendu.".to_owned());
+                }
+                crate::voice::transcribe(&whisper, &model, &samples, &folder)
+            }).and_then(|text| {
+                if text.is_empty() {
+                    return Err("Je n'ai rien entendu.".to_owned());
+                }
+                if !terminal.alive() {
+                    return Err("cette session s'est fermée pendant la dictée".to_owned());
+                }
+                crate::view::paste(&terminal, &text);
+                terminal.write(b" ".to_vec()); // the next phrase follows on, and nothing is sent
+                Ok(())
+            });
+            *atelier.dictation_problem.lock().unwrap() = written.err();
+            *atelier.dictation.lock().unwrap() = None;
+            atelier.wake();
+        });
+        Ok(())
+    }
+
+    /// "listening" or "writing" for the session dictating, nothing for the others.
+    pub fn dictation_stage(&self, terminal: &str) -> Option<&'static str> {
+        self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal).map(|d| if d.writing { "writing" } else { "listening" })
+    }
+
+    pub fn take_dictation_problem(&self) -> Option<String> {
+        self.dictation_problem.lock().unwrap().take()
     }
 
     fn task_tools_file(&self, ident: &str) -> PathBuf {

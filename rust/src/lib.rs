@@ -15,3 +15,4 @@ pub mod system;
 pub mod terminal;
 pub mod ui;
 pub mod view;
+pub mod voice;

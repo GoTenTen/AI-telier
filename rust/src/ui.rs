@@ -933,9 +933,35 @@ impl App {
             self.focused = Some(terminal.id.clone());
             terminal.acknowledge();
         }
+        if view["alive"] == true && terminal.spec.kind != "login" {
+            self.microphone_button(ui, terminal, rect);
+        }
         if view["alive"] == false {
             ui.painter().text(rect.right_bottom() - vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "[terminal fermé]",
                               egui::FontId::proportional(12.0), Color32::GRAY);
+        }
+    }
+
+    /// In the corner of the screen, by the line the player types in.
+    fn microphone_button(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, screen: egui::Rect) {
+        let stage = self.atelier.dictation_stage(&terminal.id);
+        let (text, width) = match stage {
+            Some("listening") => ("Terminer la dictée", 124.0),
+            Some(_) => ("Transcription…", 108.0),
+            None => ("Micro", 52.0),
+        };
+        let place = egui::Rect::from_min_size(screen.right_bottom() - vec2(width + 8.0, 30.0), vec2(width, 24.0));
+        let label = if stage == Some("listening") { RichText::new(text).color(Color32::WHITE) } else { RichText::new(text) };
+        let mut button = egui::Button::new(label);
+        if stage == Some("listening") {
+            button = button.fill(BAD);
+        }
+        let clicked = ui.put(place, button).on_hover_text("Clique, parle, puis reclique : le texte s'écrit ici, et tu l'envoies avec Entrée.").clicked();
+        if clicked && stage != Some("writing") {
+            if let Err(problem) = self.atelier.toggle_dictation(terminal) {
+                self.notice = problem.to_string();
+            }
+            self.focused = Some(terminal.id.clone());
         }
     }
 
@@ -1378,6 +1404,9 @@ impl App {
         self.take_picture(ctx);
         self.paste_image();
         self.drop_images(ctx);
+        if let Some(problem) = self.atelier.take_dictation_problem() {
+            self.notice = problem;
+        }
         if self.atelier.show.swap(false, Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

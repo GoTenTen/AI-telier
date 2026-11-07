@@ -86,6 +86,7 @@ impl World {
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
+            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");

@@ -60,6 +60,7 @@ impl World {
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
+            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log }
@@ -333,6 +334,7 @@ fn a_mission_starts_from_its_dialog() {
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
+            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -452,6 +454,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
+            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -517,6 +520,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
         mission_settings: None,
         sound: Arc::new(move |sound, volume| heard.lock().unwrap().push((sound, volume))),
         clipboard: Arc::new(atelier::view::Copied::default),
+        microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -587,6 +591,7 @@ fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (
         mission_settings: None,
         sound: Arc::new(|_, _| {}),
         clipboard: Arc::new(move || copied.lock().unwrap().clone()),
+        microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -669,6 +674,178 @@ fn a_screenshot_reaches_the_session_in_use() {
     ask_paste();
     frames(&mut window);
     assert!(!folder.join("screen-4.png").exists());
+    atelier.shutdown();
+}
+
+fn fake_whisper(world: &World, heard: &str) -> PathBuf {
+    let model = world.top.join("model.bin");
+    fs::write(&model, heard).unwrap();
+    let paths = Paths::under(&world.top.join("home"));
+    let mut stored = world.atelier.config();
+    stored["whisper"] = json!(fake_cli().with_file_name("fake_whisper.exe").to_string_lossy());
+    stored["whisper_model"] = json!(model.to_string_lossy());
+    config::write(&paths.data.join("config.json"), &stored).unwrap();
+    model
+}
+
+fn dictating_window(world: &World, microphone: atelier::voice::Microphone) -> (Arc<Atelier>, Harness<'static, App>) {
+    let options = Options {
+        opencode: Some(vec!["no-opencode-here".to_owned()]),
+        helper: Some(Arc::new(|_: &str| Ok(String::new()))),
+        rojo_answers: Arc::new(|| false),
+        studio_open: Arc::new(|| false),
+        exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
+        mission_settings: None,
+        sound: Arc::new(|_, _| {}),
+        clipboard: Arc::new(atelier::view::Copied::default),
+        microphone,
+    };
+    let atelier = Atelier::new(Paths::under(&world.top.join("home")), options);
+    let app = App::new(atelier.clone(), None);
+    let window = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_ui_state(
+        |ui, app: &mut App| {
+            app.tick(ui.ctx());
+            app.draw(ui);
+        },
+        app,
+    );
+    (atelier, window)
+}
+
+fn listen_until_stopped() -> atelier::voice::Microphone {
+    Arc::new(|stop| {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(vec![100; 16000])
+    })
+}
+
+#[test]
+fn dictating_writes_in_the_session_and_sends_nothing() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "echo dicte-$((40+2))\n[BLANK_AUDIO]\n");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let terminal = atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+
+    click(&mut window, "Micro");
+    assert_eq!(atelier.dictation_stage(&terminal.id), Some("listening"));
+    window.get_by_label("Terminer la dictée");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the words at the prompt", || terminal.screen_text().contains("echo dicte-$((40+2))"));
+    wait_until(&mut window, "the button back", || atelier.dictation_stage(&terminal.id).is_none());
+    window.get_by_label("Micro");
+    assert!(!terminal.screen_text().contains("dicte-42"), "not sent: the player reads it first");
+    assert!(!terminal.screen_text().contains("BLANK_AUDIO"));
+
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the command the player sent", || terminal.screen_text().contains("dicte-42"));
+    assert!(fs::read_dir(Paths::under(&world.top.join("home")).data.join("voice")).unwrap().next().is_none(), "no recording kept");
+    atelier.shutdown();
+}
+
+#[test]
+fn dictating_says_what_went_wrong() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let model = fake_whisper(&world, "[Musique]
+");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let terminal = atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    frames(&mut window);
+
+    // Whisper is gone: said at once, and no microphone opened.
+    let noise = fs::read(&model).unwrap();
+    fs::remove_file(&model).unwrap();
+    click(&mut window, "Micro");
+    window.get_by_label_contains("pas installé");
+    assert_eq!(atelier.dictation_stage(&terminal.id), None);
+    click(&mut window, "×");
+    fs::write(&model, noise).unwrap();
+
+    // Only noise.
+    click(&mut window, "Micro");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    frames(&mut window);
+    window.get_by_label_contains("rien entendu");
+    click(&mut window, "×");
+
+    // Whisper refuses, on the card and on the processor.
+    let log_file = format!("{}.log", model.display());
+    fs::remove_file(&log_file).unwrap();
+    fs::write(&model, "FAIL:").unwrap();
+    click(&mut window, "Micro");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    frames(&mut window);
+    window.get_by_label_contains("Whisper a échoué");
+    click(&mut window, "×");
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert_eq!(log.lines().count(), 2, "tried twice: {log}");
+    assert!(!log.lines().next().unwrap().contains("-ng") && log.lines().nth(1).unwrap().contains("-ng"), "{log}");
+    assert!(log.lines().all(|line| line.contains("-l fr") && line.contains("sound=true")), "{log}");
+
+    // The card is full: the processor does it, without a word.
+    fs::write(&model, "FAIL-GPU:echo par-le-processeur").unwrap();
+    click(&mut window, "Micro");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the words", || terminal.screen_text().contains("par-le-processeur"));
+    atelier.shutdown();
+}
+
+#[test]
+fn a_silent_or_refused_microphone_is_said() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "echo jamais-transcrit");
+    let answers = Arc::new(Mutex::new(vec![Err("le micro ne répond pas".to_owned()), Ok(vec![0i16; 10])]));
+    let microphone: atelier::voice::Microphone = Arc::new(move |_| answers.lock().unwrap().remove(0));
+    let (atelier, mut window) = dictating_window(&world, microphone);
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let terminal = atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    frames(&mut window);
+    for said in ["le micro ne répond pas", "rien entendu"] {
+        click(&mut window, "Micro");
+        wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+        frames(&mut window);
+        window.get_by_label_contains(said);
+        click(&mut window, "×");
+    }
+    assert!(!terminal.screen_text().contains("jamais-transcrit"));
+    atelier.shutdown();
+}
+
+#[test]
+fn one_dictation_at_a_time_in_the_session_it_started_in() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "echo dans-la-premiere");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let first = atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || first.screen_text().contains('$'));
+    atelier.toggle_dictation(&first).unwrap();
+    window.get_all_by_label("Terminal").next().unwrap().click();
+    frames(&mut window);
+    let second = atelier.terminals()[1].clone();
+    wait_until(&mut window, "its prompt", || second.screen_text().contains('$'));
+    assert!(atelier.toggle_dictation(&second).unwrap_err().to_string().contains("autre session"));
+    assert_eq!(atelier.dictation_stage(&second.id), None);
+    assert_eq!(atelier.dictation_stage(&first.id), Some("listening"));
+    atelier.toggle_dictation(&first).unwrap();
+    wait_until(&mut window, "its words", || first.screen_text().contains("dans-la-premiere"));
+    assert!(!second.screen_text().contains("dans-la-premiere"));
     atelier.shutdown();
 }
 

@@ -246,3 +246,39 @@ fn a_pasted_path_becomes_a_picture_in_the_real_claude() {
     let _ = fs::remove_file(&file);
     assert!(attached, "{screen}");
 }
+
+/// Whisper on the graphics card, on a French voice made by Windows, and one second
+/// of the real microphone, which is only counted: it is neither kept nor transcribed.
+#[test]
+#[ignore = "the real Whisper and microphone"]
+fn the_real_whisper_understands_french() {
+    let config = atelier::config::defaults();
+    let path = |key: &str| std::path::PathBuf::from(config[key].as_str().unwrap());
+    let top = std::env::temp_dir().join(format!("atelier-voice-{}", random_id()));
+    fs::create_dir_all(&top).unwrap();
+    let wav = top.join("voice.wav");
+    let script = format!("Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+        $f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono); \
+        $s.SetOutputToWaveFile('{}',$f); $s.Speak('Bonjour, lance une mission sur la branche principale.'); $s.Dispose()", wav.display());
+    assert!(Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap().success());
+    let raw = fs::read(&wav).unwrap();
+    let at = raw.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let samples: Vec<i16> = raw[at..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let started = Instant::now();
+    let text = atelier::voice::transcribe(&path("whisper"), &path("whisper_model"), &samples, &top).unwrap();
+    println!("[real] {} s: {text}", started.elapsed().as_secs_f32());
+    let low = text.to_lowercase();
+    assert!(low.contains("bonjour") && low.contains("mission") && low.contains("branche"), "{text}");
+    assert_eq!(fs::read_dir(&top).unwrap().count(), 1, "only the test's own file is left");
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopper = stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        stopper.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let heard = atelier::voice::record(stop).unwrap();
+    println!("[real] microphone: {} samples", heard.len());
+    assert!((12000..24000).contains(&heard.len()), "{}", heard.len());
+}
+

@@ -59,6 +59,7 @@ pub fn defaults() -> Value {
         .or_else(|| crate::system::on_path("agy"))
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let whisper = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join(r"Programs\whisper");
     json!({
         "port": DEFAULT_PORT,
         "projects": {},
@@ -76,6 +77,8 @@ pub fn defaults() -> Value {
         "helper_model": "opus",
         "claude": home().join(".local").join("bin").join("claude.exe").to_string_lossy(),
         "antigravity": antigravity,
+        "whisper": whisper.join("whisper-cli.exe").to_string_lossy(),
+        "whisper_model": whisper.join("ggml-large-v3-turbo-q5_0.bin").to_string_lossy(),
         // Extra signed-in accounts, each with a login folder of its own.
         "accounts": [],
         "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude",
