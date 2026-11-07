@@ -59,6 +59,7 @@ impl World {
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
+            clipboard: Arc::new(atelier::view::Copied::default),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log }
@@ -331,6 +332,7 @@ fn a_mission_starts_from_its_dialog() {
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
+            clipboard: Arc::new(atelier::view::Copied::default),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -449,6 +451,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
+            clipboard: Arc::new(atelier::view::Copied::default),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -513,6 +516,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
         sound: Arc::new(move |sound, volume| heard.lock().unwrap().push((sound, volume))),
+        clipboard: Arc::new(atelier::view::Copied::default),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -571,3 +575,100 @@ fn a_request_makes_its_sound_in_the_window() {
     wait_until(&mut window, "its sound", || heard.lock().unwrap().iter().any(|(sound, _)| *sound == Sound::Request));
     atelier.shutdown();
 }
+
+fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (Arc<Atelier>, Harness<'static, App>) {
+    let paths = Paths::under(&world.top.join("home"));
+    let options = Options {
+        opencode: Some(vec!["no-opencode-here".to_owned()]),
+        helper: Some(Arc::new(|_: &str| Ok(String::new()))),
+        rojo_answers: Arc::new(|| false),
+        studio_open: Arc::new(|| false),
+        exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
+        mission_settings: None,
+        sound: Arc::new(|_, _| {}),
+        clipboard: Arc::new(move || copied.lock().unwrap().clone()),
+    };
+    let atelier = Atelier::new(paths, options);
+    let app = App::new(atelier.clone(), None);
+    let window = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_ui_state(
+        |ui, app: &mut App| {
+            app.tick(ui.ctx());
+            app.draw(ui);
+        },
+        app,
+    );
+    (atelier, window)
+}
+
+#[test]
+fn a_screenshot_reaches_the_session_in_use() {
+    use atelier::view::{Copied, ask_paste};
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let picture = atelier::view::png_from_rgba(1, 1, &[9, 9, 9, 255]);
+    let copied = Arc::new(Mutex::new(Copied::default()));
+    let (atelier, mut window) = copying_window(&world, copied.clone());
+    let folder = world.top.join("home").join("images").join("sessions");
+    frames(&mut window);
+
+    // With no session in use, a key pressed earlier is not kept for later.
+    *copied.lock().unwrap() = Copied { text: false, image: Some(picture.clone()) };
+    ask_paste();
+    frames(&mut window);
+    assert!(!folder.exists(), "nowhere to put it");
+
+    click(&mut window, "Terminal");
+    let terminal = atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    frames(&mut window);
+    window.get_by_label("Coller une image");
+    let on_screen = |terminal: &atelier::terminal::Terminal, name: &str| terminal.screen_text().replace('\n', "").contains(name);
+
+    // Ctrl+V or a right click, with a picture and no text.
+    ask_paste();
+    frames(&mut window);
+    assert_eq!(std::fs::read(folder.join("screen-1.png")).unwrap(), picture);
+    wait_until(&mut window, "its path at the prompt", || on_screen(&terminal, "screen-1.png"));
+
+    // Text wins, as it was already pasted.
+    *copied.lock().unwrap() = Copied { text: true, image: Some(picture.clone()) };
+    ask_paste();
+    frames(&mut window);
+    assert!(!folder.join("screen-2.png").exists());
+
+    // The button asks for the picture, whatever else was copied.
+    click(&mut window, "Coller une image");
+    assert_eq!(std::fs::read(folder.join("screen-2.png")).unwrap(), picture, "and never over the first");
+    wait_until(&mut window, "the second path", || on_screen(&terminal, "screen-2.png"));
+
+    // Nothing to paste: it says what to do.
+    *copied.lock().unwrap() = Copied::default();
+    click(&mut window, "Coller une image");
+    window.get_by_label_contains("pas d'image");
+    click(&mut window, "×");
+
+    // Dropped on the window.
+    let dropped = world.top.join("capture.png");
+    std::fs::write(&dropped, &picture).unwrap();
+    window.input_mut().dropped_files.push(egui::DroppedFile { path: Some(dropped), ..Default::default() });
+    frames(&mut window);
+    assert!(folder.join("screen-3.png").exists());
+
+    // Anything else dropped is refused and said.
+    let wrong = world.top.join("notes.txt");
+    std::fs::write(&wrong, "words").unwrap();
+    window.input_mut().dropped_files.push(egui::DroppedFile { path: Some(wrong), ..Default::default() });
+    frames(&mut window);
+    window.get_by_label_contains("seulement des images");
+    assert!(!folder.join("screen-4.txt").exists() && !folder.join("screen-4.png").exists());
+    click(&mut window, "×");
+
+    // A dialog open takes the key for itself.
+    *copied.lock().unwrap() = Copied { text: false, image: Some(picture.clone()) };
+    click(&mut window, "Nouvelle tâche");
+    ask_paste();
+    frames(&mut window);
+    assert!(!folder.join("screen-4.png").exists());
+    atelier.shutdown();
+}
+

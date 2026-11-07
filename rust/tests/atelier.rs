@@ -85,6 +85,7 @@ impl World {
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
+            clipboard: Arc::new(atelier::view::Copied::default),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
@@ -858,6 +859,7 @@ fn a_mission_starts_under_its_rules_and_with_its_tool() {
     assert!(rules["permissions"]["allow"].to_string().contains("mcp(atelier/ask_chief)"));
     assert!(rules["permissions"]["deny"].to_string().contains("command(git push)"));
     assert!(argv.windows(2).any(|pair| pair == ["--mode", "accept-edits"]));
+    assert!(argv.contains(&"--add-dir"), "it can open the pictures it is shown");
     assert!(!argv.contains(&"--dangerously-skip-permissions"));
     let copy = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
     let tools: Value = serde_json::from_str(&fs::read_to_string(copy.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
@@ -1329,3 +1331,36 @@ fn a_session_stopped_on_a_question_is_told_apart() {
     assert!(!asks_the_player("? for shortcuts"));
     assert!(!asks_the_player("I ran the command and it passed."));
 }
+
+#[test]
+fn a_pasted_picture_stays_with_its_task_and_goes_with_it() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let task = world.atelier.start_task("Look", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = task["id"].as_str().unwrap().to_owned();
+    let runs = world.wait_cli_runs(1);
+    let images = world.atelier.images_folder(&ident);
+    let root = images.parent().unwrap().to_string_lossy().into_owned();
+    let argv: Vec<String> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+    let at = argv.iter().position(|a| a == "--add-dir").expect("readable from the start, even with no image yet");
+    assert_eq!(argv[at + 1], root);
+    assert!(std::path::Path::new(&root).is_dir(), "the folder must exist for the session");
+
+    let terminal = world.atelier.terminals()[0].clone();
+    let first = world.atelier.attach_image(&terminal, &png).unwrap();
+    let second = world.atelier.attach_image(&terminal, &png).unwrap();
+    assert_eq!(first, images.join("screen-1.png"));
+    assert_eq!(second, images.join("screen-2.png"));
+    assert_eq!(fs::read(&first).unwrap(), png);
+
+    for wrong in [b"words".to_vec(), Vec::new(), [b"\x89PNG\r\n\x1a\n".to_vec(), vec![0; 11 * 1024 * 1024]].concat()] {
+        assert!(world.atelier.attach_image(&terminal, &wrong).is_err());
+    }
+    assert!(!images.join("screen-3.png").exists(), "nothing kept from a refusal");
+
+    world.atelier.discard_task(&ident).unwrap();
+    assert!(!images.exists(), "goes with its task");
+    assert!(world.atelier.attach_image(&terminal, &png).is_err(), "a closed session takes nothing");
+}
+

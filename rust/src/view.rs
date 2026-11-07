@@ -1,5 +1,7 @@
 //! Draws one terminal and turns the mouse and keyboard into what its program expects.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -10,6 +12,65 @@ use eframe::egui;
 use egui::{Color32, Event, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::terminal::{Size, Terminal};
+
+/// What the clipboard holds, as far as a paste cares.
+#[derive(Clone, Default)]
+pub struct Copied {
+    pub text: bool,
+    pub image: Option<Vec<u8>>,
+}
+
+pub fn read_clipboard() -> Copied {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return Copied::default();
+    };
+    Copied {
+        text: clipboard.get_text().is_ok_and(|text| !text.is_empty()),
+        image: clipboard.get_image().ok().map(|image| png_from_rgba(image.width, image.height, &image.bytes)),
+    }
+}
+
+static PASTE_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// The window reads this at its next frame, and pastes what the clipboard holds if it is a picture.
+pub fn ask_paste() {
+    PASTE_ASKED.store(true, Ordering::SeqCst);
+}
+
+pub fn take_paste() -> bool {
+    PASTE_ASKED.swap(false, Ordering::SeqCst)
+}
+
+/// Sees the keys before the window does. egui says nothing of Ctrl+V when the
+/// clipboard holds no text, which is just what a screenshot looks like.
+pub fn watch_paste_key(message: *const std::ffi::c_void) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_INSERT, VK_MENU, VK_SHIFT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
+    // SAFETY: the event loop hands over a message that lives for this call.
+    let message = unsafe { &*(message as *const MSG) };
+    let held_before = message.lParam & (1 << 30) != 0;
+    if message.message == WM_KEYDOWN && !held_before {
+        // SAFETY: asks for the state of a key, with nothing to free.
+        let down = |key: u16| unsafe { GetKeyState(key as i32) } < 0;
+        // Ctrl+Alt is AltGr on a French keyboard.
+        if (message.wParam == 'V' as usize && down(VK_CONTROL) && !down(VK_MENU)) || (message.wParam == VK_INSERT as usize && down(VK_SHIFT)) {
+            ask_paste();
+        }
+    }
+    false
+}
+
+/// Writes in a terminal as a paste would, the way its program expects one.
+pub fn paste(terminal: &Terminal, text: &str) {
+    let bracketed = {
+        let mut term = terminal.term.lock();
+        term.scroll_display(Scroll::Bottom);
+        term.mode().contains(TermMode::BRACKETED_PASTE)
+    };
+    if let Some(bytes) = bytes_for(&Event::Paste(text.to_owned()), false, bracketed) {
+        terminal.write(bytes);
+    }
+}
 
 const FONT_SIZE: f32 = 13.0;
 pub const BACKGROUND: Color32 = Color32::from_rgb(16, 18, 24);
@@ -73,7 +134,7 @@ pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool)
     terminal.resize(size, (cell_w.ceil() as u16, cell_h.ceil() as u16));
     let origin = rect.min + vec2(4.0, 2.0);
     let response = ui.interact(rect, egui::Id::new(("screen", &terminal.id)), Sense::click_and_drag());
-    let clicked = response.clicked() || response.drag_started();
+    let clicked = response.clicked() || response.drag_started() || response.secondary_clicked();
     if clicked || (focused && !response.has_focus()) {
         response.request_focus();
     }
@@ -99,6 +160,7 @@ pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool)
     }
     if response.secondary_clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        ask_paste();
     }
     if response.has_focus() {
         ui.memory_mut(|memory| {
@@ -265,7 +327,7 @@ fn key_bytes(key: Key, modifiers: egui::Modifiers, app_cursor: bool) -> Option<V
     }
 }
 
-/// Saves a picture as an uncompressed PNG, without a library.
+/// Saves a picture as a PNG.
 pub fn encode_png(image: &egui::ColorImage) -> Vec<u8> {
     let (width, height) = (image.size[0], image.size[1]);
     let mut rgba = Vec::with_capacity(width * height * 4);
@@ -276,50 +338,16 @@ pub fn encode_png(image: &egui::ColorImage) -> Vec<u8> {
 }
 
 pub fn png_from_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
-    fn crc(data: &[u8]) -> u32 {
-        let mut value = !0u32;
-        for byte in data {
-            value ^= u32::from(*byte);
-            for _ in 0..8 {
-                value = if value & 1 == 1 { (value >> 1) ^ 0xEDB8_8320 } else { value >> 1 };
-            }
-        }
-        !value
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    // Nothing written is refused later as not being an image: never a crash with sessions open.
+    let written = encoder.write_header().and_then(|mut writer| writer.write_image_data(rgba));
+    if written.is_err() {
+        out.clear();
     }
-    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend((data.len() as u32).to_be_bytes());
-        let mut body = kind.to_vec();
-        body.extend(data);
-        out.extend(&body);
-        out.extend(crc(&body).to_be_bytes());
-    }
-    let mut raw = Vec::with_capacity((width * 4 + 1) * height);
-    for row in rgba.chunks(width * 4) {
-        raw.push(0);
-        raw.extend(row);
-    }
-    let mut zlib = vec![0x78, 0x01];
-    let mut blocks = raw.chunks(65535).peekable();
-    while let Some(block) = blocks.next() {
-        zlib.push(u8::from(blocks.peek().is_none()));
-        zlib.extend((block.len() as u16).to_le_bytes());
-        zlib.extend((!(block.len() as u16)).to_le_bytes());
-        zlib.extend(block);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for byte in &raw {
-        a = (a + u32::from(*byte)) % 65521;
-        b = (b + a) % 65521;
-    }
-    zlib.extend(((b << 16) | a).to_be_bytes());
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::new();
-    header.extend((width as u32).to_be_bytes());
-    header.extend((height as u32).to_be_bytes());
-    header.extend([8, 6, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &header);
-    chunk(&mut out, b"IDAT", &zlib);
-    chunk(&mut out, b"IEND", &[]);
     out
 }
 
@@ -380,5 +408,24 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
         assert_eq!(crate::atelier::image_kind(&png), Some("png"));
+    }
+
+    #[test]
+    fn a_big_screenshot_stays_small_and_intact() {
+        // A 4K screen, in flat areas as a screenshot mostly is.
+        let (width, height) = (3840, 2160);
+        let rgba: Vec<u8> = (0..width * height).flat_map(|at| [(at / 90000 % 256) as u8, 40, 200, 255]).collect();
+        let picture = png_from_rgba(width, height, &rgba);
+        assert!(picture.len() < 2 * 1024 * 1024, "{} bytes", picture.len());
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&picture)).read_info().unwrap();
+        let mut back = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut back).unwrap();
+        assert!(back == rgba, "the same pixels");
+    }
+
+    #[test]
+    fn an_impossible_picture_gives_nothing_rather_than_a_crash() {
+        assert!(png_from_rgba(2, 2, &[1, 2, 3]).is_empty());
+        assert_eq!(crate::atelier::image_kind(&png_from_rgba(2, 2, &[1, 2, 3])), None);
     }
 }

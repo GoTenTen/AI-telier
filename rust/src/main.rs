@@ -17,6 +17,7 @@ use atelier::http::{Route, request, serve};
 use atelier::system;
 use atelier::ui::{App, Probe};
 use eframe::egui;
+use winit::platform::windows::EventLoopBuilderExtWindows;
 
 fn main() -> eframe::Result {
     system::forget_parent_session();
@@ -58,7 +59,13 @@ fn main() -> eframe::Result {
         // Tested while the player works on this PC: nothing on the screen or the taskbar.
         viewport = viewport.with_position([-6000.0, 100.0]).with_taskbar(false).with_active(false);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_msg_hook(atelier::view::watch_paste_key);
+        })),
+        ..Default::default()
+    };
     alacritty_terminal::tty::setup_env();
     eframe::run_native(
         "Ai-telier",

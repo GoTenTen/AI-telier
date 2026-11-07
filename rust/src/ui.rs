@@ -873,6 +873,13 @@ impl App {
                     }
                 }
             }
+            if ui.small_button("Coller une image").on_hover_text("Ou Ctrl+V dans la session, ou glisse l'image dans la fenêtre.").clicked() {
+                match (self.atelier.clipboard)().image {
+                    Some(image) => self.attach_image(terminal, &image),
+                    None => self.notice = NO_IMAGE.to_owned(),
+                }
+                self.focused = Some(terminal.id.clone());
+            }
             if let Some(task) = &task {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
                 ui.small(task["branch"].as_str().unwrap_or(""));
@@ -1034,10 +1041,10 @@ impl App {
                             add_images(images, &files, &mut self.notice);
                         }
                         if ui.button("Coller").clicked() {
-                            match clipboard_png() {
-                                Ok(png) if images.len() < IMAGE_COUNT => images.push(("image collée".to_owned(), png)),
-                                Ok(_) => self.notice = format!("{IMAGE_COUNT} images au plus par tâche."),
-                                Err(problem) => self.notice = problem,
+                            match (self.atelier.clipboard)().image {
+                                Some(png) if images.len() < IMAGE_COUNT => images.push(("image collée".to_owned(), png)),
+                                Some(_) => self.notice = format!("{IMAGE_COUNT} images au plus par tâche."),
+                                None => self.notice = NO_IMAGE.to_owned(),
                             }
                         }
                     });
@@ -1266,6 +1273,56 @@ impl App {
         });
     }
 
+    /// The session the keyboard writes to, when no dialog is in the way.
+    fn focused_terminal(&self) -> Option<Arc<Terminal>> {
+        if !matches!(self.dialog, Dialog::None) {
+            return None;
+        }
+        self.atelier.terminals().into_iter().find(|t| self.focused.as_deref() == Some(&t.id))
+    }
+
+    fn attach_image(&mut self, terminal: &Terminal, raw: &[u8]) {
+        if let Err(problem) = self.atelier.attach_image(terminal, raw) {
+            self.notice = problem.to_string();
+        }
+    }
+
+    /// Ctrl+V or a right click. Any text was already pasted, as in any terminal.
+    fn paste_image(&mut self) {
+        if !view::take_paste() {
+            return;
+        }
+        if let Some(terminal) = self.focused_terminal() {
+            let copied = (self.atelier.clipboard)();
+            if let (false, Some(image)) = (copied.text, copied.image) {
+                self.attach_image(&terminal, &image);
+            }
+        }
+    }
+
+    /// Pictures dropped on the window go to the session in use, or the only one there is.
+    fn drop_images(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dialog, Dialog::None) {
+            return; // its own dialog takes them
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
+        if dropped.is_empty() {
+            return;
+        }
+        let terminals = self.atelier.terminals();
+        let target = self.focused_terminal().or(if terminals.len() == 1 { terminals.first().cloned() } else { None });
+        let Some(terminal) = target else {
+            self.notice = "Clique d'abord sur la session qui doit recevoir l'image.".to_owned();
+            return;
+        };
+        for file in dropped {
+            match std::fs::read(&file) {
+                Ok(raw) => self.attach_image(&terminal, &raw),
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+    }
+
     fn take_picture(&mut self, ctx: &egui::Context) {
         let Some(probe) = &mut self.probe else { return };
         let shot = ctx.input(|input| {
@@ -1299,11 +1356,7 @@ fn add_images(images: &mut Vec<(String, Vec<u8>)>, files: &[PathBuf], notice: &m
     }
 }
 
-fn clipboard_png() -> Result<Vec<u8>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    let image = clipboard.get_image().map_err(|_| "pas d'image dans le presse-papiers".to_owned())?;
-    Ok(view::png_from_rgba(image.width, image.height, &image.bytes))
-}
+const NO_IMAGE: &str = "pas d'image dans le presse-papiers : fais ta capture (Win+Maj+S), puis réessaie";
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1323,6 +1376,8 @@ impl App {
     /// What happens between frames: news from the background, the title, the probe's picture.
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.take_picture(ctx);
+        self.paste_image();
+        self.drop_images(ctx);
         if self.atelier.show.swap(false, Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

@@ -209,3 +209,40 @@ fn walk_for(folder: &std::path::Path, name: &str) -> bool {
         if path.is_dir() { path.file_name().is_none_or(|n| n != ".git") && walk_for(&path, name) } else { path.file_name().is_some_and(|n| n == name) }
     })
 }
+
+/// Claude Code turns a pasted path into an attached picture, by itself. Nothing is
+/// sent, so nothing is spent. Started in ATELIER_REAL_FOLDER, which the player already trusted.
+#[test]
+#[ignore = "the real Claude Code"]
+fn a_pasted_path_becomes_a_picture_in_the_real_claude() {
+    use atelier::terminal::{Spec, Terminal};
+    let top = std::env::temp_dir().join(format!("atelier-paste-{}", random_id()));
+    fs::create_dir_all(&top).unwrap();
+    let file = top.join("screen-1.png");
+    fs::write(&file, atelier::view::png_from_rgba(1, 1, &[32, 192, 64, 255])).unwrap();
+    let spec = Spec { title: "Paste".to_owned(), argv: vec![std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned())],
+                      folder: std::env::var("ATELIER_REAL_FOLDER").unwrap().into(), env: Default::default(), kind: "claude".to_owned(),
+                      task: None, model: String::new(), effort: String::new() };
+    atelier::system::forget_parent_session();
+    let terminal = Terminal::start(spec, Arc::new(|| {})).unwrap();
+    let wait_for = |what: &str, seconds: u64| {
+        let started = Instant::now();
+        while started.elapsed().as_secs() < seconds {
+            if terminal.screen_text().contains(what) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    };
+    let ready = wait_for("❯", 40);
+    let screen = terminal.screen_text();
+    assert!(ready, "no prompt, and a question about the folder is the player's to answer:\n{screen}");
+    atelier::view::paste(&terminal, &file.to_string_lossy());
+    terminal.write(b" ".to_vec());
+    let attached = wait_for("[Image", 10);
+    let screen = terminal.screen_text();
+    terminal.close();
+    let _ = fs::remove_file(&file);
+    assert!(attached, "{screen}");
+}

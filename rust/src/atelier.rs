@@ -248,6 +248,7 @@ pub struct Atelier {
     requests: Mutex<Vec<Value>>,
     mission_settings: Option<Value>,
     sound: Sounds,
+    pub clipboard: ClipboardReader,
     answered_at: Mutex<f64>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
@@ -270,7 +271,11 @@ pub struct Options {
     /// More settings for a mission: only the tests have any.
     pub mission_settings: Option<Value>,
     pub sound: Sounds,
+    pub clipboard: ClipboardReader,
 }
+
+/// Reads the clipboard. The tests hand over their own, and leave the player's alone.
+pub type ClipboardReader = Arc<dyn Fn() -> crate::view::Copied + Send + Sync>;
 
 /// Plays a sound. The tests listen instead, in silence.
 pub type Sounds = Arc<dyn Fn(crate::sounds::Sound, u8) + Send + Sync>;
@@ -285,6 +290,7 @@ impl Default for Options {
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Ai-telier.exe")),
             mission_settings: None,
             sound: Arc::new(crate::sounds::play),
+            clipboard: Arc::new(crate::view::read_clipboard),
         }
     }
 }
@@ -338,6 +344,7 @@ impl Atelier {
                 exe: options.exe,
                 mission_settings: options.mission_settings,
                 sound: options.sound,
+                clipboard: options.clipboard,
                 answered_at: Mutex::new(0.0),
                 config: Mutex::new(config),
             }
@@ -973,6 +980,32 @@ impl Atelier {
         self.paths.images.join(ident)
     }
 
+    /// Lets a session read the pictures without asking, those pasted later and
+    /// those a chief passes on to its missions.
+    fn images_readable(&self) -> Answer<[String; 2]> {
+        fs::create_dir_all(&self.paths.images).map_err(|e| e.to_string())?;
+        Ok(["--add-dir".to_owned(), self.paths.images.to_string_lossy().into_owned()])
+    }
+
+    /// Keeps a picture for a session and writes where it is at its prompt: Claude
+    /// Code attaches it from the path alone, Antigravity needs to be told to look.
+    /// The player then adds their words, and sends.
+    pub fn attach_image(&self, terminal: &Terminal, raw: &[u8]) -> Answer<PathBuf> {
+        if !terminal.alive() {
+            return bad("cette session est fermée");
+        }
+        let kind = check_images(std::slice::from_ref(&raw.to_vec()))?[0];
+        let place = self.images_folder(terminal.spec.task.as_deref().unwrap_or("sessions"));
+        fs::create_dir_all(&place).map_err(|e| e.to_string())?;
+        let file = (1..).map(|number| place.join(format!("screen-{number}.{kind}"))).find(|file| !file.exists()).expect("endless");
+        fs::write(&file, raw).map_err(|e| e.to_string())?;
+        let shown = file.to_string_lossy();
+        let shown = if shown.contains(' ') { format!("\"{shown}\"") } else { shown.into_owned() };
+        crate::view::paste(terminal, &if terminal.spec.kind == "antigravity" { format!("Regarde cette image : {shown}") } else { shown });
+        terminal.write(b" ".to_vec()); // apart from the paste, or Claude Code no longer sees a path
+        Ok(file)
+    }
+
     fn task_tools_file(&self, ident: &str) -> PathBuf {
         self.paths.data.join("mcp").join(format!("{ident}.json"))
     }
@@ -1015,9 +1048,7 @@ impl Atelier {
             let mut extra = vec!["--append-system-prompt".to_owned(), brief, "-n".to_owned(), spec.title.clone(),
                                  "--mcp-config".to_owned(), tools_file.to_string_lossy().into_owned(),
                                  "--allowedTools".to_owned(), allowed];
-            if !images.is_empty() { // readable without asking: they belong to the task
-                extra.extend(["--add-dir".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
-            }
+            extra.extend(self.images_readable()?);
             if resume {
                 extra.push("--continue".to_owned());
             } else {
@@ -1056,9 +1087,7 @@ impl Atelier {
                     let _ = fs::write(&exclude, format!("{known}\n.agents/\n"));
                 }
             }
-            if !images.is_empty() {
-                extra.extend(["--add-dir".to_owned(), self.images_folder(&ident).to_string_lossy().into_owned()]);
-            }
+            extra.extend(self.images_readable()?);
             if resume {
                 extra.push("--continue".to_owned());
             } else {

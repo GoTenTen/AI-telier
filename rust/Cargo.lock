@@ -132,9 +132,11 @@ dependencies = [
  "arboard",
  "eframe",
  "egui_kittest",
+ "png",
  "rfd",
  "serde_json",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
