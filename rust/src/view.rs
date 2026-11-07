@@ -123,8 +123,33 @@ struct Run {
     cells: usize,
 }
 
-/// The terminal's screen, in `rect`. Returns true when it was clicked.
-pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool) -> bool {
+/// Which rows of the program's grid show, from the top, when `reserved` pixels at the
+/// bottom are the bar's and its own input line is hidden. The program keeps the whole
+/// height: only what is drawn changes. Rows that do not fit go from the top, or from
+/// the bottom when the player has scrolled back.
+pub fn rows_shown(lines: usize, hidden: Option<(usize, usize)>, room: usize, scrolled: bool) -> Vec<usize> {
+    let mut rows: Vec<usize> = (0..lines).filter(|row| !hidden.is_some_and(|(first, last)| (first..=last).contains(row))).collect();
+    if rows.len() > room {
+        let extra = rows.len() - room;
+        if scrolled { rows.truncate(room) } else { rows.drain(..extra); }
+    }
+    rows
+}
+
+/// The wheel as a program with its own scrolling expects it, or None if it has none.
+pub fn wheel_bytes(up: bool, mode: TermMode, column: usize, row: usize) -> Option<Vec<u8>> {
+    if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) {
+        return Some(format!("\x1b[<{};{};{}M", if up { 64 } else { 65 }, column + 1, row + 1).into_bytes());
+    }
+    if mode.contains(TermMode::ALT_SCREEN) {
+        return Some(if up { b"\x1b[A".to_vec() } else { b"\x1b[B".to_vec() });
+    }
+    None
+}
+
+/// The terminal's screen, in `rect`, which goes down to the bottom of the panel; the
+/// bar takes `reserved` of it. Returns true when it was clicked.
+pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, reserved: f32, focused: bool) -> bool {
     let font = FontId::monospace(FONT_SIZE);
     let (cell_w, cell_h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
     let size = Size {
@@ -133,14 +158,20 @@ pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool)
     };
     terminal.resize(size, (cell_w.ceil() as u16, cell_h.ceil() as u16));
     let origin = rect.min + vec2(4.0, 2.0);
-    let response = ui.interact(rect, egui::Id::new(("screen", &terminal.id)), Sense::click_and_drag());
+    let drawn = Rect::from_min_max(rect.min, rect.max - vec2(0.0, reserved));
+    let response = ui.interact(drawn, egui::Id::new(("screen", &terminal.id)), Sense::click_and_drag());
+    let scrolled = terminal.term.lock().grid().display_offset() > 0;
+    let hidden = if reserved > 0.0 { terminal.prompt_box().filter(|found| found.empty).map(|found| (found.first, found.last)) } else { None };
+    let room = ((drawn.height() - 6.0) / cell_h).floor().max(1.0) as usize;
+    let shown = rows_shown(size.lines, hidden, room, scrolled);
     let clicked = response.clicked() || response.drag_started() || response.secondary_clicked();
     if clicked || (focused && !response.has_focus()) {
         response.request_focus();
     }
     let point_at = |pos: Pos2, display_offset: i32| {
         let column = (((pos.x - origin.x) / cell_w).floor().max(0.0) as usize).min(size.columns - 1);
-        let row = (((pos.y - origin.y) / cell_h).floor().max(0.0) as i32).min(size.lines as i32 - 1);
+        let at = ((pos.y - origin.y) / cell_h).floor().max(0.0) as usize;
+        let row = shown.get(at).or(shown.last()).copied().unwrap_or(0) as i32;
         Point::new(Line(row - display_offset), Column(column))
     };
     if let Some(pos) = response.interact_pointer_pos() {
@@ -170,20 +201,23 @@ pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool)
         });
         keyboard(ui, terminal);
     }
-    if response.hovered() {
-        let wheel = ui.input(|input| input.smooth_scroll_delta().y);
-        let lines = (wheel / cell_h).round() as i32;
+    if ui.rect_contains_pointer(drawn) {
+        // Added up: at each frame the wheel moves far less than a line.
+        let id = egui::Id::new(("wheel", &terminal.id));
+        let wheel = ui.input(|input| input.smooth_scroll_delta().y) + ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+        let lines = (wheel / cell_h).trunc() as i32;
+        ui.data_mut(|data| data.insert_temp(id, wheel - lines as f32 * cell_h));
         if lines != 0 {
-            let alternate = terminal.term.lock().mode().contains(TermMode::ALT_SCREEN);
-            if alternate { // a full-screen program has no history: it scrolls itself
-                let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                terminal.write(key.repeat(lines.unsigned_abs() as usize));
-            } else {
-                terminal.scroll(lines);
+            let mode = *terminal.term.lock().mode();
+            let pointer = ui.input(|input| input.pointer.hover_pos()).unwrap_or(rect.center());
+            let cell = point_at(pointer, 0);
+            match wheel_bytes(lines > 0, mode, cell.column.0, cell.line.0.max(0) as usize) {
+                Some(bytes) => terminal.write(bytes.repeat(lines.unsigned_abs() as usize)),
+                None => terminal.scroll(lines),
             }
         }
     }
-    draw(&ui.painter_at(rect), terminal, origin, cell_w, cell_h, &font, focused);
+    draw(&ui.painter_at(drawn), terminal, origin, cell_w, cell_h, &font, focused, &shown, hidden.is_some());
     clicked
 }
 
@@ -213,7 +247,8 @@ fn keyboard(ui: &mut egui::Ui, terminal: &Terminal) {
     }
 }
 
-fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32, cell_h: f32, font: &FontId, focused: bool) {
+#[allow(clippy::too_many_arguments)]
+fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32, cell_h: f32, font: &FontId, focused: bool, shown: &[usize], no_cursor: bool) {
     let term = terminal.term.lock();
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
@@ -253,8 +288,10 @@ fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32,
             _ => runs.push(Run { column: item.point.column.0, text: cell.c.to_string(), fg, bg, cells: if wide { 2 } else { 1 } }),
         }
     }
+    let place_of = |row: i32| shown.iter().position(|line| *line as i32 == row);
     for (row, runs) in &rows {
-        let y = origin.y + *row as f32 * cell_h;
+        let Some(place) = place_of(*row) else { continue };
+        let y = origin.y + place as f32 * cell_h;
         for run in runs {
             let x = origin.x + run.column as f32 * cell_w;
             if run.bg != BACKGROUND {
@@ -266,9 +303,9 @@ fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32,
             }
         }
     }
-    let row = cursor.point.line.0 + offset;
-    if row >= 0 && mode.contains(TermMode::SHOW_CURSOR) {
-        let at = pos2(origin.x + cursor.point.column.0 as f32 * cell_w, origin.y + row as f32 * cell_h);
+    let place = place_of(cursor.point.line.0 + offset);
+    if let Some(place) = place.filter(|_| !no_cursor && mode.contains(TermMode::SHOW_CURSOR)) {
+        let at = pos2(origin.x + cursor.point.column.0 as f32 * cell_w, origin.y + place as f32 * cell_h);
         let shape = Rect::from_min_size(at, vec2(cell_w, cell_h));
         if focused {
             painter.rect_filled(shape, 0.0, FOREGROUND.gamma_multiply(0.45));
@@ -408,6 +445,33 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
         assert_eq!(crate::atelier::image_kind(&png), Some("png"));
+    }
+
+    #[test]
+    fn hiding_the_input_line_keeps_the_rest_in_order() {
+        // Claude Code: its box on rows 26 to 28, its status under it.
+        let rows = rows_shown(30, Some((26, 28)), 27, false);
+        assert_eq!(rows.len(), 27);
+        assert_eq!(rows[..3], [0, 1, 2]);
+        assert_eq!(rows[rows.len() - 2..], [25, 29], "the status comes right after what was above the box");
+
+        // Less room: the oldest go, never the end.
+        let rows = rows_shown(30, Some((26, 28)), 20, false);
+        assert_eq!((rows[0], *rows.last().unwrap()), (7, 29));
+
+        // Nothing hidden and all the room: as it is.
+        assert_eq!(rows_shown(5, None, 5, false), vec![0, 1, 2, 3, 4]);
+        // Scrolled back: the top is what is being read.
+        assert_eq!(rows_shown(5, None, 3, true), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn the_wheel_speaks_the_language_of_the_program() {
+        let sgr = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+        assert_eq!(wheel_bytes(true, sgr, 4, 9), Some(b"\x1b[<64;5;10M".to_vec()), "Claude Code scrolls itself");
+        assert_eq!(wheel_bytes(false, sgr | TermMode::ALT_SCREEN, 0, 0), Some(b"\x1b[<65;1;1M".to_vec()));
+        assert_eq!(wheel_bytes(true, TermMode::ALT_SCREEN, 0, 0), Some(b"\x1b[A".to_vec()), "a full-screen program without the mouse");
+        assert_eq!(wheel_bytes(true, TermMode::empty(), 0, 0), None, "the terminal's own history");
     }
 
     #[test]

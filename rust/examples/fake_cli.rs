@@ -53,6 +53,18 @@ fn main() {
         println!("answer to: {}", question.trim());
         return;
     }
+    // Its screen, with its input line as the real ones draw it. A line asking for a
+    // menu takes the input line away until the next line.
+    fn repaint(said: &str, with_box: bool) {
+        let rule = "─".repeat(50);
+        print!("\x1b[2J\x1b[Hfake-cli-ready ? for shortcuts\n{said}\n");
+        if with_box {
+            print!("{rule}\n❯ \n{rule}\nstatus line\n");
+        } else {
+            print!("{rule}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
+        }
+        let _ = std::io::stdout().flush();
+    }
     // What arrives in its console, for the tests of a chief's session.
     if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
         // A chief's session and a mission's are told apart by how they start.
@@ -63,10 +75,12 @@ fn main() {
                 writeln!(file, "{line}").unwrap();
                 if line.contains("/mcp") {
                     println!("atelier Tools: ask_chief");
+                } else {
+                    repaint(&format!("received: {line}"), !line.contains("show-menu"));
                 }
             }
         });
     }
-    println!("fake-cli-ready ? for shortcuts");
+    repaint("", true);
     std::thread::sleep(std::time::Duration::from_secs(60));
 }

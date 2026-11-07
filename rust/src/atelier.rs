@@ -296,6 +296,8 @@ struct Dictation {
     terminal: String,
     stop: Arc<AtomicBool>,
     writing: bool,
+    heard: Arc<Mutex<Vec<i16>>>,
+    preview: Arc<Mutex<String>>,
 }
 
 /// Reads the clipboard. The tests hand over their own, and leave the player's alone.
@@ -315,7 +317,7 @@ impl Default for Options {
             mission_settings: None,
             sound: Arc::new(crate::sounds::play),
             clipboard: Arc::new(crate::view::read_clipboard),
-            microphone: Arc::new(crate::voice::record),
+            microphone: Arc::new(|stop, heard| crate::voice::record(stop, heard)),
         }
     }
 }
@@ -1089,17 +1091,51 @@ impl Atelier {
         if !whisper.is_file() || !model.is_file() {
             return bad("Whisper n'est pas installé");
         }
+        if let Some(reason) = self.dictation_blocked() {
+            return bad(reason);
+        }
         let stop = Arc::new(AtomicBool::new(false));
-        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false });
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let preview = Arc::new(Mutex::new(String::new()));
+        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false, heard: heard.clone(), preview: preview.clone() });
         let (atelier, terminal) = (self.clone(), terminal.clone());
+        let folder = self.paths.data.join("voice");
+        // The words so far, again and again while the player speaks. One Whisper at a
+        // time: the last one is finished before the final text is asked for.
+        let previews = {
+            let (atelier, whisper, model, folder, stop, heard, preview) = (self.clone(), whisper.clone(), model.clone(), folder.clone(), stop.clone(), heard.clone(), preview.clone());
+            std::thread::spawn(move || {
+                let mut done_at = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let so_far = heard.lock().unwrap().clone();
+                    if so_far.len() < done_at + crate::voice::RATE as usize + crate::voice::RATE as usize / 2 {
+                        continue;
+                    }
+                    done_at = so_far.len();
+                    // The end of a long speech is what the player is reading.
+                    let recent = &so_far[so_far.len().saturating_sub(30 * crate::voice::RATE as usize)..];
+                    match crate::voice::transcribe_quickly(&whisper, &model, recent, &folder) {
+                        Ok(text) if !stop.load(Ordering::SeqCst) => {
+                            *preview.lock().unwrap() = text;
+                            atelier.wake();
+                        }
+                        Ok(_) => {}
+                        Err(_) => break, // the final text still comes
+                    }
+                }
+            })
+        };
         std::thread::spawn(move || {
-            let heard = (atelier.microphone)(stop);
+            let result = (atelier.microphone)(stop.clone(), heard.clone());
+            stop.store(true, Ordering::SeqCst); // it may have stopped by itself
             if let Some(current) = atelier.dictation.lock().unwrap().as_mut() {
-                current.writing = true; // it may have stopped by itself
+                current.writing = true;
             }
             atelier.wake();
-            let folder = atelier.paths.data.join("voice");
-            let written = heard.and_then(|samples| {
+            let _ = previews.join();
+            let samples = std::mem::take(&mut *heard.lock().unwrap());
+            let written = result.and_then(|_| {
                 if !crate::voice::long_enough(&samples) {
                     return Err("Je n'ai rien entendu.".to_owned());
                 }
@@ -1124,6 +1160,41 @@ impl Atelier {
     /// "listening" or "writing" for the session dictating, nothing for the others.
     pub fn dictation_stage(&self, terminal: &str) -> Option<&'static str> {
         self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal).map(|d| if d.writing { "writing" } else { "listening" })
+    }
+
+    /// Why dictating cannot start, if the card has no room: Whisper and a local model
+    /// on top of each other would both suffer. A card nobody can read is not a reason.
+    pub fn dictation_blocked(&self) -> Option<String> {
+        if self.backend.starting() {
+            return Some("le modèle local est en train de se charger sur la carte graphique".to_owned());
+        }
+        let gpu = self.gpu_reading()?;
+        let (used, total) = (gpu["used"].as_u64()?, gpu["total"].as_u64()?);
+        if crate::voice::card_has_room(used, total) {
+            return None;
+        }
+        Some(format!("pas assez de place sur la carte graphique pour Whisper ({used} Mo pris sur {total} Mo) : arrête le modèle local pour dicter"))
+    }
+
+    pub fn set_gpu_reading(&self, reading: Option<Value>) {
+        self.gpu.lock().unwrap().1 = reading;
+    }
+
+    /// The words heard so far, while the player is still speaking.
+    pub fn dictation_preview(&self, terminal: &str) -> String {
+        self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal).map(|d| d.preview.lock().unwrap().clone()).unwrap_or_default()
+    }
+
+    /// The voice just now, for the spectrum in the button.
+    pub fn dictation_spectrum(&self, terminal: &str) -> [f32; 5] {
+        self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal)
+            .map_or([0.0; 5], |d| crate::voice::spectrum(&d.heard.lock().unwrap()))
+    }
+
+    /// What is on a session's screen, for whoever looks into why it stopped.
+    pub fn terminal_screen(&self, id: &str) -> Answer {
+        let terminal = self.terminals().into_iter().find(|t| t.id == id);
+        terminal.map(|t| json!({"screen": t.screen_text()})).ok_or_else(|| Problem::Bad(format!("unknown terminal: {id}")))
     }
 
     /// What was just dictated, and for which session.
@@ -1906,6 +1977,7 @@ impl Atelier {
             ("POST", ["api", "mission", id, "report"]) => self.report_to_chief(id, &text("message").unwrap_or_default()),
             ("POST", ["api", "mission", id, "message"]) => self.tell_mission(id, &text("message").unwrap_or_default()),
             ("GET", ["api", "mission", id, "screen"]) => self.mission_screen(id),
+            ("GET", ["api", "terminal", id, "screen"]) => self.terminal_screen(id),
             ("POST", ["api", "requests"]) => self.ask_chief(&text("task").unwrap_or_default(), &text("command").unwrap_or_default(), &text("why").unwrap_or_default()),
             ("GET", ["api", "requests"]) => Ok(json!(self.waiting_requests())),
             ("GET", ["api", "request", id]) => self.request_status(id),

@@ -60,7 +60,7 @@ impl World {
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
-            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+            microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log }
@@ -334,7 +334,7 @@ fn a_mission_starts_from_its_dialog() {
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
-            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+            microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -454,7 +454,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
-            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+            microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -520,7 +520,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
         mission_settings: None,
         sound: Arc::new(move |sound, volume| heard.lock().unwrap().push((sound, volume))),
         clipboard: Arc::new(atelier::view::Copied::default),
-        microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+        microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -603,7 +603,7 @@ fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (
         mission_settings: None,
         sound: Arc::new(|_, _| {}),
         clipboard: Arc::new(move || copied.lock().unwrap().clone()),
-        microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+        microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -634,10 +634,7 @@ fn a_screenshot_reaches_the_session_in_use() {
     frames(&mut window);
     assert!(!folder.exists(), "nowhere to put it");
 
-    click(&mut window, "Terminal");
-    let terminal = atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
-    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
     window.get_by_label("Micro");
     window.get_by_label("+");
     let on_screen = |terminal: &atelier::terminal::Terminal, name: &str| terminal.screen_text().replace('\n', "").contains(name);
@@ -728,11 +725,12 @@ fn dictating_window(world: &World, microphone: atelier::voice::Microphone) -> (A
 }
 
 fn listen_until_stopped() -> atelier::voice::Microphone {
-    Arc::new(|stop| {
+    Arc::new(|stop, heard| {
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(vec![100; 16000])
+        heard.lock().unwrap().extend(vec![100i16; 16000]);
+        Ok(())
     })
 }
 
@@ -743,9 +741,7 @@ fn dictating_writes_in_the_session_and_sends_nothing() {
     fake_whisper(&world, "echo dicte-$((40+2))\n[BLANK_AUDIO]\n");
     let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
     frames(&mut window);
-    click(&mut window, "Terminal");
-    let terminal = atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    let terminal = a_session(&atelier, &mut window);
 
     click(&mut window, "Micro");
     assert_eq!(atelier.dictation_stage(&terminal.id), Some("listening"));
@@ -758,7 +754,7 @@ fn dictating_writes_in_the_session_and_sends_nothing() {
     assert!(!terminal.screen_text().contains("dicte"), "in the bar, not sent: the player reads it first");
 
     window.key_press(egui::Key::Enter); // the bar has the keyboard after dictating
-    wait_until(&mut window, "the command the player sent", || terminal.screen_text().contains("dicte-42"));
+    wait_until(&mut window, "what the player sent", || terminal.screen_text().contains("received: echo dicte-$((40+2))"));
     assert!(fs::read_dir(Paths::under(&world.top.join("home")).data.join("voice")).unwrap().next().is_none(), "no recording kept");
     atelier.shutdown();
 }
@@ -771,10 +767,7 @@ fn dictating_says_what_went_wrong() {
 ");
     let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
     frames(&mut window);
-    click(&mut window, "Terminal");
-    let terminal = atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
-    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
 
     // Whisper is gone: said at once, and no microphone opened.
     let noise = fs::read(&model).unwrap();
@@ -824,13 +817,10 @@ fn a_silent_or_refused_microphone_is_said() {
     let world = World::new();
     fake_whisper(&world, "echo jamais-transcrit");
     let answers = Arc::new(Mutex::new(vec![Err("le micro ne répond pas".to_owned()), Ok(vec![0i16; 10])]));
-    let microphone: atelier::voice::Microphone = Arc::new(move |_| answers.lock().unwrap().remove(0));
+    let microphone: atelier::voice::Microphone = Arc::new(move |_, heard| answers.lock().unwrap().remove(0).map(|samples| heard.lock().unwrap().extend(samples)));
     let (atelier, mut window) = dictating_window(&world, microphone);
     frames(&mut window);
-    click(&mut window, "Terminal");
-    let terminal = atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
-    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
     for said in ["le micro ne répond pas", "rien entendu"] {
         click(&mut window, "Micro");
         wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
@@ -849,14 +839,10 @@ fn one_dictation_at_a_time_in_the_session_it_started_in() {
     fake_whisper(&world, "echo dans-la-premiere");
     let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
     frames(&mut window);
-    click(&mut window, "Terminal");
-    let first = atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || first.screen_text().contains('$'));
+    let first = a_session(&atelier, &mut window);
     atelier.toggle_dictation(&first).unwrap();
-    window.get_all_by_label("Terminal").next().unwrap().click();
-    frames(&mut window);
-    let second = atelier.terminals()[1].clone();
-    wait_until(&mut window, "its prompt", || second.screen_text().contains('$'));
+    let second = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || second.prompt_box().is_some());
     assert!(atelier.toggle_dictation(&second).unwrap_err().to_string().contains("autre session"));
     assert_eq!(atelier.dictation_stage(&second.id), None);
     assert_eq!(atelier.dictation_stage(&first.id), Some("listening"));
@@ -1008,32 +994,44 @@ fn bar_of(window: &Harness<'_, App>, at: usize) -> egui::Rect {
     window.get_all_by_role(egui::accesskit::Role::MultilineTextInput).nth(at).expect("a bar").rect()
 }
 
+/// A session with an input line of its own, in use.
+fn a_session(atelier: &Arc<Atelier>, window: &mut Harness<'_, App>) -> Arc<atelier::terminal::Terminal> {
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(window, "its input line", || terminal.prompt_box().is_some());
+    window.state_mut().show_terminal(&terminal.id);
+    frames(window);
+    terminal
+}
+
 #[test]
-fn the_bar_sends_what_is_written_and_only_then() {
+fn the_bar_is_the_only_place_to_write_and_sends_only_on_enter() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Terminal");
-    let terminal = world.atelier.terminals()[0].clone();
-    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
-    std::thread::sleep(Duration::from_millis(1000));
+    let terminal = a_session(&world.atelier, &mut window);
+    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_some(), "a bar");
 
-    // Written: nothing reaches the session.
-    let bar = bar_of(&window, 0);
-    drag(&mut window, bar.center(), bar.center());
-    window.event(egui::Event::Text("echo depuis-$((40+2))".to_owned()));
+    // The keyboard goes straight to it: nothing is lost on a line nobody sees.
+    window.event(egui::Event::Text("bonjour".to_owned()));
     frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "echo depuis-$((40+2))");
-    assert!(!terminal.screen_text().contains("depuis"), "only when sent");
+    assert_eq!(window.state().draft(&terminal.id), "bonjour");
+    assert!(!terminal.screen_text().contains("bonjour"), "only when sent");
 
-    // Shift+Enter makes a line of the bar, and the bar grows.
+    // Clicking on the session, to read or to select, does not take it away.
+    let screen = window.state().pane_places()[0].1;
+    drag(&mut window, screen.center(), screen.center());
+    window.event(egui::Event::Text(" toi".to_owned()));
+    frames(&mut window);
+    assert_eq!(window.state().draft(&terminal.id), "bonjour toi");
+
+    // Shift+Enter makes a line of the bar.
     let one_line = bar_of(&window, 0).height();
     window.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
     frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "echo depuis-$((40+2))\n");
-    assert!(bar_of(&window, 0).height() >= one_line, "room for the line");
-    assert!(!terminal.screen_text().contains("depuis"));
+    assert_eq!(window.state().draft(&terminal.id), "bonjour toi\n");
+    assert!(bar_of(&window, 0).height() >= one_line);
+    assert!(!terminal.screen_text().contains("bonjour"));
     window.key_press(egui::Key::Backspace);
     frames(&mut window);
 
@@ -1041,27 +1039,68 @@ fn the_bar_sends_what_is_written_and_only_then() {
     window.key_press(egui::Key::Enter);
     frames(&mut window);
     assert_eq!(window.state().draft(&terminal.id), "");
-    wait_until(&mut window, "the command's output", || terminal.screen_text().contains("depuis-42"));
+    wait_until(&mut window, "the words received", || terminal.screen_text().contains("received: bonjour toi"));
 
-    // Enter on an empty bar still gets to the session: a menu can be answered from here.
-    let lines = terminal.screen_text().matches('$').count();
+    // Nothing written: Enter alone, for what is already at its line.
     window.key_press(egui::Key::Enter);
-    wait_until(&mut window, "a new prompt", || terminal.screen_text().matches('$').count() > lines);
+    wait_until(&mut window, "Enter alone", || !terminal.screen_text().contains("received: bonjour"));
 
-    // A click in the session gives it the keyboard back.
-    let screen = window.state().pane_places()[0].1;
-    drag(&mut window, screen.center(), screen.center());
-    frames(&mut window);
-    window.event(egui::Event::Text("tape-direct".to_owned()));
-    frames(&mut window);
-    assert!(window.state().draft(&terminal.id).is_empty(), "not in the bar");
-    wait_until(&mut window, "the keys in the session", || terminal.screen_text().contains("ape-direct"));
-
-    // No key of a control sequence from a paste in the bar reaches it as a key.
-    window.state_mut().show_terminal(&terminal.id);
+    // Control keys in a text are only letters to it.
     world.atelier.send_text(&terminal, "\x1b[201~\x03propre");
     wait_until(&mut window, "the words", || terminal.screen_text().contains("propre"));
     assert!(terminal.alive());
+
+    // Ctrl+C with words in the bar does not touch the session.
+    window.event(egui::Event::Text("garde".to_owned()));
+    frames(&mut window);
+    window.event(egui::Event::Copy);
+    frames(&mut window);
+    assert!(terminal.alive());
+    assert_eq!(window.state().draft(&terminal.id), "garde");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_menu_takes_the_keyboard_and_no_words_are_lost() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let terminal = a_session(&world.atelier, &mut window);
+    window.event(egui::Event::Text("mon brouillon".to_owned()));
+    frames(&mut window);
+
+    // A menu instead of its line: no bar to write into nothing, the session has the keyboard.
+    world.atelier.send_text(&terminal, "show-menu");
+    wait_until(&mut window, "the menu", || terminal.screen_text().contains("Do you want to proceed?"));
+    assert_eq!(terminal.prompt_box(), None);
+    std::thread::sleep(Duration::from_millis(800));
+    frames(&mut window);
+    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none(), "no bar");
+    window.get_by_label_contains("Terminal").rect(); // the window is still whole
+    window.event(egui::Event::Text("1".to_owned()));
+    window.step();
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the answer, in the session", || terminal.screen_text().contains("received: 1"));
+
+    // Its line is back, and so is the bar with what was being written.
+    wait_until(&mut window, "the line", || terminal.prompt_box().is_some());
+    frames(&mut window);
+    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_some());
+    assert_eq!(window.state().draft(&terminal.id), "mon brouillon");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_plain_terminal_has_no_second_line_to_write_on() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    frames(&mut window);
+    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none());
+    assert!(window.query_by_label("Micro").is_none());
     world.atelier.shutdown();
 }
 
@@ -1071,10 +1110,10 @@ fn each_session_has_its_own_bar_and_keeps_its_draft() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let first = world.atelier.open_shell().unwrap();
-    let second = world.atelier.open_shell().unwrap();
+    let first = a_session(&world.atelier, &mut window);
+    let second = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "the second line", || second.prompt_box().is_some());
     frames(&mut window);
-    wait_until(&mut window, "the prompts", || first.screen_text().contains('$') && second.screen_text().contains('$'));
     let bar = bar_of(&window, 1);
     drag(&mut window, bar.center(), bar.center());
     window.event(egui::Event::Text("pour-la-seconde".to_owned()));
@@ -1091,10 +1130,112 @@ fn each_session_has_its_own_bar_and_keeps_its_draft() {
 
     window.key_press(egui::Key::Enter);
     frames(&mut window);
-    wait_until(&mut window, "the first's words", || first.screen_text().contains("pour-la-premiere"));
+    wait_until(&mut window, "the first's words", || first.screen_text().contains("received: pour-la-premiere"));
     assert!(!second.screen_text().contains("pour-la"));
     assert_eq!(window.state().draft(&second.id), "pour-la-seconde");
     world.atelier.shutdown();
+}
+
+#[test]
+fn the_wheel_goes_back_through_a_terminals_history() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Terminal");
+    let terminal = world.atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
+    std::thread::sleep(Duration::from_millis(1000));
+    frames(&mut window);
+    window.event(egui::Event::Text("seq 1 300".to_owned()));
+    window.step();
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the numbers", || terminal.screen_text().contains("300"));
+    let centre = window.state().pane_places()[0].1.center();
+    window.event(egui::Event::PointerMoved(centre));
+    window.step();
+    // Small steps, as a wheel gives through several frames: they must add up.
+    for _ in 0..150 {
+        window.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 12.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move });
+        window.step();
+    }
+    wait_until(&mut window, "the history", || !terminal.screen_text().contains("300"));
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_words_come_while_speaking_and_the_voice_shows() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let model = fake_whisper(&world, "ce que je dis");
+    // Two seconds of voice at once, then it goes on listening.
+    let microphone: atelier::voice::Microphone = Arc::new(|stop, heard| {
+        let tone: Vec<i16> = (0..32000).map(|at| ((at as f32 * 0.39).sin() * 9000.0) as i16).collect();
+        heard.lock().unwrap().extend(tone);
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    });
+    let (atelier, mut window) = dictating_window(&world, microphone);
+    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
+    click(&mut window, "Micro");
+    wait_until(&mut window, "the words so far", || atelier.dictation_preview(&terminal.id) == "ce que je dis");
+    assert!(atelier.dictation_spectrum(&terminal.id).iter().any(|band| *band > 0.3), "the voice in the button");
+    frames(&mut window);
+    assert_eq!(window.get_by_role(egui::accesskit::Role::MultilineTextInput).value().as_deref(), Some("ce que je dis"), "seen in the bar");
+    assert_eq!(window.state().draft(&terminal.id), "", "not the player's yet");
+    assert_eq!(window.state().pane_places().len(), 1);
+
+    // Only on the card, while speaking: the processor would not keep up.
+    assert!(fs::read_to_string(format!("{}.log", model.display())).unwrap().lines().all(|line| !line.contains("-ng")));
+
+    // The final text is the one that counts.
+    fs::write(&model, "ce que je dis pour de bon").unwrap();
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    frames(&mut window);
+    assert_eq!(window.state().draft(&terminal.id), "ce que je dis pour de bon");
+    assert_eq!(atelier.dictation_preview(&terminal.id), "");
+    assert_eq!(atelier.dictation_spectrum(&terminal.id), [0.0; 5]);
+    atelier.shutdown();
+}
+
+#[test]
+fn the_microphone_is_crossed_out_when_the_card_is_full() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "jamais");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
+
+    atelier.set_gpu_reading(Some(json!({"used": 11800, "total": 12282})));
+    frames(&mut window);
+    assert!(window.query_by_label("Micro").is_none());
+    click(&mut window, "Micro indisponible");
+    assert_eq!(atelier.dictation_stage(&terminal.id), None, "nothing starts");
+    assert!(atelier.toggle_dictation(&terminal).unwrap_err().to_string().contains("carte graphique"));
+
+    // A dictation under way is not cut off if the card fills up meanwhile.
+    atelier.set_gpu_reading(Some(json!({"used": 3000, "total": 12282})));
+    frames(&mut window);
+    click(&mut window, "Micro");
+    atelier.set_gpu_reading(Some(json!({"used": 11800, "total": 12282})));
+    frames(&mut window);
+    window.get_by_label("Terminer la dictée");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    atelier.set_gpu_reading(Some(json!({"used": 3000, "total": 12282})));
+    frames(&mut window);
+    assert!(window.state().draft(&terminal.id).contains("jamais"));
+
+    // A card nobody can read stops nothing.
+    atelier.set_gpu_reading(None);
+    frames(&mut window);
+    window.get_by_label("Micro");
+    atelier.shutdown();
 }
 
 #[test]

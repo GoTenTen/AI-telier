@@ -86,7 +86,7 @@ impl World {
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
-            microphone: Arc::new(|stop| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } Ok(vec![100; 16000]) }),
+            microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
@@ -1458,5 +1458,17 @@ fn a_mission_sees_its_pictures_inside_its_copy() {
     let climbing = world.atelier.images_folder("chief").join("..").join("..").join("..").join("secret.png");
     world.atelier.tell_mission(mission["id"].as_str().unwrap(), &format!("Look at {}", climbing.display())).unwrap();
     assert_eq!(fs::read_dir(&screens).unwrap().count(), 3, "nothing from outside");
+}
+
+#[test]
+fn a_sessions_screen_can_be_read_by_its_id() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let terminal = world.atelier.open_free_session("claude").unwrap();
+    wait_until("its screen", || terminal.screen_text().contains("fake-cli-ready"));
+    let (status, screen) = world.call(&format!("/api/terminal/{}/screen", terminal.id), None);
+    assert_eq!(status, 200);
+    assert!(screen["screen"].as_str().unwrap().contains("fake-cli-ready"));
+    assert_ne!(world.call("/api/terminal/nobody/screen", None).0, 200);
 }
 

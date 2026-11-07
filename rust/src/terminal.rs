@@ -136,6 +136,44 @@ pub struct Terminal {
     size: Mutex<(Size, (u16, u16))>,
 }
 
+/// The input line Claude Code and Antigravity draw at the bottom of their screen:
+/// between two rules, starting with their prompt sign.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PromptBox {
+    pub first: usize,
+    pub last: usize,
+    /// Nothing written in it. A dim suggestion is nothing.
+    pub empty: bool,
+}
+
+fn is_rule(row: &[(char, bool)]) -> bool {
+    let text: Vec<char> = row.iter().map(|cell| cell.0).filter(|c| *c != ' ').collect();
+    text.len() >= 10 && text.iter().filter(|c| **c == '─').count() * 5 >= text.len() * 4
+}
+
+/// Looks from the bottom up. A menu has a rule too, but no prompt sign right under it
+/// and no second rule: there, nothing is found, and the session's screen stays whole.
+pub fn find_prompt_box(rows: &[Vec<(char, bool)>]) -> Option<PromptBox> {
+    let last = rows.iter().rposition(|row| is_rule(row))?;
+    // Under it, a status at most. Below that the screen may simply be blank.
+    let used = rows.iter().rposition(|row| row.iter().any(|cell| cell.0 != ' '))?;
+    if used - last > 6 {
+        return None;
+    }
+    let first = rows[..last].iter().rposition(|row| is_rule(row))?;
+    if last - first < 2 || last - first > 12 {
+        return None;
+    }
+    let lines: Vec<Vec<(char, bool)>> = rows[first + 1..last].iter().map(|row| row.iter().copied().skip_while(|cell| cell.0.is_whitespace()).collect()).collect();
+    let sign = lines[0].first()?.0;
+    if sign != '❯' && sign != '>' {
+        return None;
+    }
+    let written = lines.iter().enumerate().flat_map(|(at, row)| row.iter().skip(usize::from(at == 0)))
+        .any(|cell| !cell.0.is_whitespace() && !cell.1); // Claude Code puts a no-break space after its sign
+    Some(PromptBox { first, last, empty: !written })
+}
+
 /// A session stopped on a question only the player answers, with its own words for it.
 pub fn asks_the_player(screen: &str) -> bool {
     ["Requesting permission for", "Run this command?", "Do you trust", "Do you want to"].iter().any(|words| screen.contains(words))
@@ -200,6 +238,24 @@ impl Terminal {
         *current = (size, cell);
         self.term.lock().resize(size);
         let _ = self.sender.send(Msg::Resize(window_size(size, cell)));
+    }
+
+    /// Where the program's own input line is on its screen, when it shows one.
+    pub fn prompt_box(&self) -> Option<PromptBox> {
+        let term = self.term.lock();
+        if term.grid().display_offset() != 0 {
+            return None;
+        }
+        let mut rows: Vec<Vec<(char, bool)>> = Vec::new();
+        let mut line = None;
+        for item in term.renderable_content().display_iter {
+            if line != Some(item.point.line) {
+                rows.push(Vec::new());
+                line = Some(item.point.line);
+            }
+            rows.last_mut().expect("just pushed").push((item.cell.c, item.cell.flags.contains(alacritty_terminal::term::cell::Flags::DIM)));
+        }
+        find_prompt_box(&rows)
     }
 
     pub fn scroll(&self, lines: i32) {
@@ -344,3 +400,75 @@ mod tests {
         assert!(Terminal::start(spec, Arc::new(|| {})).is_err());
     }
 }
+
+#[cfg(test)]
+mod prompt_box_tests {
+    use super::*;
+
+    fn rows(lines: &[&str]) -> Vec<Vec<(char, bool)>> {
+        // ~ makes the letter that follows dim.
+        lines.iter().map(|line| {
+            let mut dim = false;
+            let mut row = Vec::new();
+            for c in line.chars() {
+                if c == '~' {
+                    dim = true;
+                    continue;
+                }
+                row.push((c, dim));
+                dim = false;
+            }
+            row.resize(60, (' ', false));
+            row
+        }).collect()
+    }
+
+    const RULE: &str = "────────────────────────────────────────";
+
+    #[test]
+    fn claude_codes_box_is_found_with_its_suggestion_as_nothing() {
+        let screen = rows(&["talk", "", "◐ medium", RULE, "❯\u{a0}~T~r~y ~i~t", RULE, "⏵⏵ auto mode on"]);
+        assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 3, last: 5, empty: true }));
+    }
+
+    #[test]
+    fn antigravitys_box_is_found() {
+        let screen = rows(&["talk", RULE, ">", RULE, "? for shortcuts", "", "", ""]);
+        assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 1, last: 3, empty: true }));
+    }
+
+    #[test]
+    fn what_is_written_there_counts() {
+        let screen = rows(&[RULE, "❯ [Image #1] look", RULE]);
+        assert_eq!(find_prompt_box(&screen).unwrap().empty, false);
+        let screen = rows(&[RULE, "> hello", "  more", RULE]);
+        assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 0, last: 3, empty: false }));
+    }
+
+    #[test]
+    fn a_menu_is_not_a_box() {
+        for screen in [
+            rows(&["talk", RULE, "Do you want to proceed?", "❯ 1. Yes", "  2. No", "Esc to cancel"]),
+            rows(&[RULE, "Run this command?", "❯ 1. Yes", RULE, "  2. No"]),
+            rows(&["no rule at all", "❯ 1. Yes"]),
+            rows(&[RULE, RULE, "❯ x"]),
+        ] {
+            assert_eq!(find_prompt_box(&screen), None, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_far_above_the_bottom_is_only_talk() {
+        let mut lines = vec![RULE, "❯ quoted", RULE];
+        lines.extend(std::iter::repeat_n("talk", 20));
+        assert_eq!(find_prompt_box(&rows(&lines)), None);
+    }
+
+    #[test]
+    fn a_narrow_rule_with_a_title_still_counts_and_words_do_not() {
+        assert!(is_rule(&rows(&["────────────────── title ──────────────────"])[0]));
+        assert!(!is_rule(&rows(&["-- not a rule at all, only some words ---"])[0]));
+        assert!(!is_rule(&rows(&["───"])[0]));
+    }
+}
+

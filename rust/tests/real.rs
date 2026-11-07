@@ -239,6 +239,14 @@ fn a_pasted_path_becomes_a_picture_in_the_real_claude() {
     let ready = wait_for("❯", 40);
     let screen = terminal.screen_text();
     assert!(ready, "no prompt, and a question about the folder is the player's to answer:\n{screen}");
+    let found = terminal.prompt_box().expect("its input line is recognised");
+    assert!(found.empty, "its suggestion counts for nothing");
+    {
+        use alacritty_terminal::term::TermMode;
+        let mode = *terminal.term.lock().mode();
+        println!("[real] alt={} mouse={} sgr={}", mode.contains(TermMode::ALT_SCREEN), mode.intersects(TermMode::MOUSE_MODE), mode.contains(TermMode::SGR_MOUSE));
+        assert!(mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE), "it scrolls by the wheel it is sent");
+    }
     atelier::view::paste(&terminal, &file.to_string_lossy());
     terminal.write(b" ".to_vec());
     let attached = wait_for("[Image", 10);
@@ -278,8 +286,9 @@ fn the_real_whisper_understands_french() {
         std::thread::sleep(Duration::from_secs(1));
         stopper.store(true, std::sync::atomic::Ordering::SeqCst);
     });
-    let heard = atelier::voice::record(stop).unwrap();
+    let shared = Arc::new(std::sync::Mutex::new(Vec::new()));
+    atelier::voice::record(stop, shared.clone()).unwrap();
+    let heard = shared.lock().unwrap().clone();
     println!("[real] microphone: {} samples", heard.len());
     assert!((12000..24000).contains(&heard.len()), "{}", heard.len());
 }
-

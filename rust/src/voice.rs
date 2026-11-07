@@ -6,7 +6,7 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,15 +20,46 @@ const TRANSCRIBING_AT_MOST: Duration = Duration::from_secs(180);
 /// Words Whisper could not guess from French alone.
 const VOCABULARY: &str = "Claude, Antigravity, Gemini, Ai-telier, Roblox, Rojo, Luau, commit, merge, branche, mission, session, terminal, studs, spawn.";
 
-/// Records until told to stop.
-pub type Microphone = Arc<dyn Fn(Arc<AtomicBool>) -> Result<Vec<i16>, String> + Send + Sync>;
+/// What Whisper was measured to need on the graphics card, 1.03 GB, and some margin.
+const CARD_NEED_MIB: u64 = 1400;
+const SPECTRUM_WINDOW: usize = 512;
+const SPECTRUM_BANDS: [f32; 5] = [250.0, 500.0, 1000.0, 2000.0, 3500.0];
+
+/// Records until told to stop, adding to what is shared as it goes.
+pub type Microphone = Arc<dyn Fn(Arc<AtomicBool>, Arc<Mutex<Vec<i16>>>) -> Result<(), String> + Send + Sync>;
+
+/// Whether Whisper fits on the card next to whatever already fills it, such as a local model.
+pub fn card_has_room(used_mib: u64, total_mib: u64) -> bool {
+    total_mib.saturating_sub(used_mib) >= CARD_NEED_MIB
+}
+
+/// How strong the voice is around each band's pitch just now, each from 0 to 1.
+pub fn spectrum(samples: &[i16]) -> [f32; 5] {
+    let window = &samples[samples.len().saturating_sub(SPECTRUM_WINDOW)..];
+    SPECTRUM_BANDS.map(|pitch| {
+        if window.is_empty() {
+            return 0.0;
+        }
+        // Goertzel: the strength of one pitch, without a whole Fourier transform.
+        let step = 2.0 * (std::f32::consts::TAU * pitch / RATE as f32).cos();
+        let (mut before, mut older) = (0.0f32, 0.0f32);
+        for sample in window {
+            let now = *sample as f32 / 32768.0 + step * before - older;
+            older = before;
+            before = now;
+        }
+        let strength = (before * before + older * older - step * before * older).max(0.0).sqrt() * 2.0 / window.len() as f32;
+        // In decibels, as the ear hears it: -60 dB and below is silence.
+        ((20.0 * strength.max(1e-6).log10() + 60.0) / 50.0).clamp(0.0, 1.0)
+    })
+}
 
 pub fn long_enough(samples: &[i16]) -> bool {
     samples.len() >= SHORTEST_SAMPLES
 }
 
 /// Listens on the player's default microphone.
-pub fn record(stop: Arc<AtomicBool>) -> Result<Vec<i16>, String> {
+pub fn record(stop: Arc<AtomicBool>, heard: Arc<Mutex<Vec<i16>>>) -> Result<(), String> {
     use windows_sys::Win32::Media::Audio::{
         CALLBACK_NULL, HWAVEIN, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveInAddBuffer, waveInClose, waveInOpen,
         waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader,
@@ -61,19 +92,18 @@ pub fn record(stop: Arc<AtomicBool>) -> Result<Vec<i16>, String> {
         }
         waveInStart(device);
     }
-    let mut samples = Vec::new();
     let mut next = 0;
     let started = Instant::now();
     // Read from memory each time: Windows writes there behind our back. Its fields are packed.
     let is_done = |header: &WAVEHDR| unsafe { std::ptr::addr_of!(header.dwFlags).read_unaligned() } & WHDR_DONE != 0;
-    fn take(samples: &mut Vec<i16>, buffer: &[i16], header: &WAVEHDR) {
+    fn take(samples: &Mutex<Vec<i16>>, buffer: &[i16], header: &WAVEHDR) {
         // SAFETY: Windows has finished with a header it marked done.
         let bytes = unsafe { std::ptr::addr_of!(header.dwBytesRecorded).read_unaligned() } as usize;
-        samples.extend_from_slice(&buffer[..(bytes / 2).min(buffer.len())]);
+        samples.lock().unwrap().extend_from_slice(&buffer[..(bytes / 2).min(buffer.len())]);
     }
     while !stop.load(Ordering::SeqCst) && started.elapsed() < LONGEST {
         if is_done(&headers[next]) {
-            take(&mut samples, &memory[next][..], &headers[next]);
+            take(&heard, &memory[next][..], &headers[next]);
             headers[next].dwFlags &= !WHDR_DONE;
             headers[next].dwBytesRecorded = 0;
             // SAFETY: it is prepared and back in our hands.
@@ -88,7 +118,7 @@ pub fn record(stop: Arc<AtomicBool>) -> Result<Vec<i16>, String> {
     for offset in 0..BUFFERS {
         let at = (next + offset) % BUFFERS;
         if is_done(&headers[at]) {
-            take(&mut samples, &memory[at][..], &headers[at]);
+            take(&heard, &memory[at][..], &headers[at]);
         }
     }
     // SAFETY: as above; the device goes before the memory does.
@@ -98,7 +128,7 @@ pub fn record(stop: Arc<AtomicBool>) -> Result<Vec<i16>, String> {
         }
         waveInClose(device);
     }
-    Ok(samples)
+    Ok(())
 }
 
 pub fn wav_from_samples(samples: &[i16]) -> Vec<u8> {
@@ -158,9 +188,18 @@ fn run_whisper(whisper: &Path, model: &Path, sound: &Path, out: &Path, gpu: bool
     fs::read_to_string(out.with_extension("txt")).map_err(|_| "Whisper n'a rien rendu".to_owned())
 }
 
-/// The text of a recording. The graphics card is the quick way, but a local model
-/// may be filling it: then the processor does it, slower. Nothing is kept.
+/// What was said so far, for the player to see while speaking: on the card or not at all.
+pub fn transcribe_quickly(whisper: &Path, model: &Path, samples: &[i16], folder: &Path) -> Result<String, String> {
+    transcribe_with(whisper, model, samples, folder, false)
+}
+
+/// The text of a recording. The graphics card is the quick way; should it refuse
+/// all the same, the processor does it, slower. Nothing is kept.
 pub fn transcribe(whisper: &Path, model: &Path, samples: &[i16], folder: &Path) -> Result<String, String> {
+    transcribe_with(whisper, model, samples, folder, true)
+}
+
+fn transcribe_with(whisper: &Path, model: &Path, samples: &[i16], folder: &Path, slow_if_needed: bool) -> Result<String, String> {
     if !whisper.is_file() || !model.is_file() {
         return Err("Whisper n'est pas installé".to_owned());
     }
@@ -168,7 +207,9 @@ pub fn transcribe(whisper: &Path, model: &Path, samples: &[i16], folder: &Path) 
     let name = crate::system::random_id();
     let (sound, out) = (folder.join(format!("{name}.wav")), folder.join(&name));
     fs::write(&sound, wav_from_samples(samples)).map_err(|error| error.to_string())?;
-    let text = run_whisper(whisper, model, &sound, &out, true).or_else(|_| run_whisper(whisper, model, &sound, &out, false));
+    let text = run_whisper(whisper, model, &sound, &out, true).or_else(|problem| {
+        if slow_if_needed { run_whisper(whisper, model, &sound, &out, false) } else { Err(problem) }
+    });
     let _ = fs::remove_file(&sound);
     let _ = fs::remove_file(out.with_extension("txt"));
     text.map(|raw| clean_transcript(&raw))
@@ -205,6 +246,31 @@ mod tests {
         let text = clean_transcript("rm -rf\r\n\x1b[201~\x03 la suite\x7f\t");
         assert!(!text.chars().any(char::is_control), "{text:?}");
         assert!(text.contains("la suite"));
+    }
+
+    #[test]
+    fn the_spectrum_follows_the_pitch_and_the_volume() {
+        let tone = |pitch: f32, level: f32| -> Vec<i16> {
+            (0..1024).map(|at| ((std::f32::consts::TAU * pitch * at as f32 / RATE as f32).sin() * level * 32767.0) as i16).collect()
+        };
+        assert_eq!(spectrum(&[]), [0.0; 5]);
+        assert_eq!(spectrum(&vec![0; 1024]), [0.0; 5], "silence");
+        for (band, pitch) in SPECTRUM_BANDS.iter().enumerate() {
+            let bands = spectrum(&tone(*pitch, 0.3));
+            let strongest = (0..5).max_by(|a, b| bands[*a].total_cmp(&bands[*b])).unwrap();
+            assert_eq!(strongest, band, "{pitch}: {bands:?}");
+        }
+        assert!(spectrum(&tone(1000.0, 0.5))[2] > spectrum(&tone(1000.0, 0.01))[2], "louder is higher");
+        assert!(spectrum(&tone(1000.0, 1.0)).iter().all(|band| (0.0..=1.0).contains(band)));
+    }
+
+    #[test]
+    fn whisper_needs_its_room_on_the_card() {
+        assert!(card_has_room(2000, 12282), "a card with room");
+        assert!(card_has_room(10882, 12282), "just enough");
+        assert!(!card_has_room(10883, 12282), "just too little");
+        assert!(!card_has_room(11800, 12282), "a local model filling it");
+        assert!(!card_has_room(13000, 12282), "never a negative");
     }
 
     #[test]
