@@ -58,7 +58,7 @@ impl World {
             studio_open: Arc::new(|| false),
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
-            sound: Arc::new(|_| {}),
+            sound: Arc::new(|_, _| {}),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log }
@@ -330,7 +330,7 @@ fn a_mission_starts_from_its_dialog() {
         studio_open: Arc::new(|| false),
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
-            sound: Arc::new(|_| {}),
+            sound: Arc::new(|_, _| {}),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -448,7 +448,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         studio_open: Arc::new(|| false),
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
-            sound: Arc::new(|_| {}),
+            sound: Arc::new(|_, _| {}),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -500,7 +500,7 @@ fn an_added_account_says_what_it_is_and_can_be_removed_from_the_settings() {
     assert!(!account.home.unwrap().exists());
 }
 
-fn listening_window(world: &World, heard: Arc<Mutex<Vec<atelier::sounds::Sound>>>) -> (Arc<Atelier>, Harness<'static, App>) {
+fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound, u8)>>>) -> (Arc<Atelier>, Harness<'static, App>) {
     let paths = Paths::under(&world.top.join("home"));
     let mut stored = world.atelier.config();
     stored["antigravity"] = json!(fake_cli().to_string_lossy());
@@ -512,7 +512,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<atelier::sounds::Sound>>
         studio_open: Arc::new(|| false),
         exe: PathBuf::from(r"C:\fake\Ai-telier.exe"),
         mission_settings: None,
-        sound: Arc::new(move |sound| heard.lock().unwrap().push(sound)),
+        sound: Arc::new(move |sound, volume| heard.lock().unwrap().push((sound, volume))),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -540,7 +540,19 @@ fn the_button_plays_the_sounds_in_order() {
     }
     click(&mut window, "Écouter les sons");
     wait_until(&mut window, "them all", || heard.lock().unwrap().len() == 4);
-    assert_eq!(*heard.lock().unwrap(), vec![Sound::Request, Sound::Blocked, Sound::Error, Sound::Done]);
+    assert_eq!(*heard.lock().unwrap(), vec![(Sound::Request, 100), (Sound::Blocked, 100), (Sound::Error, 100), (Sound::Done, 100)]);
+    assert!(window.query_by_label("Volume").is_some());
+    assert!(window.get_all_by_role(Role::SpinButton).next().is_some() || window.get_all_by_role(Role::Slider).next().is_some(), "something to move");
+
+    // At the volume set, and it stays set.
+    heard.lock().unwrap().clear();
+    atelier.change_setting("sound_volume", "35").unwrap();
+    atelier.play_sound(Sound::Error);
+    assert_eq!(*heard.lock().unwrap(), vec![(Sound::Error, 35)]);
+    assert_eq!(atelier.config()["settings"]["sound_volume"], "35");
+    for bad in ["101", "-1", "fort", ""] {
+        assert!(atelier.change_setting("sound_volume", bad).is_err(), "{bad}");
+    }
     atelier.shutdown();
 }
 
@@ -556,6 +568,6 @@ fn a_request_makes_its_sound_in_the_window() {
     frames(&mut window);
     let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
     atelier.ask_chief(mission["id"].as_str().unwrap(), "whoami", "to see").unwrap();
-    wait_until(&mut window, "its sound", || heard.lock().unwrap().contains(&Sound::Request));
+    wait_until(&mut window, "its sound", || heard.lock().unwrap().iter().any(|(sound, _)| *sound == Sound::Request));
     atelier.shutdown();
 }

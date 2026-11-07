@@ -1,9 +1,9 @@
 //! The window's sounds, one for each thing the player should know, and what
 //! decides which one to play. Made here: no file to ship.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -61,8 +61,10 @@ impl Sound {
     }
 }
 
-/// The sound as a whole .wav file: 16-bit, mono.
-pub fn wav(sound: Sound) -> Vec<u8> {
+/// The sound as a whole .wav file: 16-bit, mono, at a volume from 0 to 100.
+pub fn wav(sound: Sound, volume: u8) -> Vec<u8> {
+    // Squared, as the ear hears it: half way sounds about half as loud.
+    let level = (volume.min(100) as f64 / 100.0).powi(2);
     let mut samples: Vec<i16> = Vec::new();
     for &(frequency, milliseconds) in sound.notes() {
         let count = RATE * milliseconds / 1000;
@@ -72,7 +74,7 @@ pub fn wav(sound: Sound) -> Vec<u8> {
             let wave = (2.0 * PI * frequency * at as f64 / RATE as f64).sin();
             // The error is harsher: its wave is clipped.
             let wave = if sound == Sound::Error { (wave * 3.0).clamp(-1.0, 1.0) * 0.7 } else { wave };
-            samples.push((wave * edge * 0.45 * i16::MAX as f64) as i16);
+            samples.push((wave * edge * level * 0.45 * i16::MAX as f64) as i16);
         }
     }
     let size = (samples.len() * 2) as u32;
@@ -95,13 +97,19 @@ pub fn wav(sound: Sound) -> Vec<u8> {
     file
 }
 
-/// Plays it without waiting. A new sound cuts the one before.
-pub fn play(sound: Sound) {
+/// Plays it without waiting, at a volume from 0 to 100. A new sound cuts the one before.
+pub fn play(sound: Sound, volume: u8) {
     use windows_sys::Win32::Media::Audio::{PlaySoundA, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-    static FILES: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    let files = FILES.get_or_init(|| ORDER.iter().map(|sound| wav(*sound)).collect());
+    if volume == 0 {
+        return;
+    }
+    // Each file made once, and kept for good: Windows reads it while it plays,
+    // even after the player has moved the volume. Few of them: 4 sounds, steps of 5.
+    static FILES: OnceLock<Mutex<HashMap<(usize, u8), &'static [u8]>>> = OnceLock::new();
+    let file: &'static [u8] = *FILES.get_or_init(Default::default).lock().unwrap().entry((sound.index(), volume))
+        .or_insert_with(|| Vec::leak(wav(sound, volume)));
     // SAFETY: the file lives as long as the program, as an asynchronous sound needs.
-    unsafe { PlaySoundA(files[sound.index()].as_ptr(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+    unsafe { PlaySoundA(file.as_ptr(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
 }
 
 /// Remembers what was already said, to play a sound only for what just happened.
@@ -183,7 +191,7 @@ mod tests {
 
     #[test]
     fn each_sound_is_a_real_file_and_its_own() {
-        let files: Vec<Vec<u8>> = ORDER.iter().map(|sound| wav(*sound)).collect();
+        let files: Vec<Vec<u8>> = ORDER.iter().map(|sound| wav(*sound, 100)).collect();
         for (at, file) in files.iter().enumerate() {
             assert_eq!(&file[..4], b"RIFF");
             assert_eq!(&file[8..12], b"WAVE");
@@ -194,6 +202,15 @@ mod tests {
         }
         let time = |file: &Vec<u8>| (file.len() - 44) as f64 / 2.0 / RATE as f64;
         assert!(files.iter().all(|file| time(file) > 0.25 && time(file) < 1.0), "short, and long enough to hear");
+    }
+
+    #[test]
+    fn the_volume_lowers_the_sound_and_nothing_else() {
+        let peak = |volume: u8| wav(Sound::Done, volume)[44..].chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
+        assert!(peak(100) > peak(50) && peak(50) > peak(25) && peak(25) > peak(5), "{} {} {}", peak(100), peak(50), peak(25));
+        assert_eq!(peak(0), 0, "silent");
+        assert_eq!(peak(200), peak(100), "never louder than full");
+        assert_eq!(wav(Sound::Done, 50).len(), wav(Sound::Done, 100).len(), "the same notes");
     }
 
     #[test]

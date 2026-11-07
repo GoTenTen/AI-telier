@@ -672,6 +672,21 @@ impl App {
                 ui.label(if playing == Some(*sound) { name.color(RUN) } else { name });
                 ui.weak(sound.meaning());
             }
+            let mut volume: f32 = self.state["settings"]["sound_volume"].as_str().and_then(|v| v.parse().ok()).unwrap_or(100.0);
+            ui.add_space(4.0);
+            let slider = ui.horizontal(|ui| {
+                ui.label("Volume");
+                ui.add(egui::Slider::new(&mut volume, 0.0..=100.0).step_by(5.0).suffix(" %"))
+            }).inner;
+            if slider.changed() {
+                let value = (volume.round() as u8).to_string();
+                self.setting("sound_volume", &value);
+                self.state["settings"]["sound_volume"] = Value::String(value);
+            }
+            // Hear it when letting go, not at each step of the way.
+            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                self.atelier.play_sound(Sound::Done);
+            }
             if ui.add_enabled(playing.is_none(), egui::Button::new("Écouter les sons").min_size(vec2(ui.available_width(), 26.0))).clicked() {
                 self.play_all_sounds(ui.ctx());
             }
@@ -1223,7 +1238,7 @@ impl App {
         let sound = self.watch.next(&self.state, &notice, crate::system::now());
         if self.probe.is_none() {
             if let Some(sound) = sound {
-                (self.atelier.sound)(sound);
+                self.atelier.play_sound(sound);
             }
             if fresh {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
@@ -1243,7 +1258,7 @@ impl App {
             for sound in sounds::ORDER {
                 *playing.lock().unwrap() = Some(sound);
                 ctx.request_repaint();
-                (atelier.sound)(sound);
+                atelier.play_sound(sound);
                 std::thread::sleep(std::time::Duration::from_millis(sound.milliseconds() as u64 + 700));
             }
             *playing.lock().unwrap() = None;

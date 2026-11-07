@@ -84,7 +84,7 @@ impl World {
             studio_open: Arc::new(|| false),
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
-            sound: Arc::new(|_| {}),
+            sound: Arc::new(|_, _| {}),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");

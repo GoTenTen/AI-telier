@@ -247,7 +247,7 @@ pub struct Atelier {
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
     mission_settings: Option<Value>,
-    pub sound: Sounds,
+    sound: Sounds,
     answered_at: Mutex<f64>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
@@ -273,7 +273,7 @@ pub struct Options {
 }
 
 /// Plays a sound. The tests listen instead, in silence.
-pub type Sounds = Arc<dyn Fn(crate::sounds::Sound) + Send + Sync>;
+pub type Sounds = Arc<dyn Fn(crate::sounds::Sound, u8) + Send + Sync>;
 
 impl Default for Options {
     fn default() -> Self {
@@ -1470,6 +1470,7 @@ impl Atelier {
             "project" => self.has_project(value),
             "account" => self.accounts().iter().any(|a| a.id == value),
             "agy_model" => value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
+            "sound_volume" => value.parse::<u8>().is_ok_and(|volume| volume <= 100),
             "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
             _ => false,
         };
@@ -1608,6 +1609,12 @@ impl Atelier {
 
     pub fn usage_info(&self) -> Option<Value> {
         self.usage.lock().unwrap().clone()
+    }
+
+    /// Plays a sound at the volume the player set.
+    pub fn play_sound(&self, sound: crate::sounds::Sound) {
+        let volume = self.config()["settings"]["sound_volume"].as_str().and_then(|v| v.parse().ok()).unwrap_or(100);
+        (self.sound)(sound, volume);
     }
 
     pub fn refresh_usage(&self) {
