@@ -1150,7 +1150,7 @@ fn the_wheel_goes_back_through_a_terminals_history() {
     window.event(egui::Event::Text("seq 1 300".to_owned()));
     window.step();
     window.key_press(egui::Key::Enter);
-    wait_until(&mut window, "the numbers", || terminal.screen_text().contains("300"));
+    wait_until(&mut window, "the numbers", || terminal.screen_text().lines().any(|line| line.trim() == "300"));
     let centre = window.state().pane_places()[0].1.center();
     window.event(egui::Event::PointerMoved(centre));
     window.step();
@@ -1159,7 +1159,8 @@ fn the_wheel_goes_back_through_a_terminals_history() {
         window.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 12.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move });
         window.step();
     }
-    wait_until(&mut window, "the history", || !terminal.screen_text().contains("300"));
+    // The last number leaves the screen; the command, at the top, may stay.
+    wait_until(&mut window, "the history", || !terminal.screen_text().lines().any(|line| line.trim() == "300"));
     world.atelier.shutdown();
 }
 

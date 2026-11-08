@@ -135,8 +135,27 @@ pub fn forget_parent_session() {
     }
 }
 
+/// Antigravity checks for a new version each time it starts, at most every
+/// 15 minutes, and its updater opens a console window of its own: one that
+/// flashes on the player's screen. The app starts agy often (its usage), so
+/// its updates are left to the player.
+pub const AGY_NO_UPDATE: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
+pub fn keep_updaters_quiet() {
+    // SAFETY: called first thing in main, before any other thread exists.
+    unsafe { std::env::set_var(AGY_NO_UPDATE, "true") };
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_started_by_the_app_never_updates_itself() {
+        super::keep_updaters_quiet();
+        // "1" leaves the updater on: agy only reads "true".
+        assert_eq!(std::env::var(super::AGY_NO_UPDATE).as_deref(), Ok("true"));
+        let child = super::quiet("cmd").args(["/c", "echo", "%AGY_CLI_DISABLE_AUTO_UPDATE%"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "true", "the programs the app starts inherit it");
+    }
     #[test]
     fn the_processor_load_between_two_readings() {
         use super::processor_percent as load;

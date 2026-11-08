@@ -21,6 +21,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 
 fn main() -> eframe::Result {
     system::forget_parent_session();
+    system::keep_updaters_quiet();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--mission-hook") {
         atelier::antigravity::hook_main(&args);
