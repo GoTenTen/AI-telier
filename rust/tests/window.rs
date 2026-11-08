@@ -535,6 +535,30 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
 }
 
 #[test]
+fn antigravity_updates_from_its_account_card() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let (atelier, mut window) = listening_window(&world, Arc::new(Mutex::new(Vec::new())));
+    let updates = PathBuf::from(format!("{}.updates", world.cli_log.display()));
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    assert!(window.query_by_label_contains("already on the latest").is_none(), "nothing said before it ran");
+    click(&mut window, "Mettre à jour Antigravity");
+    wait_until(&mut window, "its answer", || atelier.agy_update_state()["ok"] == true);
+    window.step();
+    assert!(window.query_by_label("Antigravity est déjà à jour.").is_some(), "what it said shows on the card, in French");
+    assert_eq!(fs::read_to_string(&updates).unwrap().lines().count(), 1, "one update for one click");
+    assert_eq!(atelier.agy_update_state()["ok"], true);
+    // Asked again while one runs: still one at a time.
+    atelier.update_antigravity();
+    atelier.update_antigravity();
+    wait_until(&mut window, "the second answer", || atelier.agy_update_state()["running"] == false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fs::read_to_string(&updates).unwrap().lines().count(), 2);
+    atelier.shutdown();
+}
+
+#[test]
 fn the_button_plays_the_sounds_in_order() {
     use atelier::sounds::{ORDER, Sound};
     let _guard = one_at_a_time();

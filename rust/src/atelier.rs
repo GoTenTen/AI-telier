@@ -270,6 +270,8 @@ pub struct Atelier {
     unread_reports: Mutex<Vec<String>>,
     logins: Mutex<HashMap<String, Value>>,
     agy_usage: Mutex<Vec<Value>>,
+    /// The last `agy update`: {"running", "ok", "said", "at"}.
+    agy_update: Mutex<Value>,
     agy_models: Mutex<Vec<Value>>,
     reading_logins: AtomicBool,
     wake: Mutex<Wake>,
@@ -363,6 +365,7 @@ impl Atelier {
                 unread_reports: Mutex::new(Vec::new()),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
+                agy_update: Mutex::new(Value::Null),
                 agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
@@ -861,6 +864,35 @@ impl Atelier {
         let usage = antigravity::usage(&agy, &self.paths.usage);
         *self.agy_usage.lock().unwrap() = usage.clone();
         usage
+    }
+
+    /// Brings Antigravity up to date in the background; once at a time.
+    pub fn update_antigravity(self: &Arc<Self>) {
+        let agy = self.config()["antigravity"].as_str().unwrap_or("").to_owned();
+        if agy.is_empty() || !Path::new(&agy).is_file() {
+            return;
+        }
+        {
+            let mut state = self.agy_update.lock().unwrap();
+            if state["running"] == true {
+                return;
+            }
+            *state = json!({"running": true});
+        }
+        self.wake();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let (ok, said) = match antigravity::update(&agy) {
+                Ok(said) => (true, said),
+                Err(said) => (false, said),
+            };
+            *me.agy_update.lock().unwrap() = json!({"running": false, "ok": ok, "said": said, "at": now()});
+            me.wake();
+        });
+    }
+
+    pub fn agy_update_state(&self) -> Value {
+        self.agy_update.lock().unwrap().clone()
     }
 
     /// What its models are, which only the program knows.
@@ -1888,12 +1920,14 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list,
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task
     /// stats, the card, each panel's real model, the plan's limits.
     pub fn start_monitor(self: &Arc<Self>) {
+        // Its own updater stays off (system::keep_updaters_quiet): it is updated here instead.
+        self.update_antigravity();
         let me = self.clone();
         std::thread::spawn(move || {
             let mut last_usage = 0.0;

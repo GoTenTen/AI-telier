@@ -21,6 +21,15 @@ fn main() {
             }
             return;
         }
+        ["update"] => {
+            // Each update asked for, with whether agy's own updater was left on.
+            if let Ok(log) = std::env::var("FAKE_CLI_LOG") {
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{log}.updates")).unwrap();
+                writeln!(file, "{}", std::env::var("AGY_CLI_DISABLE_AUTO_UPDATE").unwrap_or_default()).unwrap();
+            }
+            println!("\u{27f3} Checking for updates... (current version 1.5.3)\n\x1b[32m\u{2713} You are already on the latest version.\x1b[0m");
+            return;
+        }
         ["-p", "/logout"] => {
             let _ = std::fs::remove_file(&agy_marker);
             return;

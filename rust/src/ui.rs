@@ -767,6 +767,19 @@ impl App {
                 ui.strong(&account.name);
                 if account.provider == "antigravity" {
                     ui.weak("Un seul compte Google à la fois sur ce PC. Pour en changer : déconnecte-toi, puis reconnecte-toi avec l'autre.");
+                    let update = self.atelier.agy_update_state();
+                    if update["running"] == true {
+                        ui.add_enabled(false, egui::Button::new("Mise à jour d'Antigravity…").min_size(egui::vec2(ui.available_width(), 0.0)));
+                    } else {
+                        if wide(ui, "Mettre à jour Antigravity") {
+                            self.atelier.update_antigravity();
+                        }
+                        if let Some(said) = update["said"].as_str().filter(|s| !s.is_empty()) {
+                            let said = if said.contains("already on the latest") { "Antigravity est déjà à jour." } else { said };
+                            let colour = if update["ok"] == true { OK } else { egui::Color32::from_rgb(230, 120, 100) };
+                            ui.add(egui::Label::new(RichText::new(said).color(colour).small()).wrap());
+                        }
+                    }
                 } else if account.home.is_some() {
                     ui.weak("Compte Claude");
                 }

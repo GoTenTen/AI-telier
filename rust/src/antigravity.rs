@@ -39,6 +39,45 @@ pub fn models(agy: &str) -> Vec<Value> {
     parse_models(&String::from_utf8_lossy(&done.stdout))
 }
 
+/// What `agy update` ends on, without its colours and signs:
+/// "✓ You are already on the latest version." gives "You are already on the latest version.".
+pub fn update_answer(out: &str, err: &str) -> String {
+    let plain = |text: &str| -> Vec<String> {
+        let mut clean = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                // An escape: up to its final letter.
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else if c == '\r' {
+                clean.push('\n');
+            } else {
+                clean.push(c);
+            }
+        }
+        clean.lines()
+            .map(|line| line.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let lines = [plain(out), plain(err)].concat();
+    lines.last().cloned().unwrap_or_default()
+}
+
+/// Brings Antigravity CLI up to date, without a window: Ok with what it said, or why not.
+pub fn update(agy: &str) -> Result<String, String> {
+    if !Path::new(agy).is_file() {
+        return Err("Antigravity n'est pas installé.".to_owned());
+    }
+    let done = quiet(agy).arg("update").stdin(Stdio::null()).output().map_err(|error| error.to_string())?;
+    let said = update_answer(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr));
+    if done.status.success() { Ok(said) } else { Err(if said.is_empty() { format!("code {}", done.status.code().unwrap_or(-1)) } else { said }) }
+}
+
 /// One line of `agy -p /usage`: "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-13T22:55:33Z".
 /// It says what remains; the window shows what is used, as it does for Claude.
 pub fn parse_usage(text: &str) -> Vec<Value> {
@@ -113,6 +152,19 @@ mod tests {
 
     fn command(line: &str) -> Value {
         json!({"toolCall": {"name": "run_command", "args": {"CommandLine": line}}})
+    }
+
+    #[test]
+    fn what_an_update_said() {
+        assert_eq!(update_answer("\u{27f3} Checking for updates... (current version 1.5.3)\n\u{2713} You are already on the latest version.\n", ""), "You are already on the latest version.");
+        assert_eq!(update_answer("\x1b[32m\u{2713} Updated to 1.6.0\x1b[0m\r\n", ""), "Updated to 1.6.0");
+        assert_eq!(update_answer("Checking...\n", "\u{2717} could not reach the server\n"), "could not reach the server", "its error comes last");
+        assert_eq!(update_answer("", ""), "");
+    }
+
+    #[test]
+    fn no_update_without_the_program() {
+        assert!(update("C:/nowhere/agy.exe").is_err());
     }
 
     #[test]
