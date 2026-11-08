@@ -114,6 +114,10 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     donne toujours un titre à ses agents et les lance à la file indienne :
     un par fonctionnalité, le suivant quand le précédent est relu et
     fusionné.
+  - **Sub agents Claude** : le chef peut lancer lui-même une session Claude Code
+    en parallèle, dans son panneau, sa copie et sa branche (tu valides chaque
+    lancement). Ce n'est pas un super agent : elle compte sur ton forfait Claude
+    et envoie son compte rendu au chef.
   - **En cours** : tout ce qui tourne ; un clic amène le panneau à l'écran.
     Le nombre de sessions qui t'attendent s'affiche sur l'onglet.
 - **Projets** :

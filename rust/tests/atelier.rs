@@ -150,7 +150,7 @@ impl World {
     }
 
     fn mcp(&self, task: Option<&str>) -> Mcp {
-        Mcp { port: self.port, task: task.map(str::to_owned), mission: false, chief: false }
+        Mcp { port: self.port, task: task.map(str::to_owned), mission: false, chief: false, subagent: false }
     }
 }
 
@@ -403,8 +403,8 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     let brief = first[first.iter().position(|a| *a == "--append-system-prompt").unwrap() + 1];
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
-    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 1, "these tools only: {allowed}");
-    assert!(!allowed.contains("start_mission"), "the player allows that one: {allowed}");
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 2, "these tools only: {allowed}");
+    assert!(!allowed.contains("start_mission") && !allowed.contains("start_subagent"), "the player allows those: {allowed}");
     assert!(allowed.contains("mcp__atelier__wait_agent"));
     let tools_file = first[first.iter().position(|a| *a == "--mcp-config").unwrap() + 1];
     let tools: Value = serde_json::from_str(&fs::read_to_string(tools_file).unwrap()).unwrap();
@@ -1078,21 +1078,24 @@ fn a_chief_opened_later_still_hears_of_it() {
 fn the_tools_are_shared_out_by_role() {
     use atelier::mcp::Mcp;
     let names = |mcp: Mcp| mcp.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let chief = names(Mcp { port: 1, task: None, mission: false, chief: false });
+    let chief = names(Mcp { port: 1, task: None, mission: false, chief: false, subagent: false });
     assert!(chief.contains(&"answer_request".to_owned()) && chief.contains(&"list_requests".to_owned()) && !chief.contains(&"ask_chief".to_owned()));
-    let mission = names(Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false });
+    let mission = names(Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false, subagent: false });
     assert!(mission.contains(&"ask_chief".to_owned()) && !mission.contains(&"answer_request".to_owned()));
-    let plain = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false });
+    let plain = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false, subagent: false });
     assert!(!plain.contains(&"ask_chief".to_owned()) && !plain.contains(&"answer_request".to_owned()));
-    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false };
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: true, chief: false, subagent: false };
     assert!(mcp.run_tool("answer_request", &json!({"id": "x", "approve": true}))["error"].as_str().unwrap().contains("unknown"), "a mission never answers itself");
     assert!(mcp.run_tool("start_mission", &json!({"mission": "x"}))["error"].as_str().unwrap().contains("unknown"), "nor starts another");
-    let task_as_chief = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: true });
+    let task_as_chief = names(Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: true, subagent: false });
     for name in atelier::mcp::CHIEF_TOOLS {
         assert!(task_as_chief.iter().any(|n| n == name), "{name}");
     }
     assert!(!task_as_chief.iter().any(|n| n == "ask_chief" || n == "start_task"));
-    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false };
+    assert!(task_as_chief.iter().any(|n| n == "start_subagent"), "the chief a player picks can start one too");
+    assert!(chief.iter().any(|n| n == "start_subagent"));
+    assert!(!mission.iter().any(|n| n == "start_subagent") && !plain.iter().any(|n| n == "start_subagent"));
+    let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false, subagent: false };
     assert!(mcp.run_tool("ask_chief", &json!({"command": "ls"}))["error"].as_str().unwrap().contains("unknown"));
 }
 
@@ -1102,8 +1105,8 @@ fn ask_chief_over_the_real_tools_waits_for_the_answer() {
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     let mission = a_mission(&world);
     let task = mission["id"].as_str().unwrap().to_owned();
-    let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true, chief: false };
-    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false };
+    let mcp = atelier::mcp::Mcp { port: world.port, task: Some(task.clone()), mission: true, chief: false, subagent: false };
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false, subagent: false };
 
     // Nobody answers: it comes back, saying so, and asking again goes on with the same request.
     let clock = std::cell::Cell::new(0.0);
@@ -1286,6 +1289,94 @@ fn a_mission_reports_to_its_chief_and_a_chief_to_its_mission() {
 }
 
 #[test]
+fn a_chief_starts_a_claude_sub_agent_that_reports_back() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    branch_with_file(&world, "army", "army.txt");
+    world.atelier.change_setting("account", "antigravity").unwrap();
+    let chief_terminal = world.atelier.open_free_session("claude").unwrap();
+    let chief_runs = world.wait_cli_runs(1);
+    let chief_allows = chief_runs[0]["argv"].to_string();
+    assert!(!chief_allows.contains("start_subagent") && !chief_allows.contains("start_mission"), "the player allows those: {chief_allows}");
+
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false, subagent: false };
+    let started = chief.run_tool("start_subagent", &json!({"task": "Write the shop", "project": "Demo", "from_branch": "army"}));
+    assert_eq!(started["account"], "claude", "Claude, whichever account new tasks use: {started}");
+    assert_eq!(started["subagent"], true);
+    assert_eq!(started["super"], false);
+    assert_eq!(started["base_branch"], "army");
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert!(branches(&world.repo).contains(started["branch"].as_str().unwrap()));
+    assert_eq!(world.atelier.supers_running(), 0, "not a super agent: its limit does not count it");
+
+    let runs = world.wait_cli_runs(2);
+    let argv = runs[1]["argv"].as_array().unwrap();
+    let after = |flag: &str| argv[argv.iter().position(|a| a == flag).unwrap() + 1].as_str().unwrap().to_owned();
+    let tools = fs::read_to_string(after("--mcp-config")).unwrap();
+    assert!(tools.contains("--subagent") && !tools.contains("--chief"), "{tools}");
+    let allowed = after("--allowedTools");
+    assert!(allowed.contains("mcp__atelier__tell_chief") && allowed.contains("mcp__atelier__wait_agent"), "{allowed}");
+    assert!(!allowed.contains("answer_request") && !allowed.contains("start_"), "{allowed}");
+    let brief = after("--append-system-prompt");
+    assert!(brief.contains("Claude sub agent") && brief.contains("tell_chief"), "{brief}");
+    assert!(!brief.contains("start_mission("), "{brief}");
+    assert!(runs[1]["argv"].to_string().contains("Write the shop"));
+
+    // Its tools: the local agents and a way to report, nothing to start more.
+    let its = atelier::mcp::Mcp { port: world.port, task: Some(id.clone()), mission: false, chief: false, subagent: true };
+    let names: Vec<String> = its.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+    assert!(names.contains(&"tell_chief".to_owned()) && names.contains(&"spawn_agent".to_owned()), "{names:?}");
+    for name in ["start_subagent", "start_mission", "start_task", "answer_request", "ask_chief", "tell_mission"] {
+        assert!(!names.iter().any(|n| n == name), "{name}");
+        assert!(its.run_tool(name, &json!({"task": "x", "mission": "x", "id": "x", "command": "x"}))["error"].as_str().unwrap().contains("unknown"), "{name}");
+    }
+
+    // Never a chief, even when the chief goes away.
+    assert_eq!(world.atelier.chief_candidates().len(), 1);
+    assert_eq!(world.atelier.state()["chief_id"], chief_terminal.id.as_str());
+
+    // Its report reaches the chief, and the chief reaches it.
+    let told = its.run_tool("tell_chief", &json!({"message": "Shop done"}));
+    assert_eq!(told["told"], true, "{told}");
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = fs::read_to_string(&typed).unwrap_or_default();
+        if text.contains("Shop done") { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(text.contains("Message du sub agent") && text.contains("Shop done") && text.contains(started["branch"].as_str().unwrap()), "{text:?}");
+    assert!(chief.run_tool("mission_screen", &json!({"id": id})).get("screen").is_some());
+    assert_eq!(chief.run_tool("tell_mission", &json!({"id": id, "message": "Next step"}))["ok"], true);
+    assert!(world.atelier.ask_chief(&id, "git status", "x").is_err(), "it has no way to ask for commands");
+
+    world.atelier.close_terminal(&chief_terminal.id);
+    assert_eq!(world.atelier.state()["chief"], false, "only a sub agent left: no chief");
+    assert_eq!(its.run_tool("tell_chief", &json!({"message": "Later"}))["told"], false);
+
+    // Picked up again, it is still a sub agent.
+    world.atelier.close_terminal(started["terminal"].as_str().unwrap());
+    world.atelier.resume_task(&id).unwrap();
+    let again = world.wait_cli_runs(3);
+    let argv = again[2]["argv"].as_array().unwrap();
+    let tools = fs::read_to_string(argv[argv.iter().position(|a| a == "--mcp-config").unwrap() + 1].as_str().unwrap()).unwrap();
+    assert!(tools.contains("--subagent") && !tools.contains("--chief"), "{tools}");
+    assert_eq!(world.atelier.state()["chief"], false);
+}
+
+#[test]
+fn a_sub_agent_uses_the_second_claude_account_when_that_is_the_usual_one() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let second = world.atelier.add_account("Claude bis", "claude").unwrap();
+    world.atelier.change_setting("account", &second.id).unwrap();
+    let started = world.atelier.start_subagent("Go", Some("Demo"), None).unwrap();
+    assert_eq!(started["account"], second.id.as_str());
+    assert!(world.atelier.start_subagent("  ", Some("Demo"), None).is_err(), "a task is needed");
+    assert!(world.atelier.start_subagent("Go", Some("Demo"), Some("no-such-branch")).is_err());
+}
+
+#[test]
 fn the_chief_is_a_free_session_a_claude_task_or_the_one_chosen() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
@@ -1317,7 +1408,7 @@ fn the_chiefs_tools_work_over_the_real_route() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
     branch_with_file(&world, "army", "army.txt");
-    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false };
+    let chief = atelier::mcp::Mcp { port: world.port, task: None, mission: false, chief: false, subagent: false };
     assert!(chief.run_tool("list_branches", &json!({"project": "Demo"})).to_string().contains("army"));
     let started = chief.run_tool("start_mission", &json!({"mission": "Go", "project": "Demo", "from_branch": "army"}));
     assert_eq!(started["base_branch"], "army", "{started}");
@@ -1325,7 +1416,7 @@ fn the_chiefs_tools_work_over_the_real_route() {
     first_message(&world);
     assert!(!chief.run_tool("mission_screen", &json!({"id": id}))["screen"].as_str().unwrap().trim().is_empty());
     assert_eq!(chief.run_tool("tell_mission", &json!({"id": id, "message": "Next"}))["ok"], true);
-    let mission = atelier::mcp::Mcp { port: world.port, task: Some(id), mission: true, chief: false };
+    let mission = atelier::mcp::Mcp { port: world.port, task: Some(id), mission: true, chief: false, subagent: false };
     assert_eq!(mission.run_tool("tell_chief", &json!({"message": "Done"}))["told"], false);
 }
 
@@ -1519,6 +1610,7 @@ fn a_mission_can_run_in_claude_under_the_same_guard() {
     assert_eq!(mission["super"], true);
     assert_eq!(mission["account"], "claude");
     assert_eq!(world.atelier.supers_running(), 1, "it counts like any super agent");
+    assert!(world.atelier.chief_candidates().is_empty(), "a Claude session, but a mission is never a chief");
 
     let runs = world.wait_cli_runs(1);
     let argv: Vec<String> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();

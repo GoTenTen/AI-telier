@@ -18,7 +18,7 @@ pub const AGENT_TOOLS: [&str; 7] =
     ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
 /// What a chief has, besides the local agents.
-pub const CHIEF_TOOLS: [&str; 8] = ["start_mission", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request"];
+pub const CHIEF_TOOLS: [&str; 9] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request"];
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 2] = ["ask_chief", "tell_chief"];
 const WAITING: [&str; 2] = ["queued", "running"];
@@ -78,10 +78,16 @@ fn all_tools() -> Vec<Value> {
                    "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
                    "required": ["mission"]}}),
+        json!({"name": "start_subagent",
+               "description": "Start a Claude sub agent: a Claude Code session of its own (not an Antigravity super agent), using the user's Claude quota, on one task, in its own working copy and branch (atelier/<id>), in a new panel, while you go on working. Runs in parallel with the others; give each different files. It reports to you when it is done. Returns its id and branch.",
+               "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": "the files, the expected result, what not to touch, how to check it"},
+                   "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
+                   "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
+                   "required": ["task"]}}),
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
-        json!({"name": "mission_screen", "description": "What a super agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
-        json!({"name": "tell_mission", "description": "Write a message to a running super agent, in its session: an answer, a correction, the next step.",
+        json!({"name": "mission_screen", "description": "What a super agent or a Claude sub agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
+        json!({"name": "tell_mission", "description": "Write a message to a running super agent or Claude sub agent, in its session: an answer, a correction, the next step.",
                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "message": {"type": "string"}}, "required": ["id", "message"]}}),
         json!({"name": "list_requests", "description": "The requests from super agents waiting for your answer.",
                "inputSchema": {"type": "object", "properties": {}}}),
@@ -98,14 +104,15 @@ pub struct Mcp {
     pub task: Option<String>,
     pub mission: bool,
     pub chief: bool,
+    pub subagent: bool,
 }
 
 impl Mcp {
-    /// Who gets what: a free session is a chief, a Claude task can be one, a mission asks.
+    /// Who gets what: a free session is a chief, a Claude task can be one, a mission asks, a sub agent reports.
     fn allowed(&self, name: &str) -> bool {
         match &self.task {
             None => !MISSION_TOOLS.contains(&name),
-            Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && MISSION_TOOLS.contains(&name)) || (self.chief && CHIEF_TOOLS.contains(&name)),
+            Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && MISSION_TOOLS.contains(&name)) || (self.chief && CHIEF_TOOLS.contains(&name)) || (self.subagent && name == "tell_chief"),
         }
     }
 
@@ -212,6 +219,7 @@ impl Mcp {
                 None => json!({"error": format!("unknown tool: {name}")}),
             },
             "start_mission" => self.call("/api/missions", Some(json!({"mission": args["mission"], "from_branch": args["from_branch"], "project": args["project"]}))),
+            "start_subagent" => self.call("/api/subagents", Some(json!({"task": args["task"], "from_branch": args["from_branch"], "project": args["project"]}))),
             "list_branches" => self.call("/api/branches", Some(json!({"project": args["project"]}))),
             "mission_screen" => self.call(&format!("/api/mission/{id}/screen"), None),
             "tell_mission" => self.call(&format!("/api/mission/{id}/message"), Some(json!({"message": args["message"]}))),
@@ -244,7 +252,7 @@ impl Mcp {
     }
 }
 
-/// `Ai-telier.exe --mcp [--port N] [--task id] [--mission] [--chief]`: speaks over stdin and stdout until they close.
+/// `Ai-telier.exe --mcp [--port N] [--task id] [--mission] [--chief] [--subagent]`: speaks over stdin and stdout until they close.
 pub fn main(args: &[String]) {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).cloned();
     let mcp = Mcp {
@@ -252,6 +260,7 @@ pub fn main(args: &[String]) {
         task: value_of("--task"),
         mission: args.iter().any(|a| a == "--mission"),
         chief: args.iter().any(|a| a == "--chief"),
+        subagent: args.iter().any(|a| a == "--subagent"),
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -277,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_protocol() {
-        let mcp = Mcp { port: 1, task: None, mission: false, chief: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false };
         let tool = |_: &str, _: &Value| json!({"id": "x1"});
         let init = mcp.handle(&json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &tool).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "atelier");
@@ -296,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_task_gets_the_local_agents_only() {
-        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false };
+        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false, subagent: false };
         let tools = mcp.tools();
         assert_eq!(tools.len(), AGENT_TOOLS.len());
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
@@ -309,7 +318,7 @@ mod tests {
 
     #[test]
     fn the_atelier_down_is_reported() {
-        let mcp = Mcp { port: 1, task: None, mission: false, chief: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false };
         assert!(mcp.run_tool("list_agents", &json!({}))["error"].as_str().unwrap().contains("not running"));
     }
 
@@ -328,7 +337,7 @@ mod tests {
     #[test]
     fn wait_agent_polls_until_the_end_and_caps_the_wait() {
         let (port, asked) = fake_atelier(vec!["queued", "running", "running", "stopped"]);
-        let mcp = Mcp { port, task: None, mission: false, chief: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false };
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |seconds: f64| time.set(time.get() + seconds));
         let view = mcp.wait_agent("a1", Some(&json!(5)), 3.0, &clock, &sleep);
@@ -337,7 +346,7 @@ mod tests {
         assert!(asked.lock().unwrap().iter().all(|path| path == "/api/agent/a1/status"));
 
         let (port, _) = fake_atelier(vec![]);
-        let mcp = Mcp { port, task: None, mission: false, chief: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false };
         let polls = RefCell::new(0);
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |_: f64| { *polls.borrow_mut() += 1; time.set(time.get() + 120.0); });

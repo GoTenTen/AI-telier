@@ -77,6 +77,16 @@ ce soit dessus. En bref : rien ne va dans `main` sans que le joueur dise
 commits en anglais, à l'impératif, terminés par la ligne Co-Authored-By ;
 toute question de gameplay se pose au joueur avant de coder.
 
+## Les sub agents Claude
+
+Un sub agent Claude n'est pas un super agent : c'est une session Claude Code à part,
+sur le forfait Claude du joueur, dans son panneau, sa copie et sa branche.
+`start_subagent(task, from_branch)` en lance un pendant que tu continues (le joueur
+valide). Donne à chacun des fichiers différents. Son compte rendu final arrive dans une
+ligne `[Ai-telier] Message` ; `mission_screen` et `tell_mission` marchent aussi sur lui.
+Relis sa branche avec `task_diff` avant de rendre compte au joueur. Il ne peut pas
+lancer d'autres agents Claude ni de super agents.
+
 ## Les super agents
 
 Une mission est une session d'IA dans sa copie et sa branche : Antigravity (sur le
