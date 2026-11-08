@@ -8,6 +8,8 @@
 > vrai essai de bout en bout : `cargo test --test real -- --ignored --nocapture`.
 > Ses données sont dans `.atelierpp` du profil ; au premier lancement elle
 > reprend les projets et les tâches de la version Python.
+>
+> **Installer sur un autre PC, à la main : voir [INSTALL.md](INSTALL.md).**
 
 Des agents locaux (OpenCode avec le modèle Bonsai 2 27B, sur ta carte
 graphique) qui travaillent sur un projet, chacun dans sa copie et sa
