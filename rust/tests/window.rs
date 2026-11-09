@@ -16,6 +16,13 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
+/// The finished lines of a log the fakes are still writing: one caught halfway
+/// through a line would otherwise fail the test at random.
+fn json_lines(path: impl AsRef<std::path::Path>) -> Vec<Value> {
+    fs::read_to_string(path).unwrap_or_default().split_inclusive('\n')
+        .filter(|line| line.ends_with('\n')).map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -78,7 +85,7 @@ impl World {
     }
 
     fn cli_runs(&self) -> Vec<Value> {
-        fs::read_to_string(&self.cli_log).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        json_lines(&self.cli_log)
     }
 }
 

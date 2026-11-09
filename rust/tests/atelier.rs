@@ -20,6 +20,13 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The finished lines of a log the fakes are still writing: one caught halfway
+/// through a line would otherwise fail the test at random.
+fn json_lines(path: impl AsRef<Path>) -> Vec<Value> {
+    fs::read_to_string(path).unwrap_or_default().split_inclusive('\n')
+        .filter(|line| line.ends_with('\n')).map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
 fn example(name: &str) -> PathBuf {
     let test_exe = std::env::current_exe().unwrap(); // target/debug/deps/atelier-xxx.exe
     test_exe.parent().unwrap().parent().unwrap().join("examples").join(format!("{name}.exe"))
@@ -107,12 +114,11 @@ impl World {
     }
 
     fn calls(&self) -> Vec<Value> {
-        fs::read_to_string(format!("{}.calls", self.scenario.display())).unwrap_or_default()
-            .lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        json_lines(format!("{}.calls", self.scenario.display()))
     }
 
     fn cli_runs(&self) -> Vec<Value> {
-        fs::read_to_string(&self.cli_log).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        json_lines(&self.cli_log)
     }
 
     fn wait_cli_runs(&self, count: usize) -> Vec<Value> {
