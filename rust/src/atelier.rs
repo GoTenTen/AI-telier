@@ -1179,7 +1179,11 @@ impl Atelier {
                 if !terminal.alive() {
                     return Err("cette session s'est fermée pendant la dictée".to_owned());
                 }
-                *atelier.dictated.lock().unwrap() = Some((terminal.id.clone(), text)); // for the session's bar: nothing is sent
+                // Into the session's own input line, on one line and not sent: the
+                // player reads it there and edits it with all the program offers.
+                let line = console_block(&text).split_whitespace().collect::<Vec<_>>().join(" ");
+                crate::view::paste(&terminal, &line);
+                *atelier.dictated.lock().unwrap() = Some((terminal.id.clone(), line));
                 Ok(())
             });
             *atelier.dictation_problem.lock().unwrap() = written.err();
@@ -1229,12 +1233,12 @@ impl Atelier {
         terminal.map(|t| json!({"screen": t.screen_text()})).ok_or_else(|| Problem::Bad(format!("unknown terminal: {id}")))
     }
 
-    /// What was just dictated, and for which session.
+    /// What was just dictated into which session: the window gives it the keyboard.
     pub fn take_dictated(&self) -> Option<(String, String)> {
         self.dictated.lock().unwrap().take()
     }
 
-    /// Sends what the player wrote in a session's bar, as if typed at its prompt. With
+    /// Sends a text to a session, as if typed at its prompt and sent. With
     /// nothing written, Enter alone: what is already at the prompt goes, or a menu answers.
     pub fn send_text(&self, terminal: &Arc<Terminal>, text: &str) {
         let text = console_block(text);

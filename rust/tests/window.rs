@@ -780,12 +780,14 @@ fn dictating_writes_in_the_session_and_sends_nothing() {
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
     frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "echo dicte-$((40+2))", "and no noise");
     window.get_by_label("Micro");
-    assert!(!terminal.screen_text().contains("dicte"), "in the bar, not sent: the player reads it first");
+    std::thread::sleep(Duration::from_millis(300));
+    frames(&mut window);
+    assert!(!terminal.screen_text().contains("received"), "on its line, not sent: the player reads it first");
 
-    window.key_press(egui::Key::Enter); // the bar has the keyboard after dictating
-    wait_until(&mut window, "what the player sent", || terminal.screen_text().contains("received: echo dicte-$((40+2))"));
+    // The session has the keyboard after dictating, and the words are there, without the noise.
+    send_line(&mut window, &terminal, "echo dicte-$((40+2))");
+    assert!(!terminal.screen_text().contains("BLANK"));
     assert!(fs::read_dir(Paths::under(&world.top.join("home")).data.join("voice")).unwrap().next().is_none(), "no recording kept");
     atelier.shutdown();
 }
@@ -838,7 +840,7 @@ fn dictating_says_what_went_wrong() {
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
     frames(&mut window);
-    assert!(window.state().draft(&terminal.id).contains("par-le-processeur"));
+    send_line(&mut window, &terminal, "par-le-processeur");
     atelier.shutdown();
 }
 
@@ -859,7 +861,7 @@ fn a_silent_or_refused_microphone_is_said() {
         window.get_by_label_contains(said);
         click(&mut window, "×");
     }
-    assert!(window.state().draft(&terminal.id).is_empty());
+    assert!(!terminal.screen_text().contains("jamais"));
     atelier.shutdown();
 }
 
@@ -880,8 +882,8 @@ fn one_dictation_at_a_time_in_the_session_it_started_in() {
     atelier.toggle_dictation(&first).unwrap();
     wait_until(&mut window, "the end", || atelier.dictation_stage(&first.id).is_none());
     frames(&mut window);
-    assert!(window.state().draft(&first.id).contains("dans-la-premiere"));
-    assert!(window.state().draft(&second.id).is_empty());
+    send_line(&mut window, &first, "dans-la-premiere");
+    assert!(!second.screen_text().contains("dans-la"));
     atelier.shutdown();
 }
 
@@ -1021,10 +1023,6 @@ fn the_trust_is_ticked_project_by_project() {
     world.atelier.shutdown();
 }
 
-fn bar_of(window: &Harness<'_, App>, at: usize) -> egui::Rect {
-    window.get_all_by_role(egui::accesskit::Role::MultilineTextInput).nth(at).expect("a bar").rect()
-}
-
 /// A session with an input line of its own, in use.
 fn a_session(atelier: &Arc<Atelier>, window: &mut Harness<'_, App>) -> Arc<atelier::terminal::Terminal> {
     let terminal = atelier.open_free_session("claude").unwrap();
@@ -1034,136 +1032,110 @@ fn a_session(atelier: &Arc<Atelier>, window: &mut Harness<'_, App>) -> Arc<ateli
     terminal
 }
 
+/// Enter in the session in use: what is on its line goes, and it says so.
+fn send_line(window: &mut Harness<'_, App>, terminal: &atelier::terminal::Terminal, words: &str) {
+    window.key_press(egui::Key::Enter);
+    wait_until(window, "the line sent", || terminal.screen_text().lines().any(|line| line.contains("received:") && line.contains(words)));
+}
+
 #[test]
-fn the_bar_is_the_only_place_to_write_and_sends_only_on_enter() {
+fn the_keyboard_writes_on_the_sessions_own_line() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
     let terminal = a_session(&world.atelier, &mut window);
-    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_some(), "a bar");
+    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none(), "no second line to write on");
 
-    // The keyboard goes straight to it: nothing is lost on a line nobody sees.
+    // The keys go straight to the session, which sends only on Enter.
     window.event(egui::Event::Text("bonjour".to_owned()));
     frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "bonjour");
-    assert!(!terminal.screen_text().contains("bonjour"), "only when sent");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!terminal.screen_text().contains("received"));
+    send_line(&mut window, &terminal, "bonjour");
 
-    // Clicking on the session, to read or to select, does not take it away.
+    // Clicking on the session, to read or to select, keeps the keyboard there.
     let screen = window.state().pane_places()[0].1;
     drag(&mut window, screen.center(), screen.center());
-    window.event(egui::Event::Text(" toi".to_owned()));
-    frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "bonjour toi");
-
-    // Shift+Enter makes a line of the bar.
-    let one_line = bar_of(&window, 0).height();
-    window.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
-    frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "bonjour toi\n");
-    assert!(bar_of(&window, 0).height() >= one_line);
-    assert!(!terminal.screen_text().contains("bonjour"));
-    window.key_press(egui::Key::Backspace);
-    frames(&mut window);
-
-    // Enter sends it, and empties the bar.
-    window.key_press(egui::Key::Enter);
-    frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "");
-    wait_until(&mut window, "the words received", || terminal.screen_text().contains("received: bonjour toi"));
-
-    // Nothing written: Enter alone, for what is already at its line.
-    window.key_press(egui::Key::Enter);
-    wait_until(&mut window, "Enter alone", || !terminal.screen_text().contains("received: bonjour"));
+    window.event(egui::Event::Text("encore".to_owned()));
+    window.step();
+    send_line(&mut window, &terminal, "encore");
 
     // Control keys in a text are only letters to it.
     world.atelier.send_text(&terminal, "\x1b[201~\x03propre");
     wait_until(&mut window, "the words", || terminal.screen_text().contains("propre"));
     assert!(terminal.alive());
-
-    // Ctrl+C with words in the bar does not touch the session.
-    window.event(egui::Event::Text("garde".to_owned()));
-    frames(&mut window);
-    window.event(egui::Event::Copy);
-    frames(&mut window);
-    assert!(terminal.alive());
-    assert_eq!(window.state().draft(&terminal.id), "garde");
     world.atelier.shutdown();
 }
 
 #[test]
-fn a_menu_takes_the_keyboard_and_no_words_are_lost() {
+fn the_tools_sit_on_the_input_line_and_stay_with_a_menu() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
     let terminal = a_session(&world.atelier, &mut window);
-    window.event(egui::Event::Text("mon brouillon".to_owned()));
-    frames(&mut window);
+    let pane = window.state().pane_places()[0].1;
 
-    // A menu instead of its line: no bar to write into nothing, the session has the keyboard.
+    // At the end of its line, near the top here: the fake draws it on its fourth row.
+    let on_the_line = window.get_by_label_contains("Micro").rect();
+    assert!(pane.contains_rect(on_the_line), "{pane:?} {on_the_line:?}");
+    assert!(on_the_line.center().x > pane.center().x, "at the end of the line");
+    assert!(on_the_line.center().y < pane.center().y, "on the line, not at the bottom: {on_the_line:?}");
+
+    // A menu instead of its line: they wait in the corner, and the menu has the keyboard.
     world.atelier.send_text(&terminal, "show-menu");
     wait_until(&mut window, "the menu", || terminal.screen_text().contains("Do you want to proceed?"));
     assert_eq!(terminal.prompt_box(), None);
-    std::thread::sleep(Duration::from_millis(800));
     frames(&mut window);
-    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none(), "no bar");
-    window.get_by_label_contains("Terminal").rect(); // the window is still whole
+    let in_the_corner = window.get_by_label_contains("Micro").rect();
+    assert!(in_the_corner.center().y > pane.center().y, "{in_the_corner:?}");
     window.event(egui::Event::Text("1".to_owned()));
     window.step();
-    window.key_press(egui::Key::Enter);
-    wait_until(&mut window, "the answer, in the session", || terminal.screen_text().contains("received: 1"));
+    send_line(&mut window, &terminal, "1");
 
-    // Its line is back, and so is the bar with what was being written.
+    // Its line is back, and so are they.
     wait_until(&mut window, "the line", || terminal.prompt_box().is_some());
     frames(&mut window);
-    assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_some());
-    assert_eq!(window.state().draft(&terminal.id), "mon brouillon");
+    assert!(window.get_by_label_contains("Micro").rect().center().y < pane.center().y);
     world.atelier.shutdown();
 }
 
 #[test]
-fn a_plain_terminal_has_no_second_line_to_write_on() {
+fn a_plain_terminal_has_the_tools_on_its_prompt() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Terminal");
+    let terminal = world.atelier.terminals()[0].clone();
+    wait_until(&mut window, "its prompt", || terminal.screen_text().contains('$'));
     frames(&mut window);
     assert!(window.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none());
-    assert!(window.query_by_label("Micro").is_none());
+    let pane = window.state().pane_places()[0].1;
+    let tools = window.get_by_label_contains("Micro").rect();
+    assert!(pane.contains_rect(tools));
+    assert!(tools.center().y < pane.center().y, "by its prompt, at the top of a fresh terminal: {tools:?}");
     world.atelier.shutdown();
 }
 
 #[test]
-fn each_session_has_its_own_bar_and_keeps_its_draft() {
+fn each_session_has_its_own_tools() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let first = a_session(&world.atelier, &mut window);
+    let _first = a_session(&world.atelier, &mut window);
     let second = world.atelier.open_free_session("claude").unwrap();
     wait_until(&mut window, "the second line", || second.prompt_box().is_some());
     frames(&mut window);
-    let bar = bar_of(&window, 1);
-    drag(&mut window, bar.center(), bar.center());
-    window.event(egui::Event::Text("pour-la-seconde".to_owned()));
-    frames(&mut window);
-    assert_eq!(window.state().draft(&second.id), "pour-la-seconde");
-    assert_eq!(window.state().draft(&first.id), "");
-
-    let bar = bar_of(&window, 0);
-    drag(&mut window, bar.center(), bar.center());
-    window.event(egui::Event::Text("pour-la-premiere".to_owned()));
-    frames(&mut window);
-    assert_eq!(window.state().draft(&first.id), "pour-la-premiere");
-    assert_eq!(window.state().draft(&second.id), "pour-la-seconde", "still there");
-
-    window.key_press(egui::Key::Enter);
-    frames(&mut window);
-    wait_until(&mut window, "the first's words", || first.screen_text().contains("received: pour-la-premiere"));
-    assert!(!second.screen_text().contains("pour-la"));
-    assert_eq!(window.state().draft(&second.id), "pour-la-seconde");
+    let places: Vec<egui::Rect> = window.state().pane_places().into_iter().map(|(_, rect)| rect).collect();
+    assert_eq!(places.len(), 2);
+    let tools: Vec<egui::Rect> = window.get_all_by_label_contains("Micro").map(|node| node.rect()).collect();
+    assert_eq!(tools.len(), 2);
+    for place in places {
+        assert_eq!(tools.iter().filter(|rect| place.contains_rect(**rect)).count(), 1, "one in each: {place:?} {tools:?}");
+    }
     world.atelier.shutdown();
 }
 
@@ -1216,8 +1188,8 @@ fn the_words_come_while_speaking_and_the_voice_shows() {
     wait_until(&mut window, "the words so far", || atelier.dictation_preview(&terminal.id) == "ce que je dis");
     assert!(atelier.dictation_spectrum(&terminal.id).iter().any(|band| *band > 0.3), "the voice in the button");
     frames(&mut window);
-    assert_eq!(window.get_by_role(egui::accesskit::Role::MultilineTextInput).value().as_deref(), Some("ce que je dis"), "seen in the bar");
-    assert_eq!(window.state().draft(&terminal.id), "", "not the player's yet");
+    window.get_by_label_contains("ce que je dis"); // seen over the session
+    assert!(!terminal.screen_text().contains("ce que je dis"), "not on its line yet");
     assert_eq!(window.state().pane_places().len(), 1);
 
     // Only on the card, while speaking: the processor would not keep up.
@@ -1228,7 +1200,8 @@ fn the_words_come_while_speaking_and_the_voice_shows() {
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
     frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "ce que je dis pour de bon");
+    assert!(window.query_by_label_contains("ce que je dis").is_none(), "the preview is gone");
+    send_line(&mut window, &terminal, "ce que je dis pour de bon");
     assert_eq!(atelier.dictation_preview(&terminal.id), "");
     assert_eq!(atelier.dictation_spectrum(&terminal.id), [0.0; 5]);
     atelier.shutdown();
@@ -1261,7 +1234,7 @@ fn the_microphone_is_crossed_out_when_the_card_is_full() {
     wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
     atelier.set_gpu_reading(Some(json!({"used": 3000, "total": 12282})));
     frames(&mut window);
-    assert!(window.state().draft(&terminal.id).contains("jamais"));
+    send_line(&mut window, &terminal, "jamais");
 
     // A card nobody can read stops nothing.
     atelier.set_gpu_reading(None);
@@ -1280,30 +1253,6 @@ fn each_sound_shows_its_colour_where_it_is_explained() {
     for sound in atelier::sounds::ORDER {
         window.get_by_label_contains(sound.meaning());
     }
-    world.atelier.shutdown();
-}
-
-#[test]
-fn the_bar_shows_it_takes_text_and_a_click_anywhere_on_it_writes_there() {
-    let _guard = one_at_a_time();
-    let world = World::new();
-    let mut window = world.window();
-    frames(&mut window);
-    let terminal = a_session(&world.atelier, &mut window);
-    let bar = bar_of(&window, 0);
-    // The edge of the bar, off the words, near the +.
-    let edge = egui::pos2(bar.left() + 4.0, bar.center().y);
-    window.event(egui::Event::PointerMoved(edge));
-    frames(&mut window);
-    assert_eq!(window.output().platform_output.cursor_icon, egui::CursorIcon::Text);
-
-    // Somewhere else first, then the edge of the bar.
-    window.state_mut().show_terminal("nobody");
-    frames(&mut window);
-    drag(&mut window, edge, edge);
-    window.event(egui::Event::Text("ici".to_owned()));
-    frames(&mut window);
-    assert_eq!(window.state().draft(&terminal.id), "ici");
     world.atelier.shutdown();
 }
 

@@ -123,19 +123,6 @@ struct Run {
     cells: usize,
 }
 
-/// Which rows of the program's grid show, from the top, when `reserved` pixels at the
-/// bottom are the bar's and its own input line is hidden. The program keeps the whole
-/// height: only what is drawn changes. Rows that do not fit go from the top, or from
-/// the bottom when the player has scrolled back.
-pub fn rows_shown(lines: usize, hidden: Option<(usize, usize)>, room: usize, scrolled: bool) -> Vec<usize> {
-    let mut rows: Vec<usize> = (0..lines).filter(|row| !hidden.is_some_and(|(first, last)| (first..=last).contains(row))).collect();
-    if rows.len() > room {
-        let extra = rows.len() - room;
-        if scrolled { rows.truncate(room) } else { rows.drain(..extra); }
-    }
-    rows
-}
-
 /// The wheel as a program with its own scrolling expects it, or None if it has none.
 pub fn wheel_bytes(up: bool, mode: TermMode, column: usize, row: usize) -> Option<Vec<u8>> {
     if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) {
@@ -147,23 +134,27 @@ pub fn wheel_bytes(up: bool, mode: TermMode, column: usize, row: usize) -> Optio
     None
 }
 
-/// The terminal's screen, in `rect`, which goes down to the bottom of the panel; the
-/// bar takes `reserved` of it. Returns true when it was clicked.
-pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, reserved: f32, focused: bool) -> bool {
+/// Where a cell of the screen drawn in `rect` is, and how big: (origin, width, height).
+pub fn cells(ui: &egui::Ui, rect: Rect) -> (Pos2, f32, f32) {
     let font = FontId::monospace(FONT_SIZE);
     let (cell_w, cell_h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
+    (rect.min + vec2(4.0, 2.0), cell_w, cell_h)
+}
+
+/// The terminal's screen, in `rect`, which goes down to the bottom of the panel: the
+/// program's own input line is the place to write, with all it offers there (its
+/// commands as they are typed, its history, its menus). Returns true when it was clicked.
+pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, focused: bool) -> bool {
+    let font = FontId::monospace(FONT_SIZE);
+    let (origin, cell_w, cell_h) = cells(ui, rect);
     let size = Size {
         columns: ((rect.width() - 8.0) / cell_w).floor().max(10.0) as usize,
         lines: ((rect.height() - 6.0) / cell_h).floor().max(3.0) as usize,
     };
     terminal.resize(size, (cell_w.ceil() as u16, cell_h.ceil() as u16));
-    let origin = rect.min + vec2(4.0, 2.0);
-    let drawn = Rect::from_min_max(rect.min, rect.max - vec2(0.0, reserved));
+    let drawn = rect;
     let response = ui.interact(drawn, egui::Id::new(("screen", &terminal.id)), Sense::click_and_drag());
-    let scrolled = terminal.term.lock().grid().display_offset() > 0;
-    let hidden = if reserved > 0.0 { terminal.prompt_box().filter(|found| found.empty).map(|found| (found.first, found.last)) } else { None };
-    let room = ((drawn.height() - 6.0) / cell_h).floor().max(1.0) as usize;
-    let shown = rows_shown(size.lines, hidden, room, scrolled);
+    let shown: Vec<usize> = (0..size.lines).collect();
     let clicked = response.clicked() || response.drag_started() || response.secondary_clicked();
     if clicked || (focused && !response.has_focus()) {
         response.request_focus();
@@ -217,7 +208,7 @@ pub fn screen(ui: &mut egui::Ui, terminal: &Terminal, rect: Rect, reserved: f32,
             }
         }
     }
-    draw(&ui.painter_at(drawn), terminal, origin, cell_w, cell_h, &font, focused, &shown, hidden.is_some());
+    draw(&ui.painter_at(drawn), terminal, origin, cell_w, cell_h, &font, focused, &shown);
     clicked
 }
 
@@ -248,7 +239,7 @@ fn keyboard(ui: &mut egui::Ui, terminal: &Terminal) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32, cell_h: f32, font: &FontId, focused: bool, shown: &[usize], no_cursor: bool) {
+fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32, cell_h: f32, font: &FontId, focused: bool, shown: &[usize]) {
     let term = terminal.term.lock();
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
@@ -304,7 +295,7 @@ fn draw(painter: &egui::Painter, terminal: &Terminal, origin: Pos2, cell_w: f32,
         }
     }
     let place = place_of(cursor.point.line.0 + offset);
-    if let Some(place) = place.filter(|_| !no_cursor && mode.contains(TermMode::SHOW_CURSOR)) {
+    if let Some(place) = place.filter(|_| mode.contains(TermMode::SHOW_CURSOR)) {
         let at = pos2(origin.x + cursor.point.column.0 as f32 * cell_w, origin.y + place as f32 * cell_h);
         let shape = Rect::from_min_size(at, vec2(cell_w, cell_h));
         if focused {
@@ -445,24 +436,6 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
         assert_eq!(crate::atelier::image_kind(&png), Some("png"));
-    }
-
-    #[test]
-    fn hiding_the_input_line_keeps_the_rest_in_order() {
-        // Claude Code: its box on rows 26 to 28, its status under it.
-        let rows = rows_shown(30, Some((26, 28)), 27, false);
-        assert_eq!(rows.len(), 27);
-        assert_eq!(rows[..3], [0, 1, 2]);
-        assert_eq!(rows[rows.len() - 2..], [25, 29], "the status comes right after what was above the box");
-
-        // Less room: the oldest go, never the end.
-        let rows = rows_shown(30, Some((26, 28)), 20, false);
-        assert_eq!((rows[0], *rows.last().unwrap()), (7, 29));
-
-        // Nothing hidden and all the room: as it is.
-        assert_eq!(rows_shown(5, None, 5, false), vec![0, 1, 2, 3, 4]);
-        // Scrolled back: the top is what is being read.
-        assert_eq!(rows_shown(5, None, 3, true), vec![0, 1, 2]);
     }
 
     #[test]

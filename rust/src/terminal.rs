@@ -260,6 +260,16 @@ impl Terminal {
         find_prompt_box(&rows)
     }
 
+    /// The row of a shell's prompt: where its cursor is, while nothing full-screen
+    /// runs in it and the player has not scrolled back.
+    pub fn cursor_row(&self) -> Option<usize> {
+        let term = self.term.lock();
+        if term.grid().display_offset() != 0 || term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN) {
+            return None;
+        }
+        usize::try_from(term.grid().cursor.point.line.0).ok()
+    }
+
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
     }
