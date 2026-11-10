@@ -140,6 +140,11 @@ impl Projects {
         }
     }
 
+    /// Whether the Rojo serving this project is the one the Ai-telier started.
+    pub fn rojo_ours(&self, name: &str) -> bool {
+        self.ours(name)
+    }
+
     fn ours(&self, name: &str) -> bool {
         self.rojo.lock().unwrap().get_mut(name).is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }

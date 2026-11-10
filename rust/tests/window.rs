@@ -38,10 +38,21 @@ struct World {
     repo: PathBuf,
     atelier: Arc<Atelier>,
     cli_log: PathBuf,
+    /// Whether the fake Roblox Studio is open.
+    studio: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl World {
     fn new() -> Self {
+        Self::made(false)
+    }
+
+    /// Demo is a Roblox game, served by a stand-in for Rojo that just waits.
+    fn roblox() -> Self {
+        Self::made(true)
+    }
+
+    fn made(roblox: bool) -> Self {
         let top = std::env::temp_dir().join(format!("atelier-window-{}", random_id()));
         let repo = top.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -52,8 +63,12 @@ impl World {
         git(&["add", "-A"], &repo).unwrap();
         git(&["commit", "-q", "-m", "start"], &repo).unwrap();
         let paths = Paths::under(&top.join("home"));
-        let stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
-                            "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe"});
+        let mut stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
+                                "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe"});
+        if roblox {
+            stored["projects"]["Demo"]["serve"] = json!(["cmd.exe", "/c", "ping -n 120 127.0.0.1 >nul"]);
+        }
+        let studio = Arc::new(std::sync::atomic::AtomicBool::new(false));
         config::write(&paths.data.join("config.json"), &stored).unwrap();
         let cli_log = top.join("cli.jsonl");
         // SAFETY: these tests run one at a time (one_at_a_time).
@@ -62,7 +77,7 @@ impl World {
             opencode: Some(vec!["no-opencode-here".to_owned()]),
             helper: Some(Arc::new(|_: &str| Ok(String::new()))),
             rojo_answers: Arc::new(|| false),
-            studio_open: Arc::new(|| false),
+            studio_open: { let studio = studio.clone(); Arc::new(move || studio.load(std::sync::atomic::Ordering::SeqCst)) },
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
@@ -70,7 +85,7 @@ impl World {
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
         };
         let atelier = Atelier::new(paths, options);
-        Self { top, repo, atelier, cli_log }
+        Self { top, repo, atelier, cli_log, studio }
     }
 
     fn window(&self) -> Harness<'static, App> {
@@ -1388,4 +1403,109 @@ fn wait_until_ended(agent: &atelier::opencode::Agent) {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("the agent never ended");
+}
+
+#[test]
+fn the_tabs_fit_side_by_side_in_the_menu() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let names = ["Travail", "Projets", "Connexions", "Modèle", "Paramètres"];
+    // The tab of each name: on the row of the first one (a card has a "Modèle" too).
+    let row = window.get_by_label("Travail").rect().center().y;
+    let rects: Vec<egui::Rect> = names.iter().map(|name| {
+        window.get_all_by_label(name).map(|node| node.rect()).find(|rect| (rect.center().y - row).abs() < 0.5).unwrap_or_else(|| panic!("no tab {name}"))
+    }).collect();
+    for pair in rects.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() + 0.5, "in order, apart: {rects:?}");
+        assert!((pair[0].center().y - pair[1].center().y).abs() < 0.5, "one row: {rects:?}");
+    }
+    assert!(rects[4].right() < 300.0, "inside the menu: {rects:?}");
+    for (name, rect) in names.iter().zip(&rects) {
+        assert!(rect.width() > 40.0, "{name} has room: {rect:?}");
+    }
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_connexions_tab_shows_every_link() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the links", |w| w.query_by_label_contains("pas un jeu Roblox").is_some());
+    for name in ["Roblox Studio", "GitHub", "Claude Code", "Antigravity"] {
+        window.get_by_label(name);
+    }
+    assert!(window.query_by_label("Relier à Studio").is_none(), "not a game: nothing to link");
+    wait_for(&mut window, "GitHub read", |w| w.query_by_label_contains("pas de dépôt en ligne").is_some());
+
+    // A remote that answers: linked, once checked again.
+    let shared = world.top.join("shared.git");
+    git(&["init", "-q", "--bare", &shared.to_string_lossy()], &world.top).unwrap();
+    git(&["remote", "add", "origin", &shared.to_string_lossy()], &world.repo).unwrap();
+    click(&mut window, "Vérifier");
+    wait_for(&mut window, "GitHub linked", |w| w.query_by_label_contains("Relié à").is_some());
+    world.atelier.shutdown();
+}
+
+#[test]
+fn linking_a_game_shows_its_steps_until_studio_is_there() {
+    let _guard = one_at_a_time();
+    let world = World::roblox();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the game", |w| w.query_by_label("Relier à Studio").is_some());
+    window.get_by_label_contains("Pas relié");
+    click(&mut window, "Relier à Studio");
+
+    // Rojo starts at once; Studio is not open yet; the plugin's click is the player's.
+    window.get_by_label_contains("Connexion de Demo à Studio");
+    wait_for(&mut window, "Rojo", |w| w.query_by_label("Rojo démarré : fait").is_some());
+    window.get_by_label("Roblox Studio ouvert : en attente");
+    window.get_by_label("Studio relié au projet : à toi");
+    window.get_by_label_contains("Ouvre Roblox Studio");
+    window.get_by_label("1/3");
+    window.get_by_label("Continuer sans attendre");
+    assert!(window.query_by_label("C'est fait").is_none());
+
+    // Studio opens: the check comes, and the card says so.
+    world.studio.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for(&mut window, "Studio", |w| w.query_by_label("Roblox Studio ouvert : fait").is_some());
+    window.get_by_label("Demo est ouvert dans Studio");
+    window.get_by_label("2/3");
+    window.get_by_label("Studio relié au projet : à toi");
+    click(&mut window, "C'est fait");
+    assert!(window.query_by_label_contains("Mise en route").is_none(), "closed");
+    wait_for(&mut window, "linked", |w| w.query_by_label_contains("Relié : Rojo et Studio").is_some());
+    assert!(window.query_by_label("Relier à Studio").is_none(), "nothing more to do");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn launching_rojo_from_projects_shows_the_card_and_leads_back() {
+    let _guard = one_at_a_time();
+    let world = World::roblox();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Projets");
+    wait_for(&mut window, "Rojo's line", |w| w.query_by_label("Lancer").is_some());
+    click(&mut window, "Lancer");
+    window.get_by_label_contains("Connexion de Demo à Studio");
+    click(&mut window, "← Retour aux projets");
+    assert!(window.query_by_label_contains("Mise en route").is_none(), "closed");
+    wait_for(&mut window, "Rojo running", |w| w.query_by_label_contains("Rojo : en marche").is_some());
+
+    // Already running: nothing to show when the tab is opened.
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the links", |w| w.query_by_label_contains("Studio est fermé").is_some());
+    assert!(window.query_by_label_contains("Mise en route").is_none());
+    // And waiting without Studio: the card can be left at any time.
+    click(&mut window, "Relier à Studio");
+    click(&mut window, "Continuer sans attendre");
+    assert!(window.query_by_label_contains("Mise en route").is_none());
+    world.atelier.shutdown();
 }

@@ -380,6 +380,8 @@ pub struct Atelier {
     agy_usage: Mutex<Vec<Value>>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
     agy_update: Mutex<Value>,
+    /// Each project's GitHub as last read, and when: {project: (at, reading)}.
+    github: Mutex<HashMap<String, (f64, Value)>>,
     agy_models: Mutex<Vec<Value>>,
     reading_logins: AtomicBool,
     wake: Mutex<Wake>,
@@ -473,6 +475,7 @@ impl Atelier {
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
+                github: Mutex::new(HashMap::new()),
                 agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
@@ -2087,6 +2090,39 @@ impl Atelier {
             return bad(format!("unknown project: {name}"));
         }
         Ok(self.projects.view(name, &self.config()["projects"][name]))
+    }
+
+    /// Every link of a project as it stands: Roblox Studio through Rojo, its GitHub
+    /// (read again at most once a minute, unless `github_now`), and the accounts as
+    /// last read. Starts programs and waits on the network: never from a frame.
+    pub fn connections(&self, project: &str, github_now: bool) -> Value {
+        let config = self.config();
+        let known = !project.is_empty() && self.has_project(project);
+        let settings = &config["projects"][project];
+        let roblox = known && !command_of(settings.get("serve")).is_empty();
+        let (rojo, studio) = if roblox { (self.projects.rojo_running(project), self.projects.studio()) } else { (false, false) };
+        let github = if known {
+            let fresh = self.github.lock().unwrap().get(project).filter(|(at, _)| !github_now && now() - at < 60.0).map(|(_, reading)| reading.clone());
+            fresh.unwrap_or_else(|| {
+                let reading = crate::connections::github(Path::new(settings["path"].as_str().unwrap_or("")));
+                self.github.lock().unwrap().insert(project.to_owned(), (now(), reading.clone()));
+                reading
+            })
+        } else {
+            Value::Null
+        };
+        let accounts: Vec<Value> = self.logins().into_iter().map(|(account, login)| json!({
+            "id": account.id, "name": account.name, "provider": account.provider,
+            "connected": login["connected"], "email": login["email"],
+        })).collect();
+        json!({
+            "project": project,
+            "roblox": roblox,
+            "studio": {"rojo": rojo, "ours": roblox && self.projects.rojo_ours(project), "open": studio,
+                       "ready": crate::connections::studio_ready(rojo, studio), "steps": crate::connections::studio_steps(rojo, studio)},
+            "github": github,
+            "accounts": accounts,
+        })
     }
 
     pub fn start_rojo(&self, name: &str) -> Answer<()> {

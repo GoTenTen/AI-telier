@@ -119,6 +119,9 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
   Claude Code).
 - La dictée avec un vrai micro, et une vraie session Claude.
 - **Fusionner** sur un vrai projet (fins de ligne CRLF, gros diff).
+- L'onglet **Connexions** et la carte « Connexion de … à Studio » avec un vrai
+  Rojo et un vrai Studio (les tests utilisent des faux). GitHub est vérifié par
+  `git ls-remote`, sans jamais ouvrir de fenêtre de mot de passe.
 
 ## Idées pour la suite (non commencées)
 

@@ -6,6 +6,7 @@ pub mod atelier;
 pub mod backend;
 pub mod claude_info;
 pub mod config;
+pub mod connections;
 pub mod http;
 pub mod mcp;
 pub mod opencode;

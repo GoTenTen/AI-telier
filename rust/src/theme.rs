@@ -47,6 +47,9 @@ pub mod icon {
     pub const CHEVRON_LEFT: char = '\u{E76B}';
     pub const CHEVRON_RIGHT: char = '\u{E76C}';
     pub const CHECK: char = '\u{E73E}';
+    pub const GAME: char = '\u{E7FC}';
+    pub const CLOUD: char = '\u{E753}';
+    pub const LINK: char = '\u{E71B}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);
