@@ -1507,3 +1507,66 @@ fn the_player_chooses_the_local_model() {
     world.atelier.backend.pretend("llama.cpp", "http://127.0.0.1:1");
     assert!(world.atelier.set_local_model(&file, &server, "").unwrap_err().to_string().contains("arrête"));
 }
+
+#[test]
+fn a_mission_can_run_in_claude_under_the_same_guard() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    assert_eq!(world.atelier.super_account(), "antigravity", "Antigravity unless the player chooses");
+    assert!(world.atelier.change_setting("super_account", "nobody").is_err());
+    world.atelier.change_setting("super_account", "claude").unwrap();
+    let mission = world.atelier.start_mission("Build the shop", Some("Demo"), None).unwrap();
+    assert_eq!(mission["super"], true);
+    assert_eq!(mission["account"], "claude");
+    assert_eq!(world.atelier.supers_running(), 1, "it counts like any super agent");
+
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<String> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+    let after = |flag: &str| argv[argv.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} in {argv:?}")) + 1].clone();
+    let brief = after("--append-system-prompt");
+    assert!(brief.contains("a Claude Code session") && brief.contains("in Git Bash") && brief.contains("ask_chief"), "{brief}");
+    assert!(!brief.contains("PowerShell") && !brief.contains("{shell}"), "in its own words");
+    assert!(!brief.contains("You may be their chief"), "a mission is no chief");
+
+    let tools: Value = serde_json::from_str(&fs::read_to_string(after("--mcp-config")).unwrap()).unwrap();
+    let args = tools["mcpServers"]["atelier"]["args"].as_array().unwrap();
+    assert!(args.contains(&json!("--mission")) && !args.contains(&json!("--chief")));
+    let allowed = after("--allowedTools");
+    assert!(allowed.contains("mcp__atelier__ask_chief") && allowed.contains("mcp__atelier__tell_chief") && !allowed.contains("answer_request"), "{allowed}");
+
+    let settings: Value = serde_json::from_str(&fs::read_to_string(after("--settings")).unwrap()).unwrap();
+    let hook = &settings["hooks"]["PreToolUse"][0];
+    assert_eq!(hook["matcher"], "Bash");
+    let guard = hook["hooks"][0]["command"].as_str().unwrap();
+    assert!(guard.contains("--mission-hook") && guard.contains("--claude") && !guard.contains('\\'), "{guard}");
+    let rules = guard.split('"').nth(3).unwrap();
+    assert!(fs::read_to_string(rules).unwrap().contains("command(git status)"), "the same list as Antigravity's");
+    assert!(settings["permissions"]["deny"].to_string().contains("WebFetch"));
+    assert_eq!(after("--permission-mode"), "acceptEdits");
+    assert!(!argv.iter().any(|a| a == "--dangerously-skip-permissions"));
+
+    // A pause and a resume keep them.
+    world.atelier.close_terminal(mission["terminal"].as_str().unwrap());
+    world.atelier.resume_task(mission["id"].as_str().unwrap()).unwrap();
+    let again = world.wait_cli_runs(2)[1]["argv"].to_string();
+    assert!(again.contains("--settings") && again.contains("--continue"), "{again}");
+}
+
+#[test]
+fn an_antigravity_session_can_be_the_chief_and_claude_comes_first() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    assert!(world.atelier.chief_candidates().is_empty());
+    let agy = world.atelier.open_free_session("antigravity").unwrap();
+    assert_eq!(world.atelier.state()["chief_id"], agy.id.as_str(), "the only one there is");
+    let claude = world.atelier.open_free_session("claude").unwrap();
+    assert_eq!(world.atelier.state()["chief_id"], claude.id.as_str(), "Claude first, when one is open");
+    world.atelier.choose_chief(&agy.id);
+    assert_eq!(world.atelier.state()["chief_id"], agy.id.as_str(), "the player's choice");
+
+    // An Antigravity task has no chief's tools: it is none.
+    let task = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("antigravity")).unwrap();
+    let ids: Vec<String> = world.atelier.chief_candidates().iter().map(|t| t.id.clone()).collect();
+    assert!(!ids.iter().any(|id| task["terminal"] == id.as_str()), "{ids:?}");
+    assert_eq!(ids.len(), 2);
+}

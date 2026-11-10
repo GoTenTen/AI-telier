@@ -124,26 +124,43 @@ pub fn mission_settings(test: &[String]) -> Value {
 /// The hook's answer for one command: only a plain allowed command goes on, the
 /// others go to the chief. It never allows what the settings do not.
 pub fn hook_answer(input: &Value, settings: &Value) -> Value {
-    let command = input["toolCall"]["args"]["CommandLine"].as_str().unwrap_or("").trim();
-    let allowed = settings["permissions"]["allow"].as_array().into_iter().flatten()
-        .filter_map(|rule| rule.as_str()?.strip_prefix("command(")?.strip_suffix(')'))
-        .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
-    // Git writes wherever --output says, and the shell splits on quotes as it likes.
-    if allowed && !command.contains(|c| NOT_PLAIN.contains(c)) && !command.contains("--output") {
+    let command = input["toolCall"]["args"]["CommandLine"].as_str().unwrap_or("");
+    if runs_alone(command, settings) {
         // Not "allow": a rule of the settings only covers a command alone, and with its arguments the player would be asked.
         return json!({"decision": "auto_approve"});
     }
     json!({"decision": "deny", "reason": ASK_INSTEAD})
 }
 
-/// `Ai-telier.exe --mission-hook <settings file>`, started by Antigravity CLI before each command.
+/// Whether a mission runs this command without asking: plain, and on its list.
+fn runs_alone(command: &str, settings: &Value) -> bool {
+    let command = command.trim();
+    let allowed = settings["permissions"]["allow"].as_array().into_iter().flatten()
+        .filter_map(|rule| rule.as_str()?.strip_prefix("command(")?.strip_suffix(')'))
+        .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
+    // Git writes wherever --output says, and the shell splits on quotes as it likes.
+    allowed && !command.contains(|c| NOT_PLAIN.contains(c)) && !command.contains("--output")
+}
+
+/// The same guard, for a mission in Claude Code: its Bash tool, its words for yes and no.
+pub fn claude_hook_answer(input: &Value, settings: &Value) -> Value {
+    let command = input["tool_input"]["command"].as_str().unwrap_or("");
+    let alone = input["tool_name"] == "Bash" && runs_alone(command, settings);
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+        "permissionDecision": if alone { "allow" } else { "deny" },
+        "permissionDecisionReason": if alone { "a command the mission runs on its own" } else { ASK_INSTEAD }}})
+}
+
+/// `Ai-telier.exe --mission-hook <settings file> [--claude]`, started by Antigravity CLI,
+/// or Claude Code, before each command.
 pub fn hook_main(args: &[String]) {
     let path = args.iter().position(|a| a == "--mission-hook").and_then(|at| args.get(at + 1));
     let settings: Value = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
     let mut text = String::new();
     let _ = std::io::stdin().read_to_string(&mut text);
     let input: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    println!("{}", hook_answer(&input, &settings));
+    let answer = if args.iter().any(|a| a == "--claude") { claude_hook_answer(&input, &settings) } else { hook_answer(&input, &settings) };
+    println!("{answer}");
 }
 
 #[cfg(test)]
@@ -215,5 +232,22 @@ mod tests {
         }
         assert_eq!(hook_answer(&Value::Null, &settings)["decision"], "deny", "no answer it cannot read");
         assert_eq!(hook_answer(&command("git status"), &Value::Null)["decision"], "deny", "no settings, nothing allowed");
+    }
+    #[test]
+    fn a_claude_mission_has_the_same_guard_in_its_own_words() {
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        let bash = |line: &str| json!({"tool_name": "Bash", "tool_input": {"command": line}});
+        let decision = |input: &Value| claude_hook_answer(input, &settings)["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().to_owned();
+        for line in ["git status", "git commit -m \"Add the shop\"", "bash ./tools/test.sh"] {
+            assert_eq!(decision(&bash(line)), "allow", "{line}");
+        }
+        for line in ["git push origin main", "git status && rm x", "curl x", ""] {
+            assert_eq!(decision(&bash(line)), "deny", "{line}");
+        }
+        let answer = claude_hook_answer(&bash("rm -rf x"), &settings);
+        assert_eq!(answer["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert!(answer["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("ask_chief"));
+        assert_eq!(decision(&json!({"tool_name": "Write", "tool_input": {"command": "git status"}})), "deny", "only its shell");
+        assert_eq!(claude_hook_answer(&bash("git status"), &Value::Null)["hookSpecificOutput"]["permissionDecision"], "deny", "no settings, nothing allowed");
     }
 }

@@ -77,10 +77,12 @@ ce soit dessus. En bref : rien ne va dans `main` sans que le joueur dise
 commits en anglais, à l'impératif, terminés par la ligne Co-Authored-By ;
 toute question de gameplay se pose au joueur avant de coder.
 
-## Les super agents (Antigravity)
+## Les super agents
 
-Une mission est une session Antigravity, sur le forfait Google du joueur, dans sa
-copie et sa branche. `start_mission(mission, from_branch)` en lance une (le joueur
+Une mission est une session d'IA dans sa copie et sa branche : Antigravity (sur le
+forfait Google du joueur) par défaut, ou un compte Claude si le joueur l'a choisi
+dans la fenêtre (carte « Super agents », réglage « IA »). Le chef aussi se choisit
+dans la fenêtre : une session libre, Claude de préférence, ou Antigravity. `start_mission(mission, from_branch)` en lance une (le joueur
 valide) ; `list_branches` montre d'où partir. **Choisis `from_branch` exprès** : une
 mission ne voit que cette branche et ne peut pas en changer. Deux ou trois au plus
 à la fois. Suis-les avec `list_tasks`, `task_diff`, `mission_screen` ;

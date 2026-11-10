@@ -1263,7 +1263,7 @@ fn the_small_i_tells_what_a_card_is_for() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let said = "Le calcul se fait chez Google";
+    let said = "le calcul se fait chez Google";
     assert!(window.query_by_label_contains(said).is_none(), "folded at first");
     click(&mut window, "À quoi sert : Super agents");
     assert!(window.query_by_label_contains(said).is_some(), "unfolded under the title");

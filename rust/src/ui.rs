@@ -580,8 +580,16 @@ impl App {
             }
         });
         card(ui, |ui| {
-            title(ui, "Super agents", "Antigravity sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
-            self.agy_pickers(ui, &settings, "super");
+            title(ui, "Super agents", "Une IA sur une mission, dans sa propre branche, qui demande au chef ce qu'elle ne peut pas faire seule. Antigravity par défaut (le calcul se fait chez Google), ou un de tes comptes Claude (sur ton forfait Claude).");
+            let engine = self.atelier.super_account();
+            labelled(ui, "IA", |ui| {
+                if let Some(value) = pick(ui, "super_account", &engine, &self.account_options()) {
+                    self.setting("super_account", &value);
+                }
+            });
+            if engine == "antigravity" {
+                self.agy_pickers(ui, &settings, "super");
+            }
             let limits: Vec<(String, String)> = SUPER_LIMITS.iter().map(|limit| (limit.to_string(), limit.to_string())).collect();
             labelled(ui, "À la fois, au plus", |ui| {
                 if let Some(value) = pick(ui, "super_limit", settings["super_limit"].as_str().unwrap_or("2"), &limits) {
@@ -591,7 +599,7 @@ impl App {
             ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
             let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), t.spec.title.clone())).collect();
             if chiefs.is_empty() {
-                ui.colored_label(WAIT, "Pas de chef : ouvre une session Claude");
+                ui.colored_label(WAIT, "Pas de chef : ouvre une session libre (Claude ou Antigravity)");
             } else {
                 let current = self.state["chief_id"].as_str().unwrap_or("").to_owned();
                 labelled(ui, "Chef", |ui| {
@@ -1105,7 +1113,7 @@ impl App {
         let cards = [
             (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
             (icon::CHAT, "Session libre", "Une IA chef d'orchestre, qui lance et relit le travail des autres."),
-            (icon::FLAG, "Nouvelle mission", "Un super agent Antigravity, sur une mission, avec un seul compte rendu."),
+            (icon::FLAG, "Nouvelle mission", "Un super agent, Antigravity ou Claude, seul sur une mission."),
             (icon::ROBOT, "Nouvel agent", "Un agent local, gratuit, sur ta carte graphique, pour une petite tâche."),
         ];
         let size = vec2(250.0, 118.0);

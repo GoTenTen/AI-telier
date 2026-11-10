@@ -83,7 +83,7 @@ pub fn defaults() -> Value {
         // Extra signed-in accounts, each with a login folder of its own.
         "accounts": [],
         "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude",
-                     "super_limit": "2", "agy_model": "", "sound_volume": "100"},
+                     "super_limit": "2", "super_account": "antigravity", "agy_model": "", "sound_volume": "100"},
     })
 }
 
@@ -124,7 +124,10 @@ fn forget_gemini(config: &mut Value) {
         accounts.retain(|account| account["provider"] != "gemini");
     }
     if let Some(settings) = fields.get_mut("settings").and_then(Value::as_object_mut) {
-        settings.remove("super_account");
+        // What runs the super agents now: only Gemini's old value goes.
+        if settings.get("super_account").and_then(Value::as_str).is_some_and(|account| account.starts_with("gemini")) {
+            settings.remove("super_account");
+        }
         if settings.get("account").and_then(Value::as_str).is_some_and(|account| account.starts_with("gemini")) {
             settings.insert("account".to_owned(), json!("antigravity"));
         }

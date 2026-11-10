@@ -20,7 +20,7 @@ use crate::antigravity;
 use crate::backend::Backend;
 use crate::claude_info;
 use crate::config::{self, Paths};
-use crate::mcp::{AGENT_TOOLS, CHIEF_TOOLS};
+use crate::mcp::{AGENT_TOOLS, CHIEF_TOOLS, MISSION_TOOLS};
 use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
 use crate::projects::{self, Projects, command_of};
 use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
@@ -135,6 +135,17 @@ fn console_line(text: &str, limit: usize) -> String {
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
 
 const SUPER_RULES: &str = include_str!("../assets/mission.md");
+
+/// A mission's rules, in the words of the program it runs in.
+fn mission_rules(provider: &str) -> String {
+    let claude = provider == "claude";
+    SUPER_RULES
+        .replace("{session}", if claude { "a Claude Code session" } else { "an Antigravity session" })
+        .replace("{shell}", if claude { "in Git Bash" } else { "in PowerShell" })
+        .replace("{own}", if claude { ".claude" } else { ".agents" })
+        .replace("{tools}", if claude { "as the tools named mcp__atelier__..." } else { "through call_mcp_tool (ServerName \"atelier\")" })
+        .replace("{images}", if claude { "Images are kept out of your copy, where you can read them." } else { "Images are kept in .agents/screens in your copy, out of git." })
+}
 const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
 
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
@@ -1000,6 +1011,32 @@ impl Atelier {
         AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| **name != "start_mission")).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
+    /// What a Claude mission uses without being asked: its own tools and the local agents.
+    fn mission_allowed() -> String {
+        AGENT_TOOLS.iter().chain(MISSION_TOOLS.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+    }
+
+    /// A Claude mission's limits, as Antigravity's: the same list of commands it runs
+    /// alone, checked by the same guard before each one; the others go to its chief.
+    /// Edits stay in its copy; the web and its own settings are out of reach.
+    fn claude_mission_settings(&self, task: &Value, ident: &str) -> Answer<PathBuf> {
+        let config = self.config();
+        let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
+        let place = self.paths.data.join("policies");
+        let rules = place.join(format!("{ident}.json"));
+        config::write(&rules, &antigravity::mission_settings(&test)).map_err(|e| e.to_string())?;
+        // Claude Code runs its hooks in Git Bash: forward slashes, in quotes.
+        let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let guard = format!("\"{}\" --mission-hook \"{}\" --claude", slashes(&self.exe), slashes(&rules));
+        let settings = json!({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard, "timeout": 10}]}]},
+            "permissions": {"deny": ["WebFetch", "WebSearch", "Edit(.claude/**)", "Write(.claude/**)", "Edit(.git/**)", "Write(.git/**)"]},
+        });
+        let file = place.join(format!("{ident}-claude.json"));
+        config::write(&file, &settings).map_err(|e| e.to_string())?;
+        Ok(file)
+    }
+
     fn mcp_server(&self, task: Option<&str>) -> Value {
         let mut args = vec!["--mcp".to_owned(), "--port".to_owned(), self.port.load(Ordering::SeqCst).to_string()];
         if let Some(task) = task {
@@ -1318,7 +1355,7 @@ impl Atelier {
              Never merge into another branch and never push: the user decides that. Speak French to the user.\n\n{DELEGATE}");
         if task["super"] == true {
             brief.push_str("\n\n");
-            brief.push_str(SUPER_RULES);
+            brief.push_str(&mission_rules(&account.provider));
         }
         let config = self.config();
         let mut first_message = None;
@@ -1327,16 +1364,23 @@ impl Atelier {
                               task: Some(ident.clone()), model: String::new(), effort: String::new() };
         if account.provider == "claude" {
             let tools_file = self.task_tools_file(&ident);
-            // Any Claude session can be chosen as a chief.
+            // A mission asks its chief; any other Claude session can be chosen as one.
+            let mission = task["super"] == true;
             let mut servers = self.mcp_server(Some(&ident));
-            servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--chief"));
+            servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!(if mission { "--mission" } else { "--chief" }));
             config::write(&tools_file, &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
-            let allowed = Self::chief_allowed();
-            brief.push_str("\n\n");
-            brief.push_str(CHIEF_BRIEF);
+            let allowed = if mission { Self::mission_allowed() } else { Self::chief_allowed() };
+            if !mission {
+                brief.push_str("\n\n");
+                brief.push_str(CHIEF_BRIEF);
+            }
             let mut extra = vec!["--append-system-prompt".to_owned(), brief, "-n".to_owned(), spec.title.clone(),
                                  "--mcp-config".to_owned(), tools_file.to_string_lossy().into_owned(),
                                  "--allowedTools".to_owned(), allowed];
+            if mission {
+                let settings = self.claude_mission_settings(task, &ident)?;
+                extra.extend(["--settings".to_owned(), settings.to_string_lossy().into_owned(), "--permission-mode".to_owned(), "acceptEdits".to_owned()]);
+            }
             extra.extend(self.images_readable()?);
             if resume {
                 extra.push("--continue".to_owned());
@@ -1420,10 +1464,14 @@ impl Atelier {
         tasks.iter().filter(|t| t["super"] == true && self.running_terminal(t).is_some()).count()
     }
 
-    /// The sessions that can be a chief: Claude Code's, free ones first.
+    /// The sessions that can be a chief: Claude Code's (free ones, then tasks), then
+    /// Antigravity's free ones, which have the conductor's tools and instructions too.
+    /// With no choice made, the first of them: Claude, when one is open.
     pub fn chief_candidates(&self) -> Vec<Arc<Terminal>> {
-        let mut found: Vec<Arc<Terminal>> = self.terminals().into_iter().filter(|t| t.spec.kind == "claude" && t.alive()).collect();
-        found.sort_by_key(|t| t.spec.task.is_some());
+        let mut found: Vec<Arc<Terminal>> = self.terminals().into_iter()
+            .filter(|t| t.alive() && (t.spec.kind == "claude" || (t.spec.kind == "antigravity" && t.spec.task.is_none())))
+            .collect();
+        found.sort_by_key(|t| (t.spec.kind != "claude", t.spec.task.is_some()));
         found
     }
 
@@ -1493,7 +1541,7 @@ impl Atelier {
             return bad("a message is needed");
         }
         let mission = self.running_mission(ident)?;
-        let message = self.share_images(&message, &mission.spec.folder)?;
+        let message = if mission.spec.kind == "antigravity" { self.share_images(&message, &mission.spec.folder)? } else { message };
         send_message(&mission, &format!("[Ai-telier, de la part de ton chef] {message}"));
         Ok(json!({"ok": true}))
     }
@@ -1585,11 +1633,19 @@ impl Atelier {
         Ok(())
     }
 
-    /// A super agent: an Antigravity CLI session on one mission, in its own copy
-    /// and branch like a task, under a limit so the quota lasts.
+    /// A super agent: a session on one mission, in its own copy and branch like a
+    /// task, under a limit so the quota lasts. Antigravity CLI unless the player chose
+    /// one of their Claude accounts for the super agents.
     pub fn start_mission(&self, mission: &str, project: Option<&str>, from_branch: Option<&str>) -> Answer {
         self.room_for_a_super()?;
-        self.begin_task(mission, project, Vec::new(), Some("antigravity"), true, from_branch.filter(|b| !b.is_empty()))
+        let account = self.super_account();
+        self.begin_task(mission, project, Vec::new(), Some(&account), true, from_branch.filter(|b| !b.is_empty()))
+    }
+
+    /// The account the super agents run on.
+    pub fn super_account(&self) -> String {
+        let chosen = self.config()["settings"]["super_account"].as_str().unwrap_or("").to_owned();
+        if self.accounts().iter().any(|a| a.id == chosen) { chosen } else { "antigravity".to_owned() }
     }
 
     /// A project's branches, the most recent first, and the one open in its folder.
@@ -1789,6 +1845,7 @@ impl Atelier {
             "agy_model" => value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
             "sound_volume" => value.parse::<u8>().is_ok_and(|volume| volume <= 100),
             "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
+            "super_account" => self.accounts().iter().any(|a| a.id == value),
             "window" => crate::ui::saved_window(value).is_some(),
             _ => false,
         };

@@ -73,7 +73,7 @@ fn all_tools() -> Vec<Value> {
                "description": "Tell your chief something it must know: you are blocked, you need a decision, or your mission is over (your one final report, in French). It arrives in its session at once.",
                "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}),
         json!({"name": "start_mission",
-               "description": "Start a super agent: an Antigravity session on one mission, using the user's Google quota, in its own working copy and branch (atelier/<id>), in a new panel. It only sees from_branch and cannot change branch, so choose it on purpose. At most 2 or 3 run at once. Returns its id and branch.",
+               "description": "Start a super agent: an AI session on one mission (Antigravity on the user's Google quota, unless the user chose a Claude account for them), in its own working copy and branch (atelier/<id>), in a new panel. It only sees from_branch and cannot change branch, so choose it on purpose. At most 2 or 3 run at once. Returns its id and branch.",
                "inputSchema": {"type": "object", "properties": {"mission": {"type": "string", "description": "the files, the expected result, what not to touch, how to check it"},
                    "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},

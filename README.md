@@ -82,6 +82,21 @@ Chaque session te pose ses questions dans son panneau.
 - Chaque session compte sur ton abonnement Claude, comme une session
   normale.
 
+## Super agents et chef
+
+**Nouvelle mission** : un super agent travaille seul sur une mission, dans sa
+copie et sa branche, et rend un seul compte rendu. Il modifie sa copie, lance les
+tests et fait ses commits sans rien demander ; pour toute autre commande, il
+demande à son **chef**, qui dit oui ou non (push, fusion et suppressions sont
+refusés de toute façon).
+
+- **L'IA des super agents** se choisit dans la carte « Super agents » (réglage
+  « IA ») : Antigravity par défaut (le calcul se fait chez Google), ou un de tes
+  comptes Claude (sur ton forfait Claude). Les mêmes règles et le même garde des
+  commandes s'appliquent aux deux.
+- **Le chef** est une session libre : Claude par défaut, ou Antigravity. Quand
+  plusieurs sont ouvertes, le menu « Chef » de la même carte choisit laquelle.
+
 ## La barre de gauche
 
 En haut, le **projet en cours** (clic : l'onglet Projets). Les nouvelles
