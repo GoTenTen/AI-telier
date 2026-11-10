@@ -309,18 +309,33 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(8.0);
 }
 
-/// A card's title; what the card is for shows when the pointer rests on the small i.
+/// A card's title, and a small i: a click on it unfolds what the card is for under
+/// the title, a second one folds it. The choice is kept while the window is open.
 fn title(ui: &mut egui::Ui, text: &str, hint: &str) {
+    let id = egui::Id::new(("explained", text));
+    let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     ui.horizontal(|ui| {
         ui.label(RichText::new(text).font(theme::bold(15.0)).color(theme::TEXT));
         if !hint.is_empty() {
-            let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            let colour = if response.hovered() { theme::TEXT } else { theme::WEAK };
-            ui.painter().circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.0, colour));
-            ui.painter().text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(10.5), colour);
-            response.on_hover_text(hint);
+            let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, format!("À quoi sert : {text}")));
+            let hovered = response.hovered();
+            let colour = if open || hovered { theme::ACCENT } else { theme::WEAK };
+            if open {
+                ui.painter().circle_filled(rect.center(), 7.5, theme::ACCENT.gamma_multiply(0.18));
+            }
+            ui.painter().circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.2, colour));
+            ui.painter().text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(11.5), colour);
+            let tip = if open { "Replier l'explication" } else { "À quoi sert cette carte ? (clic)" };
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
         }
     });
+    if open && !hint.is_empty() {
+        ui.add(egui::Label::new(RichText::new(hint).color(theme::WEAK)).wrap());
+    }
     ui.add_space(2.0);
 }
 

@@ -1256,3 +1256,19 @@ fn each_sound_shows_its_colour_where_it_is_explained() {
     world.atelier.shutdown();
 }
 
+
+#[test]
+fn the_small_i_tells_what_a_card_is_for() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let said = "Le calcul se fait chez Google";
+    assert!(window.query_by_label_contains(said).is_none(), "folded at first");
+    click(&mut window, "À quoi sert : Super agents");
+    assert!(window.query_by_label_contains(said).is_some(), "unfolded under the title");
+    assert!(window.query_by_label_contains("Gratuits, sur ta carte graphique").is_none(), "only this card's");
+    click(&mut window, "À quoi sert : Super agents");
+    assert!(window.query_by_label_contains(said).is_none(), "folded again");
+    world.atelier.shutdown();
+}
