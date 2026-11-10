@@ -7,15 +7,12 @@ Claude Code). Mis à jour le 2026-11-10.
 
 ```bash
 cd <dossier du dépôt>
-git fetch
-git switch diff-agents-missions   # le dernier travail, pas encore dans main
+git switch main
+git pull
 cd rust
 cargo test
 cargo build --release
 ```
-
-Une fois la branche fusionnée, ce sera simplement `git switch main` puis
-`git pull`.
 
 - L'exe est `rust/target/release/Ai-telier.exe`. **Ferme l'Ai-telier avant
   de recompiler**, sinon l'exe est verrouillé (`Accès refusé (os error 5)`).
@@ -54,7 +51,7 @@ distribuable.
 
 ## Ce qui a été fait, et pourquoi
 
-Tout ce qui suit est dans `main` et poussé, sauf la dernière partie.
+Tout ce qui suit est dans `main`.
 
 **Tests fiables** (`2ee9779`). Des tests échouaient au hasard : ils lisaient
 le journal des faux programmes pendant qu'une ligne était à moitié écrite.
@@ -102,9 +99,7 @@ tâche. **Jeter** supprime tout. La fusion refuse sans rien toucher si le
 dossier du projet est sur une autre branche, ou s'il y a un conflit : le
 joueur ne doit jamais se retrouver avec une fusion à moitié faite.
 
-### Sur la branche `diff-agents-missions` (pas encore dans `main`)
-
-**Le même visualiseur pour les agents locaux.** Ils avaient encore l'ancien
+**Le même visualiseur pour les agents locaux** (`3d3b59c`). Ils avaient encore l'ancien
 texte brut, lu en figeant l'app. Ils ont maintenant la même fenêtre, pour
 relire n'importe quel travail d'IA au même endroit. Un agent retient son
 commit et sa branche de départ (`base`, `base_branch` dans `AgentSetup`), ce
@@ -113,7 +108,7 @@ joueur se fusionne comme une tâche ; celui d'une tâche reste en lecture
 seule, parce que c'est cette tâche qui le relit et le fusionne (ses
 consignes le disent). Pas de fusion pendant qu'il travaille.
 
-**Nouvelle mission sans gel.** La liste des branches était lue en figeant
+**Nouvelle mission sans gel** (`3d3b59c`). La liste des branches était lue en figeant
 la fenêtre. Elle est lue à part ; « Lancer » attend qu'elle arrive, pour
 qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
 
