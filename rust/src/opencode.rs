@@ -188,6 +188,11 @@ pub struct AgentSetup {
     pub project: String,
     pub parent: Option<String>,
     pub title: String,
+    /// The commit it started from: its changes are counted from there.
+    pub base: String,
+    /// The branch it started from, where "Fusionner" puts its work; empty
+    /// for a task's agent, which that task reviews and merges itself.
+    pub base_branch: String,
 }
 
 /// Works on one task until OpenCode ends, the time runs out, or it is stopped.

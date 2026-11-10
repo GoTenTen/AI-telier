@@ -230,6 +230,41 @@ pub struct FileChange {
     pub lines: Vec<String>,
 }
 
+/// What a copy changed since `base`, new files included.
+fn changes_in(root: &Path, base: &str, base_branch: &str) -> Answer<Changes> {
+    git(&["add", "-A", "-N"], root)?; // new files show too, nothing is staged
+    let log = git(&["log", "--format=%s", &format!("{base}..HEAD")], root)?;
+    let diff = git(&["-c", "core.quotePath=false", "diff", "--find-renames", base], root)?;
+    Ok(Changes {
+        commits: log.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
+        files: split_diff(&diff),
+        base_branch: base_branch.to_owned(),
+    })
+}
+
+/// What a copy left unsaved is committed on its branch, then that branch is
+/// merged into `into` in the project's own folder. Nothing moves when the
+/// folder is on another branch or the merge cannot be made cleanly.
+fn merge_branch(repo: &Path, root: &Path, branch: &str, into: &str, title: &str) -> Answer<()> {
+    if into.is_empty() {
+        return bad("ce travail est parti d'un commit sans branche : rien où le fusionner");
+    }
+    let open = git_value(&["branch", "--show-current"], repo);
+    if open != into {
+        return bad(format!("le dossier du projet est sur « {open} », pas sur « {into} » : repasse sur « {into} » puis réessaie"));
+    }
+    git(&["add", "-A"], root)?;
+    if git(&["diff", "--cached", "--quiet"], root).is_err() {
+        git(&["commit", "-q", "-m", &format!("Ai-telier : {title}")], root)?;
+    }
+    if let Err(problem) = git(&["merge", "--no-edit", branch], repo) {
+        let _ = git(&["merge", "--abort"], repo);
+        let first = problem.lines().next().unwrap_or("").to_owned();
+        return bad(format!("la fusion dans « {into} » n'a pas pu se faire, rien n'a changé : {first}"));
+    }
+    Ok(())
+}
+
 /// `git diff`'s text, one entry per file.
 pub fn split_diff(text: &str) -> Vec<FileChange> {
     let mut files: Vec<FileChange> = Vec::new();
@@ -681,7 +716,10 @@ impl Atelier {
             return bad("le modèle local est arrêté : lance-le dans l'onglet Modèle");
         }
         let ident = new_ident();
+        let for_a_task = source.is_some();
         let repo = source.unwrap_or_else(|| self.project_path(&project));
+        let base = git_value(&["rev-parse", "HEAD"], &repo);
+        let base_branch = if for_a_task { String::new() } else { git_value(&["branch", "--show-current"], &repo) };
         let folder = self.worktree(&repo, &ident, &self.paths.agents_work, &ident, "HEAD")?;
         let config = self.config();
         let test = command_of(config["projects"][&project].get("test")).join(" ");
@@ -707,6 +745,8 @@ impl Atelier {
             project,
             parent: parent.filter(|p| !p.is_empty()).map(str::to_owned),
             title: head(title, TITLE_LIMIT).to_owned(),
+            base,
+            base_branch,
         });
         self.agents.lock().unwrap().push(agent.clone());
         let (me, working) = (self.clone(), agent.clone());
@@ -1831,15 +1871,29 @@ impl Atelier {
     pub fn task_changes(&self, ident: &str) -> Answer<Changes> {
         let task = self.task(ident)?;
         let root = PathBuf::from(task["folder"].as_str().unwrap_or(""));
-        let base = task["base"].as_str().unwrap_or("HEAD");
-        git(&["add", "-A", "-N"], &root)?; // new files show too, nothing is staged
-        let log = git(&["log", "--format=%s", &format!("{base}..HEAD")], &root)?;
-        let diff = git(&["-c", "core.quotePath=false", "diff", "--find-renames", base], &root)?;
-        Ok(Changes {
-            commits: log.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
-            files: split_diff(&diff),
-            base_branch: task["base_branch"].as_str().unwrap_or("").to_owned(),
-        })
+        changes_in(&root, task["base"].as_str().unwrap_or("HEAD"), task["base_branch"].as_str().unwrap_or(""))
+    }
+
+    /// A local agent's work, the same way. Only one started by the player
+    /// can be merged from there: a task's agent is its task's to merge.
+    pub fn agent_changes(&self, ident: &str) -> Answer<Changes> {
+        let agent = self.agent(ident)?;
+        let base = if agent.setup.base.is_empty() { "HEAD" } else { agent.setup.base.as_str() };
+        changes_in(&agent.setup.root, base, &agent.setup.base_branch)
+    }
+
+    /// Keeps a local agent's work, as for a task; not while it works.
+    pub fn merge_agent(&self, ident: &str) -> Answer<()> {
+        let agent = self.agent(ident)?;
+        if agent.working() {
+            return bad("cet agent travaille encore : attends qu'il ait fini, ou arrête-le");
+        }
+        if agent.setup.parent.is_some() {
+            return bad("cet agent travaille pour une tâche : c'est elle qui relit et fusionne son travail");
+        }
+        let repo = self.project_path(&agent.setup.project);
+        merge_branch(&repo, &agent.setup.root, &format!("atelier/{ident}"), &agent.setup.base_branch, &agent.setup.title)?;
+        self.discard(ident)
     }
 
     /// Keeps a task's work: what it left unsaved is committed on its branch,
@@ -1850,25 +1904,8 @@ impl Atelier {
         let task = self.task(ident)?;
         let repo = self.project_path(task["project"].as_str().unwrap_or(""));
         let root = PathBuf::from(task["folder"].as_str().unwrap_or(""));
-        let branch = task["branch"].as_str().unwrap_or("").to_owned();
-        let into = task["base_branch"].as_str().unwrap_or("").to_owned();
-        if into.is_empty() {
-            return bad("cette tâche est partie d'un commit sans branche : rien où la fusionner");
-        }
-        let open = git_value(&["branch", "--show-current"], &repo);
-        if open != into {
-            return bad(format!("le dossier du projet est sur « {open} », pas sur « {into} » : repasse sur « {into} » puis réessaie"));
-        }
-        git(&["add", "-A"], &root)?;
-        if git(&["diff", "--cached", "--quiet"], &root).is_err() {
-            let title = task["title"].as_str().unwrap_or("");
-            git(&["commit", "-q", "-m", &format!("Ai-telier : {title}")], &root)?;
-        }
-        if let Err(problem) = git(&["merge", "--no-edit", &branch], &repo) {
-            let _ = git(&["merge", "--abort"], &repo);
-            let first = problem.lines().next().unwrap_or("").to_owned();
-            return bad(format!("la fusion dans « {into} » n'a pas pu se faire, rien n'a changé : {first}"));
-        }
+        let field = |key: &str| task[key].as_str().unwrap_or("").to_owned();
+        merge_branch(&repo, &root, &field("branch"), &field("base_branch"), &field("title"))?;
         self.discard_task(ident)
     }
 

@@ -6,6 +6,7 @@
 > que décrit ce fichier, gère Claude Code et Antigravity CLI, et plusieurs comptes.
 > Compiler : `cd rust && cargo build --release`. Tests : `cargo test`, et le
 > vrai essai de bout en bout : `cargo test --test real -- --ignored --nocapture`.
+> Où en est le travail et la suite : [`docs/HANDOFF.md`](docs/HANDOFF.md).
 > Ses données sont dans `.atelier\app` du profil ; au premier lancement elle
 > reprend les projets et les tâches de la version Python.
 >

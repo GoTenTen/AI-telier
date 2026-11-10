@@ -107,6 +107,19 @@ fn click(window: &mut Harness<'_, App>, label: &str) {
     frames(window);
 }
 
+/// Steps the window until something shows in it: what the background reads comes a moment later.
+fn wait_for(window: &mut Harness<'_, App>, what: &str, check: impl Fn(&Harness<'_, App>) -> bool) {
+    for _ in 0..200 {
+        window.step();
+        if check(window) {
+            frames(window);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never showed: {what}");
+}
+
 fn wait_until(window: &mut Harness<'_, App>, what: &str, mut check: impl FnMut() -> bool) {
     for _ in 0..200 {
         window.step();
@@ -354,12 +367,13 @@ fn a_mission_starts_from_its_dialog() {
     );
     frames(&mut window);
     click(&mut window, "Nouvelle mission");
-    assert!(window.query_by_label_contains("un seul compte rendu").is_some());
+    assert!(window.query_by_label_contains("un seul compte rendu").is_some(), "open at once, its branches read meanwhile");
     assert!(window.query_by_label("Partir de la branche").is_some(), "says where it starts from");
-    assert!(window.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("main")), "the open branch by default");
+    wait_for(&mut window, "the open branch by default", |w| w.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("main")));
     click(&mut window, "Annuler");
     assert_eq!(world.cli_runs().len(), 0, "cancelling starts nothing");
     click(&mut window, "Nouvelle mission");
+    wait_for(&mut window, "its branches", |w| w.query_by_label_contains("Lecture des branches").is_none());
     window.get_by_role(Role::MultilineTextInput).focus();
     frames(&mut window);
     window.get_by_role(Role::MultilineTextInput).type_text("Build the shop");
@@ -1301,13 +1315,7 @@ fn a_tasks_changes_are_read_then_merged_from_their_window() {
     fs::write(copy.join("src").join("shop.lua"), "local shop = {}\n").unwrap();
     frames(&mut window);
     click(&mut window, "Changements");
-    for _ in 0..200 {
-        if window.query_by_label("Fusionner dans main").is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        window.step();
-    }
+    wait_for(&mut window, "the changes", |w| w.query_by_label("Fusionner dans main").is_some());
     window.get_by_label("src/shop.lua"); // the file, named in full in the list
     assert!(window.query_by_label("Jeter").is_some());
     click(&mut window, "Fusionner dans main");
@@ -1316,4 +1324,35 @@ fn a_tasks_changes_are_read_then_merged_from_their_window() {
     wait_until(&mut window, "the merge", || world.repo.join("src").join("shop.lua").is_file());
     wait_until(&mut window, "the task to go", || world.atelier.state()["tasks"].as_array().unwrap().is_empty());
     world.atelier.shutdown();
+}
+
+#[test]
+fn an_agents_changes_open_in_the_same_window() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.backend.pretend("llama.cpp", "http://127.0.0.1:9");
+    let agent = world.atelier.spawn("Make the shop", Some("Demo"), None, Some("Shop")).unwrap();
+    wait_until_ended(&agent);
+    fs::write(agent.setup.root.join("shop.lua"), "local shop = {}\n").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Changements");
+    wait_for(&mut window, "the changes", |w| w.query_by_label("Fusionner dans main").is_some());
+    window.get_by_label("shop.lua");
+    click(&mut window, "Fusionner dans main");
+    assert!(window.query_by_label_contains("l'agent, sa copie et sa branche disparaissent").is_some(), "asked first");
+    click(&mut window, "Oui");
+    wait_until(&mut window, "the merge", || world.repo.join("shop.lua").is_file());
+    wait_until(&mut window, "the agent to go", || world.atelier.agents().is_empty());
+    world.atelier.shutdown();
+}
+
+fn wait_until_ended(agent: &atelier::opencode::Agent) {
+    for _ in 0..200 {
+        if !agent.working() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the agent never ended");
 }

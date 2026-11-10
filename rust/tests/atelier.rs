@@ -1645,3 +1645,40 @@ fn a_merge_that_cannot_be_made_changes_nothing() {
     assert!(!world.repo.join("shop.txt").exists());
     assert_eq!(world.atelier.state()["tasks"].as_array().unwrap().len(), 1, "the task stays, to be fixed");
 }
+
+#[test]
+fn an_agents_work_is_read_and_merged_like_a_tasks() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([tool_use("write", "ok", json!({"filePath": "made.txt"})), {"write": "made.txt", "content": "by the agent"}, text("made it")])]);
+    let ident = world.spawn("make a file");
+    assert_eq!(world.wait_agent(&ident), "done");
+    let changes = world.atelier.agent_changes(&ident).unwrap();
+    assert_eq!(changes.base_branch, "main", "where the player's own agent goes back");
+    assert_eq!(changes.commits.len(), 1, "its commit at the end: {:?}", changes.commits);
+    let files: Vec<(&str, char)> = changes.files.iter().map(|f| (f.path.as_str(), f.kind)).collect();
+    assert_eq!(files, [("made.txt", 'A')]);
+    world.atelier.merge_agent(&ident).unwrap();
+    assert!(world.repo.join("made.txt").is_file());
+    assert!(git(&["status", "--porcelain"], &world.repo).unwrap().trim().is_empty());
+    assert!(world.atelier.agent(&ident).is_err(), "it goes away");
+    assert!(branches(&world.repo).trim().is_empty(), "with its branch");
+}
+
+#[test]
+fn a_tasks_agent_is_left_for_its_task_to_merge() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    world.scenario_is(&[json!([tool_use("write", "ok", json!({"filePath": "made.txt"})), {"write": "made.txt", "content": "by the agent"}, text("made it")])]);
+    let task = world.atelier.start_task("t", Some("Demo"), Vec::new(), None).unwrap();
+    let mine = world.mcp(task["id"].as_str()).run_tool("spawn_agent", &json!({"title": "Mine", "task": "do it"}));
+    let ident = mine["id"].as_str().unwrap();
+    world.wait_agent(ident);
+    let changes = world.atelier.agent_changes(ident).unwrap();
+    assert_eq!(changes.base_branch, "", "nowhere for the player to merge it");
+    assert_eq!(changes.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["made.txt"], "counted from its task's branch");
+    let refused = world.atelier.merge_agent(ident).unwrap_err().to_string();
+    assert!(refused.contains("pour une tâche"), "{refused}");
+    assert!(world.atelier.agent(ident).is_ok());
+    assert!(!world.repo.join("made.txt").exists());
+}

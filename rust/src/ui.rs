@@ -156,17 +156,28 @@ enum Tab {
     Settings,
 }
 
+/// A project's open branch and all its branches, once git has listed them.
+type Branches = Arc<Mutex<Option<(String, Vec<(String, String)>)>>>;
+
+/// Whose work a changes window shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    Task,
+    Agent,
+}
+
 enum Dialog {
     None,
     NewAgent { project: String, title: String, task: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
-    NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String },
+    /// Its branches are read in the background: `reading` until they come.
+    NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String, reading: Option<Branches> },
     AddProject { path: String, name: String, named: bool, test: String, roblox: bool },
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
     Text { title: String, text: String },
     /// A task's work, read in the background: the files on the left, the chosen one's lines on the right.
-    Changes { ident: String, title: String, branch: String, loaded: Arc<Mutex<Option<Result<Changes, String>>>>, chosen: usize },
+    Changes { ident: String, whose: Whose, title: String, branch: String, loaded: Arc<Mutex<Option<Result<Changes, String>>>>, chosen: usize },
     LocalModel { file: String, server: String, ollama: String },
     Confirm { text: String, yes: Box<dyn FnOnce(&Arc<Atelier>) -> Result<(), String> + Send> },
 }
@@ -403,6 +414,11 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 enum ChangesNext {
     Merge(String),
     Discard,
@@ -588,7 +604,7 @@ impl App {
             task if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("changes") && task.is_object() => {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
                 let read = atelier.task_changes(&ident).map_err(|p| p.to_string());
-                Dialog::Changes { ident, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
+                Dialog::Changes { ident, whose: Whose::Task, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
                                   loaded: Arc::new(Mutex::new(Some(read))), chosen: 0 }
             }
             _ => Dialog::None,
@@ -616,31 +632,45 @@ impl App {
             .filter_map(|p| p["name"].as_str().map(|n| (n.to_owned(), n.to_owned()))).collect()
     }
 
-    /// The branch open in a project's folder, and them all for a list.
-    fn branches_of(&self, project: &str) -> (String, Vec<(String, String)>) {
-        let Ok(view) = self.atelier.project_branches(Some(project)) else { return (String::new(), Vec::new()) };
-        let names = view["branches"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|name| (name.to_owned(), name.to_owned())).collect();
-        (view["open"].as_str().unwrap_or("").to_owned(), names)
+    /// The branch open in a project's folder, and them all for a list, read
+    /// by git meanwhile, not in the thread that draws the window.
+    fn read_branches(&self, ctx: &egui::Context, project: &str) -> Branches {
+        let slot: Branches = Arc::new(Mutex::new(None));
+        let (atelier, filled, ctx, project) = (self.atelier.clone(), slot.clone(), ctx.clone(), project.to_owned());
+        std::thread::spawn(move || {
+            let read = match atelier.project_branches(Some(&project)) {
+                Ok(view) => {
+                    let names = view["branches"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|name| (name.to_owned(), name.to_owned())).collect();
+                    (view["open"].as_str().unwrap_or("").to_owned(), names)
+                }
+                Err(_) => (String::new(), Vec::new()),
+            };
+            *filled.lock().unwrap() = Some(read);
+            ctx.request_repaint();
+        });
+        slot
+    }
+
+    fn new_mission(&mut self, ctx: &egui::Context) {
+        let project = self.current_project();
+        let reading = Some(self.read_branches(ctx, &project));
+        self.dialog = Dialog::NewMission { project, from: String::new(), branches: Vec::new(), mission: String::new(), reading };
     }
 
     /// The changes window opens at once; git reads them meanwhile, not in the
     /// thread that draws the window.
-    fn open_changes(&mut self, ctx: &egui::Context, task: &Value) {
-        let ident = task["id"].as_str().unwrap_or("").to_owned();
+    fn open_changes(&mut self, ctx: &egui::Context, ident: &str, whose: Whose, title: &str) {
         let loaded = Arc::new(Mutex::new(None));
-        let (atelier, slot, ctx, wanted) = (self.atelier.clone(), loaded.clone(), ctx.clone(), ident.clone());
+        let (atelier, slot, ctx, wanted) = (self.atelier.clone(), loaded.clone(), ctx.clone(), ident.to_owned());
         std::thread::spawn(move || {
-            let read = atelier.task_changes(&wanted).map_err(|p| p.to_string());
-            *slot.lock().unwrap() = Some(read);
+            let read = match whose {
+                Whose::Task => atelier.task_changes(&wanted),
+                Whose::Agent => atelier.agent_changes(&wanted),
+            };
+            *slot.lock().unwrap() = Some(read.map_err(|p| p.to_string()));
             ctx.request_repaint();
         });
-        self.dialog = Dialog::Changes {
-            ident,
-            title: task["title"].as_str().unwrap_or("").to_owned(),
-            branch: task["branch"].as_str().unwrap_or("").to_owned(),
-            loaded,
-            chosen: 0,
-        };
+        self.dialog = Dialog::Changes { ident: ident.to_owned(), whose, title: title.to_owned(), branch: format!("atelier/{ident}"), loaded, chosen: 0 };
     }
 
     fn current_project(&self) -> String {
@@ -796,9 +826,7 @@ impl App {
                 ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
             }
             if wide_with(ui, icon::FLAG, "Nouvelle mission", Look::Plain) {
-                let project = self.current_project();
-                let (from, branches) = self.branches_of(&project);
-                self.dialog = Dialog::NewMission { project, from, branches, mission: String::new() };
+                self.new_mission(ui.ctx());
             }
         });
         card(ui, |ui| {
@@ -1334,11 +1362,7 @@ impl App {
                 Ok(terminal) => self.reveal_terminal(&terminal.id),
                 Err(problem) => self.notice = problem.to_string(),
             },
-            Some(2) => {
-                let project = self.current_project();
-                let (from, branches) = self.branches_of(&project);
-                self.dialog = Dialog::NewMission { project, from, branches, mission: String::new() };
-            }
+            Some(2) => self.new_mission(ui.ctx()),
             Some(_) => self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() },
             None => {}
         }
@@ -1421,7 +1445,7 @@ impl App {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
                 ui.small(task["branch"].as_str().unwrap_or(""));
                 if ui.small_button("Changements").clicked() {
-                    self.open_changes(ui.ctx(), task);
+                    self.open_changes(ui.ctx(), &ident, Whose::Task, task["title"].as_str().unwrap_or(""));
                 }
                 let tests = &task["tests"];
                 let state = tests["state"].as_str().unwrap_or("");
@@ -1635,8 +1659,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             if ui.small_button("Changements").clicked() {
-                let text = self.atelier.agent_diff(&ident).unwrap_or_else(|p| p.to_string());
-                self.dialog = Dialog::Text { title: "Changements".to_owned(), text };
+                self.open_changes(ui.ctx(), &ident, Whose::Agent, &agent.setup.title);
             }
             if ui.small_button("Arrêter").clicked() {
                 let working = agent.clone();
@@ -1754,15 +1777,22 @@ impl App {
                         }
                     });
                 }
-                Dialog::NewMission { project, from, branches, mission } => {
+                Dialog::NewMission { project, from, branches, mission, reading } => {
+                    if let Some(read) = reading.as_ref().and_then(|slot| slot.lock().unwrap().take()) {
+                        (*from, *branches) = read;
+                        *reading = None;
+                    }
                     ui.heading("Nouvelle mission");
                     ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il modifie sa copie et lance les tests seul ; pour le reste, il demande au chef.");
                     if let Some(value) = pick(ui, "mission-project", project, &projects) {
                         *project = value;
-                        (*from, *branches) = self.branches_of(project);
+                        *reading = Some(self.read_branches(ctx, project));
                     }
                     labelled(ui, "Partir de la branche", |ui| {
-                        if let Some(value) = pick(ui, "mission-branch", from, branches) {
+                        if reading.is_some() {
+                            ui.spinner();
+                            ui.label(RichText::new("Lecture des branches…").color(theme::WEAK));
+                        } else if let Some(value) = pick(ui, "mission-branch", from, branches) {
                             *from = value;
                         }
                     });
@@ -1772,7 +1802,8 @@ impl App {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Lancer").clicked() {
+                        // Not before its branch is known: it would start from one it was not given.
+                        if ui.add_enabled(reading.is_none(), egui::Button::new("Lancer")).clicked() {
                             let (mission, project, from) = (mission.clone(), project.clone(), from.clone());
                             self.in_background(ctx, move |atelier| {
                                 atelier.start_mission(&mission, Some(&project), Some(&from)).map(|_| ()).map_err(|p| p.to_string())
@@ -1909,7 +1940,7 @@ impl App {
                         keep = false;
                     }
                 }
-                Dialog::Changes { ident, title, branch, loaded, chosen } => {
+                Dialog::Changes { ident, whose, title, branch, loaded, chosen } => {
                     let read = loaded.lock().unwrap().clone();
                     // The same size while reading as after: the window is centred once.
                     let height = (ctx.content_rect().height() - 220.0).clamp(280.0, 680.0);
@@ -1942,27 +1973,45 @@ impl App {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let into = match &read { Some(Ok(changes)) => changes.base_branch.clone(), _ => String::new() };
-                            let label = if into.is_empty() { "Fusionner".to_owned() } else { format!("Fusionner dans {into}") };
-                            if ui.add_enabled_ui(!into.is_empty(), |ui| icon_button(ui, Some(icon::CHECK), &label, Look::Main, None)).inner.clicked() {
-                                next = Some(ChangesNext::Merge(into));
+                            let agent = (*whose == Whose::Agent).then(|| self.atelier.agent(ident).ok()).flatten();
+                            let for_a_task = agent.as_ref().is_some_and(|a| a.setup.parent.is_some());
+                            let working = agent.as_ref().is_some_and(|a| a.working());
+                            if for_a_task {
+                                ui.label(RichText::new("Sa tâche relira et fusionnera ce travail.").color(theme::WEAK));
+                            } else {
+                                let label = if into.is_empty() { "Fusionner".to_owned() } else { format!("Fusionner dans {into}") };
+                                let merge = ui.add_enabled_ui(!into.is_empty() && !working, |ui| icon_button(ui, Some(icon::CHECK), &label, Look::Main, None)).inner;
+                                if merge.on_disabled_hover_text("Il travaille encore : attends qu'il ait fini, ou arrête-le.").clicked() {
+                                    next = Some(ChangesNext::Merge(into));
+                                }
                             }
                             if icon_button(ui, Some(icon::DELETE), "Jeter", Look::Danger, None).clicked() {
                                 next = Some(ChangesNext::Discard);
                             }
                         });
                     });
-                    let target = ident.clone();
+                    let (target, whose) = (ident.clone(), *whose);
+                    let (one, gone) = match whose {
+                        Whose::Task => ("la tâche", "la tâche, sa copie et sa branche disparaissent"),
+                        Whose::Agent => ("l'agent", "l'agent, sa copie et sa branche disparaissent"),
+                    };
                     match next {
                         Some(ChangesNext::Merge(into)) => {
                             dialog = Dialog::Confirm {
-                                text: format!("Fusionner ce travail dans « {into} », dans le dossier du projet ? Ce qui n'était pas encore enregistré l'est d'abord sur la branche de la tâche ; ensuite la tâche, sa copie et sa branche disparaissent."),
-                                yes: Box::new(move |atelier| atelier.merge_task(&target).map_err(|p| p.to_string())),
+                                text: format!("Fusionner ce travail dans « {into} », dans le dossier du projet ? Ce qui n'était pas encore enregistré l'est d'abord sur la branche de {one} ; ensuite {gone}."),
+                                yes: Box::new(move |atelier| match whose {
+                                    Whose::Task => atelier.merge_task(&target),
+                                    Whose::Agent => atelier.merge_agent(&target),
+                                }.map_err(|p| p.to_string())),
                             };
                         }
                         Some(ChangesNext::Discard) => {
                             dialog = Dialog::Confirm {
-                                text: "Jeter ce travail ? La tâche, sa copie et sa branche sont supprimées, et ce qu'elle a fait est perdu.".to_owned(),
-                                yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
+                                text: format!("Jeter ce travail ? {}, et ce qui a été fait est perdu.", capitalised(gone)),
+                                yes: Box::new(move |atelier| match whose {
+                                    Whose::Task => atelier.discard_task(&target),
+                                    Whose::Agent => atelier.discard(&target),
+                                }.map_err(|p| p.to_string())),
                             };
                         }
                         None => {}
