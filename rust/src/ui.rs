@@ -29,8 +29,10 @@ const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
 const BAD: Color32 = Color32::from_rgb(230, 110, 100);
 const OFF: Color32 = Color32::from_gray(90);
 const REQUEST: Color32 = Color32::from_rgb(86, 190, 205);
-/// The + and the microphone, side by side on a session's input line.
-const TOOLS: egui::Vec2 = vec2(64.0, 30.0);
+/// The + and the microphone, side by side at the right of a session's top bar.
+const TOOLS: egui::Vec2 = vec2(56.0, 26.0);
+/// The bubble with the voice, at the bottom of a session while the player speaks.
+const BUBBLE_HEIGHT: f32 = 30.0;
 
 /// The colour of each kind of news, the same everywhere it shows.
 fn sound_colour(sound: Sound) -> Color32 {
@@ -1415,7 +1417,15 @@ impl App {
         let colour = session_colour(&view);
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
-        ui.horizontal_wrapped(|ui| {
+        // The + and the microphone at the right of the top bar, as tools of the tab.
+        let with_tools = view["alive"] == true && matches!(terminal.spec.kind.as_str(), "claude" | "antigravity" | "shell");
+        let bar = ui.available_rect_before_wrap();
+        let tools_place = egui::Rect::from_min_size(egui::pos2(bar.right() - TOOLS.x, bar.top()), TOOLS);
+        let room = if with_tools { bar.with_max_x(tools_place.left() - 8.0) } else { bar };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| ui.horizontal_wrapped(|ui| {
+            if with_tools {
+                ui.set_min_height(TOOLS.y);
+            }
             dot(ui, colour);
             let worked = task.as_ref().map(|t| t["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| view["worked"].as_i64().unwrap_or(0));
             ui.small(duration(worked));
@@ -1483,7 +1493,10 @@ impl App {
                 self.atelier.close_terminal(&terminal.id);
                 self.read_state();
             }
-        });
+        }));
+        if with_tools {
+            self.tools(ui, terminal, tools_place);
+        }
         // The keyboard goes to the program itself: its own input line, with all it
         // offers there (its commands as they are typed, its history, its menus).
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -1495,9 +1508,8 @@ impl App {
             self.focused = Some(terminal.id.clone());
             terminal.acknowledge();
         }
-        if view["alive"] == true && matches!(terminal.spec.kind.as_str(), "claude" | "antigravity" | "shell") {
-            let place = self.tools_place(ui, terminal, rect);
-            self.tools(ui, terminal, rect, place);
+        if with_tools {
+            self.voice_bubble(ui, terminal, rect);
         }
         if view["alive"] == false {
             ui.painter().text(rect.right_bottom() - vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "[terminal fermé]",
@@ -1505,47 +1517,46 @@ impl App {
         }
     }
 
-    /// Where the + and the microphone go: right above the session's input line, at its
-    /// end, so they are where the player writes without covering a word of it. Claude
-    /// Code and Antigravity draw a box for it; a shell's line is where its cursor is.
-    /// With neither on show (a menu, a program on the whole screen, the history
-    /// scrolled back), in the bottom corner.
-    fn tools_place(&self, ui: &egui::Ui, terminal: &Terminal, rect: egui::Rect) -> egui::Rect {
-        let (origin, _, cell_h) = view::cells(ui, rect);
-        let top_of_line = match terminal.spec.kind.as_str() {
-            "shell" => terminal.cursor_row(),
-            _ => terminal.prompt_box().map(|found| found.first),
-        };
-        let lowest = rect.bottom() - TOOLS.y / 2.0 - 6.0;
-        let middle = top_of_line.map(|row| origin.y + row as f32 * cell_h - TOOLS.y / 2.0 - 2.0)
-            .filter(|y| *y <= lowest).unwrap_or(lowest).max(rect.top() + TOOLS.y / 2.0 + 4.0);
-        egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0 - TOOLS.x / 2.0, middle), TOOLS)
-    }
-
-    /// The + for images and the microphone, on the session; above them, the words
-    /// heard so far while the player speaks.
-    fn tools(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, screen: egui::Rect, place: egui::Rect) {
-        ui.painter().rect(place, TOOLS.y / 2.0, theme::IDLE.gamma_multiply(0.95),
-                          egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
-        let plus = egui::Rect::from_center_size(egui::pos2(place.left() + 17.0, place.center().y), vec2(28.0, 28.0));
-        let microphone = egui::Rect::from_center_size(egui::pos2(place.right() - 17.0, place.center().y), vec2(28.0, 28.0));
+    /// The + for images and the microphone, at the right of the session's top bar.
+    fn tools(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, place: egui::Rect) {
+        let plus = egui::Rect::from_center_size(egui::pos2(place.left() + 13.0, place.center().y), vec2(TOOLS.y, TOOLS.y));
+        let microphone = egui::Rect::from_center_size(egui::pos2(place.right() - 13.0, place.center().y), vec2(TOOLS.y, TOOLS.y));
         ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| self.bar_images_menu(ui, terminal));
         ui.scope_builder(egui::UiBuilder::new().max_rect(microphone), |ui| self.microphone_button(ui, terminal));
-        let preview = self.atelier.dictation_preview(&terminal.id);
-        if !preview.is_empty() {
-            // Only a preview: the final text goes into the session's line when it is done.
-            let width = (screen.width() - 24.0).clamp(120.0, 460.0);
-            egui::Area::new(egui::Id::new(("heard", &terminal.id)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(egui::pos2(place.right(), place.top() - 6.0))
-                .pivot(egui::Align2::RIGHT_BOTTOM)
-                .interactable(false)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_max_width(width);
-                        ui.add(egui::Label::new(RichText::new(preview).italics().color(Color32::from_gray(200))).wrap());
-                    });
-                });
+    }
+
+    /// While the player speaks, a small bubble at the bottom of the session with their
+    /// voice of the last moments, the newest on the right; then, while Whisper writes,
+    /// the same bubble waiting. Nothing is written before the end.
+    fn voice_bubble(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, screen: egui::Rect) {
+        let Some(stage) = self.atelier.dictation_stage(&terminal.id) else { return };
+        let width = crate::voice::LEVEL_BARS as f32 * 4.0 + 26.0;
+        let bubble = egui::Rect::from_center_size(egui::pos2(screen.center().x, screen.bottom() - 14.0 - BUBBLE_HEIGHT / 2.0), vec2(width, BUBBLE_HEIGHT));
+        let label = if stage == "listening" { "Dictée en cours" } else { "Transcription en cours" };
+        let response = ui.interact(bubble, egui::Id::new(("voice", &terminal.id)), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        let painter = ui.painter_at(screen);
+        painter.rect(bubble, BUBBLE_HEIGHT / 2.0, theme::DEEP, egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        let middle = bubble.center().y;
+        if stage == "listening" {
+            for (at, level) in self.atelier.dictation_levels(&terminal.id).iter().enumerate() {
+                let x = bubble.left() + 15.0 + at as f32 * 4.0;
+                if *level < 0.05 {
+                    painter.circle_filled(egui::pos2(x, middle), 1.0, theme::ACCENT.gamma_multiply(0.5));
+                } else {
+                    let half = 1.5 + level * 9.0;
+                    painter.line_segment([egui::pos2(x, middle - half), egui::pos2(x, middle + half)], egui::Stroke::new(2.0, theme::ACCENT));
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        } else {
+            // Three dots taking turns while Whisper writes.
+            let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
+            for dot in 0..3 {
+                let colour = if dot == turn { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) };
+                painter.circle_filled(egui::pos2(bubble.center().x + (dot as f32 - 1.0) * 10.0, middle), 3.0, colour);
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         }
     }
 
@@ -1556,7 +1567,7 @@ impl App {
     }
 
     fn bar_plus(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
-        let plus = RichText::new("+").size(22.0).color(Color32::from_gray(220));
+        let plus = RichText::new("+").size(20.0).color(Color32::from_gray(220));
         let menu = ui.menu_button(plus, |ui| {
             ui.style_mut().visuals.button_frame = true;
             ui.spacing_mut().button_padding = vec2(6.0, 3.0);
@@ -1586,7 +1597,7 @@ impl App {
 
     fn microphone_button(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let stage = self.atelier.dictation_stage(&terminal.id);
-        let (place, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+        let (place, response) = ui.allocate_exact_size(vec2(TOOLS.y, TOOLS.y), Sense::click());
         let blocked = if stage.is_none() { self.atelier.dictation_blocked() } else { None };
         let label = match stage {
             Some("listening") => "Terminer la dictée",
@@ -1602,14 +1613,9 @@ impl App {
                 ui.ctx().request_repaint();
             }
             Some(_) => {
-                ui.painter().circle_filled(place.center(), 14.0, BAD);
-                // The voice, in five bars.
-                for (band, level) in self.atelier.dictation_spectrum(&terminal.id).iter().enumerate() {
-                    let x = place.center().x + (band as f32 - 2.0) * 4.0;
-                    let half = 1.5 + level * 7.5;
-                    ui.painter().line_segment([egui::pos2(x, place.center().y - half), egui::pos2(x, place.center().y + half)], egui::Stroke::new(2.4, Color32::WHITE));
-                }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                // Red while listening, with a square to stop: the voice shows in the bubble.
+                ui.painter().circle_filled(place.center(), 12.0, BAD);
+                ui.painter().rect_filled(egui::Rect::from_center_size(place.center(), vec2(8.0, 8.0)), 1.5, Color32::WHITE);
             }
             None if blocked.is_some() => {
                 let grey = Color32::from_gray(110);
@@ -1618,7 +1624,7 @@ impl App {
             }
             None => {
                 if hovered {
-                    ui.painter().circle_filled(place.center(), 14.0, Color32::from_gray(70));
+                    ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
                 }
                 paint_microphone(ui.painter(), place.center(), Color32::from_gray(220));
             }

@@ -1083,40 +1083,40 @@ fn the_keyboard_writes_on_the_sessions_own_line() {
 }
 
 #[test]
-fn the_tools_sit_on_the_input_line_and_stay_with_a_menu() {
+fn the_tools_sit_in_the_top_bar_whatever_the_screen_shows() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
     let terminal = a_session(&world.atelier, &mut window);
     let pane = window.state().pane_places()[0].1;
+    let in_the_bar = |window: &Harness<'static, App>| {
+        let microphone = window.get_by_label("Micro").rect();
+        let plus = window.get_by_label("+").rect();
+        assert!(pane.contains_rect(microphone) && pane.contains_rect(plus), "{pane:?} {microphone:?} {plus:?}");
+        assert!(microphone.bottom() < pane.top() + 40.0, "at the top: {microphone:?}");
+        assert!(microphone.right() > pane.right() - 30.0, "at the right: {microphone:?}");
+        assert!(plus.right() <= microphone.left() + 1.0 && (plus.center().y - microphone.center().y).abs() < 1.0, "side by side: {plus:?} {microphone:?}");
+        microphone
+    };
+    let first = in_the_bar(&window);
 
-    // At the end of its line, near the top here: the fake draws it on its fourth row.
-    let on_the_line = window.get_by_label_contains("Micro").rect();
-    assert!(pane.contains_rect(on_the_line), "{pane:?} {on_the_line:?}");
-    assert!(on_the_line.center().x > pane.center().x, "at the end of the line");
-    assert!(on_the_line.center().y < pane.center().y, "on the line, not at the bottom: {on_the_line:?}");
-
-    // A menu instead of its line: they wait in the corner, and the menu has the keyboard.
+    // A menu instead of the session's line: they do not move, and the menu has the keyboard.
     world.atelier.send_text(&terminal, "show-menu");
     wait_until(&mut window, "the menu", || terminal.screen_text().contains("Do you want to proceed?"));
-    assert_eq!(terminal.prompt_box(), None);
     frames(&mut window);
-    let in_the_corner = window.get_by_label_contains("Micro").rect();
-    assert!(in_the_corner.center().y > pane.center().y, "{in_the_corner:?}");
+    assert_eq!(in_the_bar(&window), first);
     window.event(egui::Event::Text("1".to_owned()));
     window.step();
     send_line(&mut window, &terminal, "1");
-
-    // Its line is back, and so are they.
     wait_until(&mut window, "the line", || terminal.prompt_box().is_some());
     frames(&mut window);
-    assert!(window.get_by_label_contains("Micro").rect().center().y < pane.center().y);
+    assert_eq!(in_the_bar(&window), first);
     world.atelier.shutdown();
 }
 
 #[test]
-fn a_plain_terminal_has_the_tools_on_its_prompt() {
+fn a_plain_terminal_has_the_tools_in_its_top_bar_too() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
@@ -1129,7 +1129,7 @@ fn a_plain_terminal_has_the_tools_on_its_prompt() {
     let pane = window.state().pane_places()[0].1;
     let tools = window.get_by_label_contains("Micro").rect();
     assert!(pane.contains_rect(tools));
-    assert!(tools.center().y < pane.center().y, "by its prompt, at the top of a fresh terminal: {tools:?}");
+    assert!(tools.bottom() < pane.top() + 40.0 && tools.right() > pane.right() - 30.0, "{pane:?} {tools:?}");
     world.atelier.shutdown();
 }
 
@@ -1182,7 +1182,7 @@ fn the_wheel_goes_back_through_a_terminals_history() {
 }
 
 #[test]
-fn the_words_come_while_speaking_and_the_voice_shows() {
+fn the_voice_shows_in_a_bubble_and_whisper_waits_for_the_end() {
     let _guard = one_at_a_time();
     let world = World::new();
     let model = fake_whisper(&world, "ce que je dis");
@@ -1198,26 +1198,59 @@ fn the_words_come_while_speaking_and_the_voice_shows() {
     let (atelier, mut window) = dictating_window(&world, microphone);
     frames(&mut window);
     let terminal = a_session(&atelier, &mut window);
+    assert!(window.query_by_label("Dictée en cours").is_none(), "no bubble before");
     click(&mut window, "Micro");
-    wait_until(&mut window, "the words so far", || atelier.dictation_preview(&terminal.id) == "ce que je dis");
-    assert!(atelier.dictation_spectrum(&terminal.id).iter().any(|band| *band > 0.3), "the voice in the button");
+    wait_until(&mut window, "the voice", || atelier.dictation_levels(&terminal.id).iter().filter(|bar| **bar > 0.5).count() >= 20);
     frames(&mut window);
-    window.get_by_label_contains("ce que je dis"); // seen over the session
-    assert!(!terminal.screen_text().contains("ce que je dis"), "not on its line yet");
+
+    // The bubble: at the bottom of the session, in its middle, over nothing else.
+    let pane = window.state().pane_places()[0].1;
+    let bubble = window.get_by_label("Dictée en cours").rect();
+    assert!(pane.contains_rect(bubble), "{pane:?} {bubble:?}");
+    assert!(bubble.bottom() > pane.bottom() - 60.0, "at the bottom: {bubble:?}");
+    assert!((bubble.center().x - pane.center().x).abs() < 2.0, "in the middle: {bubble:?}");
+    assert!(bubble.width() < 200.0 && bubble.height() <= 32.0, "small: {bubble:?}");
+    window.get_by_label("Terminer la dictée"); // the microphone stops it, from the top bar
+
+    // No words while speaking, and no Whisper running for them.
+    std::thread::sleep(Duration::from_millis(2500));
+    frames(&mut window);
+    assert!(window.query_by_label_contains("ce que je dis").is_none());
+    assert!(!terminal.screen_text().contains("ce que je dis"));
+    let runs = || fs::read_to_string(format!("{}.log", model.display())).unwrap_or_default().lines().count();
+    assert_eq!(runs(), 0, "Whisper waits for the end");
     assert_eq!(window.state().pane_places().len(), 1);
 
-    // Only on the card, while speaking: the processor would not keep up.
-    assert!(fs::read_to_string(format!("{}.log", model.display())).unwrap().lines().all(|line| !line.contains("-ng")));
-
-    // The final text is the one that counts.
-    fs::write(&model, "ce que je dis pour de bon").unwrap();
+    // Done: one Whisper, the text on the line, the bubble gone.
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
     frames(&mut window);
-    assert!(window.query_by_label_contains("ce que je dis").is_none(), "the preview is gone");
-    send_line(&mut window, &terminal, "ce que je dis pour de bon");
-    assert_eq!(atelier.dictation_preview(&terminal.id), "");
-    assert_eq!(atelier.dictation_spectrum(&terminal.id), [0.0; 5]);
+    assert!(window.query_by_label("Dictée en cours").is_none() && window.query_by_label("Transcription en cours").is_none(), "the bubble is gone");
+    send_line(&mut window, &terminal, "ce que je dis");
+    assert_eq!(runs(), 1, "once, for the whole speech");
+    assert_eq!(atelier.dictation_levels(&terminal.id), [0.0; atelier::voice::LEVEL_BARS]);
+    atelier.shutdown();
+}
+
+#[test]
+fn the_bubble_waits_while_whisper_writes() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let model = fake_whisper(&world, "un texte");
+    // The fake Whisper takes its time when its model says so.
+    fs::write(format!("{}.slow", model.display()), "").unwrap();
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    let terminal = a_session(&atelier, &mut window);
+    click(&mut window, "Micro");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "writing", || atelier.dictation_stage(&terminal.id) == Some("writing"));
+    frames(&mut window);
+    window.get_by_label("Transcription en cours");
+    assert!(window.query_by_label("Dictée en cours").is_none());
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    frames(&mut window);
+    assert!(window.query_by_label("Transcription en cours").is_none());
     atelier.shutdown();
 }
 

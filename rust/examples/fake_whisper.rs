@@ -11,6 +11,10 @@ fn main() {
     let mut log = fs::OpenOptions::new().create(true).append(true).open(format!("{model}.log")).unwrap();
     let sound = fs::read(value("-f")).unwrap_or_default();
     writeln!(log, "{} sound={}", args.join(" "), sound.starts_with(b"RIFF")).unwrap();
+    // A test that wants to see it at work leaves a "<model>.slow" file next to the model.
+    if std::path::Path::new(&format!("{model}.slow")).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     let text = fs::read_to_string(&model).unwrap();
     if text.starts_with("FAIL:") {
         std::process::exit(1);

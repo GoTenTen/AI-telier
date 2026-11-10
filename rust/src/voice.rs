@@ -22,8 +22,10 @@ const VOCABULARY: &str = "Claude, Antigravity, Gemini, Ai-telier, Roblox, Rojo, 
 
 /// What Whisper was measured to need on the graphics card, 1.03 GB, and some margin.
 const CARD_NEED_MIB: u64 = 1400;
-const SPECTRUM_WINDOW: usize = 512;
-const SPECTRUM_BANDS: [f32; 5] = [250.0, 500.0, 1000.0, 2000.0, 3500.0];
+/// One bar of the voice's bubble: a twentieth of a second.
+const LEVEL_SAMPLES: usize = RATE as usize / 20;
+/// How many bars the bubble shows: the last second and a half.
+pub const LEVEL_BARS: usize = 30;
 
 /// Records until told to stop, adding to what is shared as it goes.
 pub type Microphone = Arc<dyn Fn(Arc<AtomicBool>, Arc<Mutex<Vec<i16>>>) -> Result<(), String> + Send + Sync>;
@@ -33,25 +35,22 @@ pub fn card_has_room(used_mib: u64, total_mib: u64) -> bool {
     total_mib.saturating_sub(used_mib) >= CARD_NEED_MIB
 }
 
-/// How strong the voice is around each band's pitch just now, each from 0 to 1.
-pub fn spectrum(samples: &[i16]) -> [f32; 5] {
-    let window = &samples[samples.len().saturating_sub(SPECTRUM_WINDOW)..];
-    SPECTRUM_BANDS.map(|pitch| {
-        if window.is_empty() {
-            return 0.0;
+/// How loud the voice was in each of the last `LEVEL_BARS` twentieths of a second,
+/// the oldest first, each from 0 (silence, or not yet recorded) to 1.
+pub fn levels(samples: &[i16]) -> [f32; LEVEL_BARS] {
+    let mut bars = [0.0; LEVEL_BARS];
+    let whole = samples.len() / LEVEL_SAMPLES;
+    for (back, bar) in bars.iter_mut().rev().enumerate() {
+        if back >= whole {
+            break;
         }
-        // Goertzel: the strength of one pitch, without a whole Fourier transform.
-        let step = 2.0 * (std::f32::consts::TAU * pitch / RATE as f32).cos();
-        let (mut before, mut older) = (0.0f32, 0.0f32);
-        for sample in window {
-            let now = *sample as f32 / 32768.0 + step * before - older;
-            older = before;
-            before = now;
-        }
-        let strength = (before * before + older * older - step * before * older).max(0.0).sqrt() * 2.0 / window.len() as f32;
-        // In decibels, as the ear hears it: -60 dB and below is silence.
-        ((20.0 * strength.max(1e-6).log10() + 60.0) / 50.0).clamp(0.0, 1.0)
-    })
+        let end = (whole - back) * LEVEL_SAMPLES;
+        let chunk = &samples[end - LEVEL_SAMPLES..end];
+        let power = chunk.iter().map(|s| (*s as f32 / 32768.0).powi(2)).sum::<f32>() / chunk.len() as f32;
+        // In decibels, as the ear hears it: -55 dB and below is silence, -10 dB is a shout.
+        *bar = ((10.0 * power.max(1e-9).log10() + 55.0) / 45.0).clamp(0.0, 1.0);
+    }
+    bars
 }
 
 pub fn long_enough(samples: &[i16]) -> bool {
@@ -188,18 +187,10 @@ fn run_whisper(whisper: &Path, model: &Path, sound: &Path, out: &Path, gpu: bool
     fs::read_to_string(out.with_extension("txt")).map_err(|_| "Whisper n'a rien rendu".to_owned())
 }
 
-/// What was said so far, for the player to see while speaking: on the card or not at all.
-pub fn transcribe_quickly(whisper: &Path, model: &Path, samples: &[i16], folder: &Path) -> Result<String, String> {
-    transcribe_with(whisper, model, samples, folder, false)
-}
-
-/// The text of a recording. The graphics card is the quick way; should it refuse
-/// all the same, the processor does it, slower. Nothing is kept.
+/// The text of a recording, once the player has finished speaking. The graphics card
+/// is the quick way; should it refuse all the same, the processor does it, slower.
+/// Nothing is kept.
 pub fn transcribe(whisper: &Path, model: &Path, samples: &[i16], folder: &Path) -> Result<String, String> {
-    transcribe_with(whisper, model, samples, folder, true)
-}
-
-fn transcribe_with(whisper: &Path, model: &Path, samples: &[i16], folder: &Path, slow_if_needed: bool) -> Result<String, String> {
     if !whisper.is_file() || !model.is_file() {
         return Err("Whisper n'est pas installé".to_owned());
     }
@@ -207,9 +198,7 @@ fn transcribe_with(whisper: &Path, model: &Path, samples: &[i16], folder: &Path,
     let name = crate::system::random_id();
     let (sound, out) = (folder.join(format!("{name}.wav")), folder.join(&name));
     fs::write(&sound, wav_from_samples(samples)).map_err(|error| error.to_string())?;
-    let text = run_whisper(whisper, model, &sound, &out, true).or_else(|problem| {
-        if slow_if_needed { run_whisper(whisper, model, &sound, &out, false) } else { Err(problem) }
-    });
+    let text = run_whisper(whisper, model, &sound, &out, true).or_else(|_| run_whisper(whisper, model, &sound, &out, false));
     let _ = fs::remove_file(&sound);
     let _ = fs::remove_file(out.with_extension("txt"));
     text.map(|raw| clean_transcript(&raw))
@@ -249,19 +238,24 @@ mod tests {
     }
 
     #[test]
-    fn the_spectrum_follows_the_pitch_and_the_volume() {
-        let tone = |pitch: f32, level: f32| -> Vec<i16> {
-            (0..1024).map(|at| ((std::f32::consts::TAU * pitch * at as f32 / RATE as f32).sin() * level * 32767.0) as i16).collect()
+    fn the_bars_follow_the_loudness_newest_on_the_right() {
+        let tone = |level: f32, samples: usize| -> Vec<i16> {
+            (0..samples).map(|at| ((std::f32::consts::TAU * 440.0 * at as f32 / RATE as f32).sin() * level * 32767.0) as i16).collect()
         };
-        assert_eq!(spectrum(&[]), [0.0; 5]);
-        assert_eq!(spectrum(&vec![0; 1024]), [0.0; 5], "silence");
-        for (band, pitch) in SPECTRUM_BANDS.iter().enumerate() {
-            let bands = spectrum(&tone(*pitch, 0.3));
-            let strongest = (0..5).max_by(|a, b| bands[*a].total_cmp(&bands[*b])).unwrap();
-            assert_eq!(strongest, band, "{pitch}: {bands:?}");
-        }
-        assert!(spectrum(&tone(1000.0, 0.5))[2] > spectrum(&tone(1000.0, 0.01))[2], "louder is higher");
-        assert!(spectrum(&tone(1000.0, 1.0)).iter().all(|band| (0.0..=1.0).contains(band)));
+        assert_eq!(levels(&[]), [0.0; LEVEL_BARS]);
+        assert_eq!(levels(&vec![0; RATE as usize * 3]), [0.0; LEVEL_BARS], "silence");
+        // A loud second, then half a second of silence: the bars on the right drop.
+        let mut said = tone(0.5, RATE as usize);
+        said.extend(vec![0; RATE as usize / 2]);
+        let bars = levels(&said);
+        assert!(bars[..LEVEL_BARS - 10].iter().all(|bar| *bar > 0.6), "{bars:?}");
+        assert!(bars[LEVEL_BARS - 10..].iter().all(|bar| *bar == 0.0), "{bars:?}");
+        // Only the start of a word: the older bars are empty.
+        let bars = levels(&tone(0.5, LEVEL_SAMPLES * 3));
+        assert!(bars[..LEVEL_BARS - 3].iter().all(|bar| *bar == 0.0) && bars[LEVEL_BARS - 3..].iter().all(|bar| *bar > 0.6), "{bars:?}");
+        assert!(levels(&tone(0.5, RATE as usize))[LEVEL_BARS - 1] > levels(&tone(0.01, RATE as usize))[LEVEL_BARS - 1], "louder is higher");
+        assert!(levels(&tone(1.0, RATE as usize)).iter().all(|bar| (0.0..=1.0).contains(bar)));
+        assert_eq!(levels(&tone(0.5, LEVEL_SAMPLES - 1)), [0.0; LEVEL_BARS], "an unfinished bar waits");
     }
 
     #[test]

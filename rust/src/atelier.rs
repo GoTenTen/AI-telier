@@ -407,7 +407,6 @@ struct Dictation {
     stop: Arc<AtomicBool>,
     writing: bool,
     heard: Arc<Mutex<Vec<i16>>>,
-    preview: Arc<Mutex<String>>,
 }
 
 /// Reads the clipboard. The tests hand over their own, and leave the player's alone.
@@ -1309,36 +1308,10 @@ impl Atelier {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let heard = Arc::new(Mutex::new(Vec::new()));
-        let preview = Arc::new(Mutex::new(String::new()));
-        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false, heard: heard.clone(), preview: preview.clone() });
+        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false, heard: heard.clone() });
         let (atelier, terminal) = (self.clone(), terminal.clone());
         let folder = self.paths.data.join("voice");
-        // The words so far, again and again while the player speaks. One Whisper at a
-        // time: the last one is finished before the final text is asked for.
-        let previews = {
-            let (atelier, whisper, model, folder, stop, heard, preview) = (self.clone(), whisper.clone(), model.clone(), folder.clone(), stop.clone(), heard.clone(), preview.clone());
-            std::thread::spawn(move || {
-                let mut done_at = 0;
-                while !stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(100));
-                    let so_far = heard.lock().unwrap().clone();
-                    if so_far.len() < done_at + crate::voice::RATE as usize + crate::voice::RATE as usize / 2 {
-                        continue;
-                    }
-                    done_at = so_far.len();
-                    // The end of a long speech is what the player is reading.
-                    let recent = &so_far[so_far.len().saturating_sub(30 * crate::voice::RATE as usize)..];
-                    match crate::voice::transcribe_quickly(&whisper, &model, recent, &folder) {
-                        Ok(text) if !stop.load(Ordering::SeqCst) => {
-                            *preview.lock().unwrap() = text;
-                            atelier.wake();
-                        }
-                        Ok(_) => {}
-                        Err(_) => break, // the final text still comes
-                    }
-                }
-            })
-        };
+        // Whisper only once the player has finished: nothing runs on the card while they speak.
         std::thread::spawn(move || {
             let result = (atelier.microphone)(stop.clone(), heard.clone());
             stop.store(true, Ordering::SeqCst); // it may have stopped by itself
@@ -1346,7 +1319,6 @@ impl Atelier {
                 current.writing = true;
             }
             atelier.wake();
-            let _ = previews.join();
             let samples = std::mem::take(&mut *heard.lock().unwrap());
             let written = result.and_then(|_| {
                 if !crate::voice::long_enough(&samples) {
@@ -1397,15 +1369,10 @@ impl Atelier {
         self.gpu.lock().unwrap().1 = reading;
     }
 
-    /// The words heard so far, while the player is still speaking.
-    pub fn dictation_preview(&self, terminal: &str) -> String {
-        self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal).map(|d| d.preview.lock().unwrap().clone()).unwrap_or_default()
-    }
-
-    /// The voice just now, for the spectrum in the button.
-    pub fn dictation_spectrum(&self, terminal: &str) -> [f32; 5] {
+    /// The voice of the last moments, for the bubble shown while the player speaks.
+    pub fn dictation_levels(&self, terminal: &str) -> [f32; crate::voice::LEVEL_BARS] {
         self.dictation.lock().unwrap().as_ref().filter(|d| d.terminal == terminal)
-            .map_or([0.0; 5], |d| crate::voice::spectrum(&d.heard.lock().unwrap()))
+            .map_or([0.0; crate::voice::LEVEL_BARS], |d| crate::voice::levels(&d.heard.lock().unwrap()))
     }
 
     /// What is on a session's screen, for whoever looks into why it stopped.

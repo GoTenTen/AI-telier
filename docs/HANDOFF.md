@@ -128,6 +128,10 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
    ailleurs.
 3. Versions compilées automatiquement (CI) et un installeur : ne plus
    compiler à la main.
-4. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+4. Dictée en direct, en réglage à activer : les mots s'affichaient pendant
+   qu'on parlait, mais Whisper tournait sans arrêt sur la carte graphique.
+   Retirée le 2026-11-10 (le texte arrive à la fin) ; le code est dans
+   l'historique de git (`dictation_preview`, `transcribe_quickly`).
+5. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.
