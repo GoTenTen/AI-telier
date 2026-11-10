@@ -13,6 +13,7 @@ pub mod projects;
 pub mod sounds;
 pub mod system;
 pub mod terminal;
+pub mod theme;
 pub mod ui;
 pub mod view;
 pub mod voice;

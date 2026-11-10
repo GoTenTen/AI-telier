@@ -1752,6 +1752,7 @@ impl Atelier {
             "agy_model" => value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
             "sound_volume" => value.parse::<u8>().is_ok_and(|volume| volume <= 100),
             "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
+            "window" => crate::ui::saved_window(value).is_some(),
             _ => false,
         };
         if !allowed {

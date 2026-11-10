@@ -14,10 +14,11 @@ use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MOD
 use crate::opencode::Agent;
 use crate::sounds::{self, Sound};
 use crate::terminal::Terminal;
+use crate::theme::{self, icon};
 use crate::view;
 
 const PANE_MIN: f32 = 160.0;
-const SIDE: f32 = 280.0;
+const SIDE: f32 = 300.0;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
 const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
@@ -167,6 +168,7 @@ pub struct App {
     atelier: Arc<Atelier>,
     state: Value,
     read_at: Instant,
+    window_read: Instant,
     tab: Tab,
     dialog: Dialog,
     notice: String,
@@ -183,6 +185,30 @@ pub struct App {
     probe: Option<Probe>,
     done_tx: Sender<Result<(), String>>,
     done_rx: Receiver<Result<(), String>>,
+}
+
+/// Where the window was and how big, as the settings keep it: "x,y,width,height,maximized".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowPlace {
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub maximized: bool,
+}
+
+pub fn saved_window(value: &str) -> Option<WindowPlace> {
+    let parts: Vec<&str> = value.split(',').collect();
+    let [x, y, width, height, maximized] = parts.as_slice() else { return None };
+    let number = |text: &str| text.trim().parse::<f32>().ok().filter(|n| n.is_finite() && n.abs() < 20000.0);
+    let place = WindowPlace {
+        position: [number(x)?, number(y)?],
+        size: [number(width)?, number(height)?],
+        maximized: match *maximized { "1" => true, "0" => false, _ => return None },
+    };
+    (place.size[0] >= 400.0 && place.size[1] >= 300.0).then_some(place)
+}
+
+fn window_setting(place: WindowPlace) -> String {
+    format!("{:.0},{:.0},{:.0},{:.0},{}", place.position[0], place.position[1], place.size[0], place.size[1], u8::from(place.maximized))
 }
 
 /// 45 s, 3 min 20, 12 min, 1 h 05
@@ -241,7 +267,7 @@ fn dot(ui: &mut egui::Ui, colour: Color32) {
 
 fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, Color32::from_gray(50));
+    ui.painter().rect_filled(rect, 2.0, theme::IDLE);
     let mut filled = rect;
     filled.set_width(rect.width() * share.clamp(0.0, 1.0));
     ui.painter().rect_filled(filled, 2.0, colour);
@@ -263,7 +289,7 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, h
         let width = (ui.available_width() - 38.0).max(10.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
         let track = egui::Rect::from_center_size(rect.center(), vec2(width, 5.0));
-        ui.painter().rect_filled(track, 2.0, Color32::from_gray(50));
+        ui.painter().rect_filled(track, 2.0, theme::IDLE);
         let mut filled = track;
         filled.set_width(track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32);
         ui.painter().rect_filled(filled, 2.0, colour);
@@ -275,21 +301,90 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, h
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
-fn wide(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add_sized([ui.available_width(), 26.0], egui::Button::new(label)).clicked()
+/// A card's title; what the card is for shows when the pointer rests on the small i.
+fn title(ui: &mut egui::Ui, text: &str, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).font(theme::bold(15.0)).color(theme::TEXT));
+        if !hint.is_empty() {
+            let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            let colour = if response.hovered() { theme::TEXT } else { theme::WEAK };
+            ui.painter().circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.0, colour));
+            ui.painter().text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(10.5), colour);
+            response.on_hover_text(hint);
+        }
+    });
+    ui.add_space(2.0);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Plain,
+    /// The one thing the card is for.
+    Main,
+    Danger,
+}
+
+/// A button with an icon before its words. Without `width`, as wide as its words.
+fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, width: Option<f32>) -> egui::Response {
+    let icon_font = icon.and(theme::icon_font(15.0));
+    let lead = if icon_font.is_some() { 24.0 } else { 0.0 };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let words = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size();
+    let size = vec2(width.unwrap_or(words.x + lead + 24.0), 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let (hovered, held) = (response.hovered() && enabled, response.is_pointer_button_down_on() && enabled);
+        let (fill, ink) = match look {
+            Look::Main => (if held { theme::ACCENT.gamma_multiply(0.8) } else if hovered { theme::ACCENT_HOVER } else { theme::ACCENT }, Color32::WHITE),
+            Look::Danger => (if hovered { BAD.gamma_multiply(0.22) } else { Color32::TRANSPARENT }, BAD),
+            Look::Plain => (if held { theme::HELD } else if hovered { theme::HOVER } else { theme::IDLE }, theme::TEXT),
+        };
+        let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 7.0, fill);
+        if look == Look::Danger {
+            painter.rect_stroke(rect, 7.0, egui::Stroke::new(1.0, BAD.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+        }
+        // Words in the middle of a button sized to them, from the left in a wide one.
+        let start = if width.is_some() { rect.left() + 12.0 } else { rect.center().x - (lead + words.x) / 2.0 };
+        if let (Some(icon), Some(icon_font)) = (icon, icon_font) {
+            painter.text(egui::pos2(start + 8.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, icon_font, ink);
+        }
+        painter.text(egui::pos2(start + lead, rect.center().y), egui::Align2::LEFT_CENTER, label, font, ink);
+    }
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
+
+/// A button the width of the side panel.
+fn wide_with(ui: &mut egui::Ui, icon: char, label: &str, look: Look) -> bool {
+    let width = ui.available_width();
+    icon_button(ui, Some(icon), label, look, Some(width)).clicked()
+}
+
+/// A label before what it names, all of them the same width so the pickers line up.
+fn labelled<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(64.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(64.0);
+            ui.label(RichText::new(label).color(theme::WEAK));
+        });
+        add(ui)
+    }).inner
 }
 
 fn pick(ui: &mut egui::Ui, id: &str, value: &str, options: &[(String, String)]) -> Option<String> {
     let shown = options.iter().find(|o| o.0 == value).map(|o| o.1.clone()).unwrap_or_else(|| value.to_owned());
     let mut chosen = None;
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(ui.available_width().min(170.0)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width((ui.available_width() - 4.0).clamp(60.0, 190.0)).show_ui(ui, |ui| {
         for (key, label) in options {
             if ui.selectable_label(key == value, label).clicked() {
                 chosen = Some(key.clone());
@@ -323,7 +418,7 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
+        Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -362,7 +457,7 @@ impl App {
         let mut logins_read_at = self.logins_read_at;
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
-            ui.heading("Ai-telier");
+            ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
@@ -371,24 +466,43 @@ impl App {
         let path = self.state["project_list"].as_array().into_iter().flatten()
             .find(|p| p["name"] == current.as_str()).and_then(|p| p["path"].as_str()).unwrap_or("Ajoute un dossier dans Projets").to_owned();
         let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
-        if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(RichText::new(label).strong())).clicked() {
+        let width = ui.available_width();
+        if icon_button(ui, Some(icon::FOLDER), &label, Look::Plain, Some(width)).on_hover_text("Changer de projet").clicked() {
             self.tab = Tab::Projects;
         }
         ui.add(egui::Label::new(RichText::new(path).small().weak()).truncate());
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let waiting = self.waiting.len();
-            let work = if waiting > 0 { format!("Travail ({waiting})") } else { "Travail".to_owned() };
-            for (tab, label) in [(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Model, "Modèle".to_owned()), (Tab::Settings, "Paramètres".to_owned())] {
-                if ui.selectable_label(self.tab == tab, label).clicked() {
-                    self.tab = tab;
-                    logins_read_at = None;
-                }
+        // The tabs, as one bar cut in four equal parts.
+        let waiting = self.waiting.len();
+        let work = if waiting > 0 { format!("Travail ({waiting})") } else { "Travail".to_owned() };
+        let tabs = [(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Model, "Modèle".to_owned()), (Tab::Settings, "Paramètres".to_owned())];
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        ui.painter().rect_filled(track, 8.0, theme::DEEP);
+        let part = (track.width() - 6.0) / tabs.len() as f32;
+        for (at, (tab, label)) in tabs.into_iter().enumerate() {
+            let rect = egui::Rect::from_min_size(track.min + vec2(3.0 + at as f32 * part, 3.0), vec2(part, track.height() - 6.0));
+            let response = ui.interact(rect, egui::Id::new(("tab", at)), Sense::click());
+            let chosen = self.tab == tab;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, &label));
+            if chosen {
+                ui.painter().rect_filled(rect, 6.0, theme::HELD);
+            } else if response.hovered() {
+                ui.painter().rect_filled(rect, 6.0, theme::IDLE);
             }
-        });
+            let ink = if chosen { Color32::WHITE } else if response.hovered() { theme::TEXT } else { theme::WEAK };
+            let colour = if waiting > 0 && tab == Tab::Work { WAIT } else { ink };
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(13.0), colour);
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.tab = tab;
+                logins_read_at = None;
+            }
+        }
         self.logins_read_at = logins_read_at;
-        ui.separator();
+        ui.add_space(10.0);
+        let width = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Nothing in it may widen the panel: what is too long is cut.
+            ui.set_max_width(width);
             match self.tab {
                 Tab::Work => self.work_tab(ui),
                 Tab::Projects => self.projects_tab(ui),
@@ -402,24 +516,21 @@ impl App {
         let settings = self.state["settings"].clone();
         let ctx = ui.ctx().clone();
         card(ui, |ui| {
-            ui.strong("Sessions d'IA");
+            title(ui, "Sessions d'IA", "Claude Code ou Antigravity, dans un panneau : sur une tâche, dans sa propre copie du projet et sa branche, ou en session libre, comme chef d'orchestre.");
             let accounts = self.account_options();
             let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
-            ui.horizontal(|ui| {
-                ui.label("Compte");
+            labelled(ui, "Compte", |ui| {
                 if let Some(value) = pick(ui, "account", &chosen, &accounts) {
                     self.setting("account", &value);
                 }
             });
             if chosen.starts_with("claude") {
-                ui.horizontal(|ui| {
-                    ui.label("Modèle");
+                labelled(ui, "Modèle", |ui| {
                     if let Some(value) = pick(ui, "claude_model", settings["claude_model"].as_str().unwrap_or(""), &owned(&CLAUDE_MODELS)) {
                         self.setting("claude_model", &value);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Effort");
+                labelled(ui, "Effort", |ui| {
                     if let Some(value) = pick(ui, "claude_effort", settings["claude_effort"].as_str().unwrap_or(""), &owned(&CLAUDE_EFFORTS)) {
                         self.setting("claude_effort", &value);
                     }
@@ -428,22 +539,22 @@ impl App {
             if chosen == "antigravity" {
                 self.agy_pickers(ui, &settings, "session");
             }
-            if wide(ui, "Nouvelle tâche") {
+            if wide_with(ui, icon::TASK, "Nouvelle tâche", Look::Main) {
                 self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
             }
-            if wide(ui, "Session libre") {
+            if wide_with(ui, icon::CHAT, "Session libre", Look::Plain) {
                 match self.atelier.open_free_session(&chosen) {
                     Ok(terminal) => self.reveal_terminal(&terminal.id),
                     Err(problem) => self.notice = problem.to_string(),
                 }
             }
-            if wide(ui, "Ajouter un compte") {
+            if wide_with(ui, icon::PERSON_ADD, "Ajouter un compte", Look::Plain) {
                 self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
             }
             let selected = self.atelier.accounts().into_iter().find(|a| a.id == chosen && a.home.is_some());
             if let Some(account) = selected {
                 let name = account.name.clone();
-                if wide(ui, &format!("Retirer le compte {name}")) {
+                if wide_with(ui, icon::DELETE, &format!("Retirer le compte {name}"), Look::Danger) {
                     let ident = account.id.clone();
                     self.dialog = Dialog::Confirm {
                         text: format!("Retirer le compte « {name} » et son dossier de connexion ?"),
@@ -453,12 +564,10 @@ impl App {
             }
         });
         card(ui, |ui| {
-            ui.strong("Super agents");
-            ui.weak("Antigravity sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
+            title(ui, "Super agents", "Antigravity sur une mission, dans sa propre branche. Le calcul se fait chez Google.");
             self.agy_pickers(ui, &settings, "super");
             let limits: Vec<(String, String)> = SUPER_LIMITS.iter().map(|limit| (limit.to_string(), limit.to_string())).collect();
-            ui.horizontal(|ui| {
-                ui.label("À la fois, au plus");
+            labelled(ui, "À la fois, au plus", |ui| {
                 if let Some(value) = pick(ui, "super_limit", settings["super_limit"].as_str().unwrap_or("2"), &limits) {
                     self.setting("super_limit", &value);
                 }
@@ -469,8 +578,7 @@ impl App {
                 ui.colored_label(WAIT, "Pas de chef : ouvre une session Claude");
             } else {
                 let current = self.state["chief_id"].as_str().unwrap_or("").to_owned();
-                ui.horizontal(|ui| {
-                    ui.label("Chef");
+                labelled(ui, "Chef", |ui| {
                     if let Some(id) = pick(ui, "chief", &current, &chiefs) {
                         self.atelier.choose_chief(&id);
                         self.read_state();
@@ -481,23 +589,21 @@ impl App {
             if requests > 0 {
                 ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
             }
-            if wide(ui, "Nouvelle mission") {
+            if wide_with(ui, icon::FLAG, "Nouvelle mission", Look::Plain) {
                 let project = self.current_project();
                 let (from, branches) = self.branches_of(&project);
                 self.dialog = Dialog::NewMission { project, from, branches, mission: String::new() };
             }
         });
         card(ui, |ui| {
-            ui.strong("Agents locaux");
-            ui.weak("Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
+            title(ui, "Agents locaux", "Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
             let efforts: Vec<(String, String)> = AGENT_EFFORTS.iter().map(|(k, l, m)| ((*k).to_owned(), format!("{l} ({m} min)"))).collect();
-            ui.horizontal(|ui| {
-                ui.label("Effort");
+            labelled(ui, "Effort", |ui| {
                 if let Some(value) = pick(ui, "agent_effort", settings["agent_effort"].as_str().unwrap_or("medium"), &efforts) {
                     self.setting("agent_effort", &value);
                 }
             });
-            if wide(ui, "Nouvel agent") {
+            if wide_with(ui, icon::ROBOT, "Nouvel agent", Look::Plain) {
                 self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
             }
         });
@@ -505,7 +611,7 @@ impl App {
     }
 
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.strong("En cours");
+        title(ui, "En cours", "");
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
@@ -610,7 +716,7 @@ impl App {
         let ctx = ui.ctx().clone();
         if !current.is_empty() {
             card(ui, |ui| {
-                ui.strong(&current);
+                title(ui, &current, "");
                 ui.add(egui::Label::new(RichText::new(view["path"].as_str().unwrap_or("")).small().weak()).truncate());
                 let changes = view["changes"].as_i64().unwrap_or(0);
                 let branch = view["branch"].as_str().unwrap_or("…");
@@ -669,7 +775,7 @@ impl App {
             });
         }
         card(ui, |ui| {
-            ui.strong("Tous les projets");
+            title(ui, "Tous les projets", "");
             for project in self.state["project_list"].as_array().cloned().unwrap_or_default() {
                 let name = project["name"].as_str().unwrap_or("").to_owned();
                 ui.horizontal(|ui| {
@@ -688,7 +794,7 @@ impl App {
                     });
                 });
             }
-            if wide(ui, "Ajouter un dossier") {
+            if wide_with(ui, icon::FOLDER_ADD, "Ajouter un dossier", Look::Plain) {
                 self.dialog = Dialog::AddProject { path: String::new(), name: String::new(), named: false, test: String::new(), roblox: false };
             }
         });
@@ -709,8 +815,7 @@ impl App {
                 names.push((name_of(model), name_of(model)));
             }
         }
-        ui.horizontal(|ui| {
-            ui.label("Modèle");
+        labelled(ui, "Modèle", |ui| {
             if let Some(chosen) = pick(ui, &format!("{place}-agy-model"), &name, &names) {
                 let same = |m: &&Value| name_of(m) == chosen;
                 let id = models.iter().filter(same).find(|m| m["effort"] == effort.as_str())
@@ -725,8 +830,7 @@ impl App {
             Some((m["id"].as_str()?.to_owned(), label.to_owned()))
         }).collect();
         if efforts.len() > 1 {
-            ui.horizontal(|ui| {
-                ui.label("Effort");
+            labelled(ui, "Effort", |ui| {
                 if let Some(id) = pick(ui, &format!("{place}-agy-effort"), &current, &efforts) {
                     self.setting("agy_model", &id);
                 }
@@ -742,19 +846,18 @@ impl App {
             std::thread::spawn(move || atelier.refresh_logins());
         }
         card(ui, |ui| {
-            ui.strong("Comptes");
-            ui.weak("La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
+            title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
         });
         for (account, login) in self.atelier.logins() {
             card(ui, |ui| {
-                ui.strong(&account.name);
+                title(ui, &account.name, "");
                 if account.provider == "antigravity" {
                     ui.weak("Un seul compte Google à la fois sur ce PC. Pour en changer : déconnecte-toi, puis reconnecte-toi avec l'autre.");
                     let update = self.atelier.agy_update_state();
                     if update["running"] == true {
                         ui.add_enabled(false, egui::Button::new("Mise à jour d'Antigravity…").min_size(egui::vec2(ui.available_width(), 0.0)));
                     } else {
-                        if wide(ui, "Mettre à jour Antigravity") {
+                        if wide_with(ui, icon::SYNC, "Mettre à jour Antigravity", Look::Plain) {
                             self.atelier.update_antigravity();
                         }
                         if let Some(said) = update["said"].as_str().filter(|s| !s.is_empty()) {
@@ -775,7 +878,7 @@ impl App {
                     }
                 }
                 if login["connected"] == true {
-                    if wide(ui, &format!("Se déconnecter de {}", account.name)) {
+                    if wide_with(ui, icon::SIGN_OUT, &format!("Se déconnecter de {}", account.name), Look::Plain) {
                         let warning = if account.home.is_some() { String::new() } else if account.provider == "claude" {
                             " Claude Code sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
                         } else {
@@ -787,13 +890,13 @@ impl App {
                             yes: Box::new(move |atelier| atelier.logout(&ident).map_err(|p| p.to_string())),
                         };
                     }
-                } else if login["connected"] == false && wide(ui, &format!("Se connecter à {}", account.name)) {
+                } else if login["connected"] == false && wide_with(ui, icon::SIGN_IN, &format!("Se connecter à {}", account.name), Look::Main) {
                     match self.atelier.open_login(&account.id) {
                         Ok(terminal) => self.reveal_terminal(&terminal.id),
                         Err(problem) => self.notice = problem.to_string(),
                     }
                 }
-                if account.home.is_some() && wide(ui, &format!("Retirer {}", account.name)) {
+                if account.home.is_some() && wide_with(ui, icon::DELETE, &format!("Retirer {}", account.name), Look::Danger) {
                     let (ident, name) = (account.id.clone(), account.name.clone());
                     self.dialog = Dialog::Confirm {
                         text: format!("Retirer le compte « {name} » et son dossier de connexion ?"),
@@ -802,12 +905,12 @@ impl App {
                 }
             });
         }
-        if wide(ui, "Ajouter un compte") {
+        if wide_with(ui, icon::PERSON_ADD, "Ajouter un compte", Look::Plain) {
             self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
         }
         ui.add_space(6.0);
         card(ui, |ui| {
-            ui.strong("Sons");
+            title(ui, "Sons", "");
             let playing = *self.playing.lock().unwrap();
             for (number, sound) in sounds::ORDER.iter().enumerate() {
                 let name = RichText::new(format!("{}. {}", number + 1, sound.name())).strong();
@@ -819,10 +922,9 @@ impl App {
             }
             let mut volume: f32 = self.state["settings"]["sound_volume"].as_str().and_then(|v| v.parse().ok()).unwrap_or(100.0);
             ui.add_space(4.0);
-            let slider = ui.horizontal(|ui| {
-                ui.label("Volume");
+            let slider = labelled(ui, "Volume", |ui| {
                 ui.add(egui::Slider::new(&mut volume, 0.0..=100.0).step_by(5.0).suffix(" %"))
-            }).inner;
+            });
             if slider.changed() {
                 let value = (volume.round() as u8).to_string();
                 self.setting("sound_volume", &value);
@@ -842,12 +944,14 @@ impl App {
         let model = self.state["model"].clone();
         let kind = model["kind"].as_str().unwrap_or("off").to_owned();
         card(ui, |ui| {
-            ui.strong("Modèle local");
+            title(ui, "Modèle local", "");
             ui.label(short_model(model["model"].as_str().unwrap_or("…")));
             ui.weak(model["note"].as_str().unwrap_or(""));
             let running = kind == "llama.cpp" || kind == "ollama";
             let label = if running { "Arrêter le modèle" } else if kind == "starting" { "Démarrage…" } else { "Lancer le modèle" };
-            if ui.add_enabled(kind != "starting", egui::Button::new(label).min_size(vec2(ui.available_width(), 26.0))).clicked() {
+            let (glyph, look) = if running { (icon::STOP, Look::Danger) } else { (icon::PLAY, Look::Main) };
+            let width = ui.available_width();
+            if ui.add_enabled_ui(kind != "starting", |ui| icon_button(ui, Some(glyph), label, look, Some(width))).inner.clicked() {
                 if running {
                     if let Err(problem) = self.atelier.stop_model() {
                         self.notice = problem.to_string();
@@ -874,14 +978,14 @@ impl App {
         egui::CollapsingHeader::new(RichText::new("Consommation").small().strong()).default_open(true).show(ui, |ui| self.meters(ui));
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            if ui.button("Terminal").clicked() {
+            if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, None).clicked() {
                 match self.atelier.open_shell() {
                     Ok(terminal) => self.reveal_terminal(&terminal.id),
                     Err(problem) => self.notice = problem.to_string(),
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new("Arrêter").color(BAD)).clicked() {
+                if icon_button(ui, Some(icon::POWER), "Arrêter", Look::Danger, None).on_hover_text("Ferme l'Ai-telier et tout ce qui tourne dedans").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -949,10 +1053,7 @@ impl App {
         self.sync_panes(&terminals, &agents);
         let count = terminals.len() + agents.len();
         if count == 0 {
-            ui.centered_and_justified(|ui| {
-                ui.weak("Rien d'ouvert pour l'instant.\n\n« Nouvelle tâche » : une IA sur une tâche, dans sa copie et sa branche.\n« Session libre » : une IA chef d'orchestre.\n« Nouvelle mission » : un super agent Antigravity, sur une mission.
-« Nouvel agent » : un agent local, gratuit, pour une petite tâche.");
-            });
+            self.welcome(ui);
             return;
         }
         if let Some(wanted) = self.reveal.take() {
@@ -963,6 +1064,65 @@ impl App {
         let mut tree = std::mem::replace(&mut self.tree, egui_tiles::Tree::empty("panes"));
         tree.ui(&mut Panes { app: self, terminals, agents }, ui);
         self.tree = tree;
+    }
+
+    /// With nothing open, the four ways to start, as cards.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let cards = [
+            (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
+            (icon::CHAT, "Session libre", "Une IA chef d'orchestre, qui lance et relit le travail des autres."),
+            (icon::FLAG, "Nouvelle mission", "Un super agent Antigravity, sur une mission, avec un seul compte rendu."),
+            (icon::ROBOT, "Nouvel agent", "Un agent local, gratuit, sur ta carte graphique, pour une petite tâche."),
+        ];
+        let size = vec2(250.0, 118.0);
+        let gap = 14.0;
+        let columns = if ui.available_width() >= 2.0 * size.x + gap { 2.0 } else { 1.0 };
+        let rows = (cards.len() as f32 / columns).ceil();
+        let block = vec2(columns * size.x + (columns - 1.0) * gap, 60.0 + rows * size.y + (rows - 1.0) * gap);
+        let top_left = ui.max_rect().center() - block / 2.0;
+        ui.painter().text(top_left + vec2(block.x / 2.0, 0.0), egui::Align2::CENTER_TOP, "Par quoi commencer ?", theme::bold(22.0), theme::TEXT);
+        ui.put(egui::Rect::from_min_size(top_left + vec2(0.0, 32.0), vec2(block.x, 20.0)),
+               egui::Label::new(RichText::new("Rien d'ouvert pour l'instant.").color(theme::WEAK)));
+        let mut chosen = None;
+        for (at, (glyph, name, words)) in cards.iter().enumerate() {
+            let (column, row) = ((at as f32) % columns, (at as f32 / columns).floor());
+            let rect = egui::Rect::from_min_size(top_left + vec2(column * (size.x + gap), 60.0 + row * (size.y + gap)), size);
+            let response = ui.interact(rect, egui::Id::new(("welcome", at)), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
+            let hovered = response.hovered();
+            let painter = ui.painter();
+            painter.rect(rect, 12.0, if hovered { theme::HOVER } else { theme::CARD },
+                         egui::Stroke::new(1.0, if hovered { theme::ACCENT } else { theme::EDGE }), egui::StrokeKind::Inside);
+            let inside = rect.shrink(16.0);
+            if let Some(font) = theme::icon_font(22.0) {
+                painter.text(inside.left_top(), egui::Align2::LEFT_TOP, glyph, font, theme::ACCENT);
+            }
+            painter.text(inside.left_top() + vec2(0.0, 34.0), egui::Align2::LEFT_TOP, name, theme::bold(15.0), theme::TEXT);
+            let text = painter.layout(words.to_string(), egui::FontId::proportional(12.5), theme::WEAK, inside.width());
+            painter.galley(inside.left_top() + vec2(0.0, 56.0), text, theme::WEAK);
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                chosen = Some(at);
+            }
+        }
+        match chosen {
+            Some(0) => self.dialog = Dialog::NewTask { project: self.current_project(), account: self.chosen_account(), task: String::new(), images: Vec::new() },
+            Some(1) => match self.atelier.open_free_session(&self.chosen_account()) {
+                Ok(terminal) => self.reveal_terminal(&terminal.id),
+                Err(problem) => self.notice = problem.to_string(),
+            },
+            Some(2) => {
+                let project = self.current_project();
+                let (from, branches) = self.branches_of(&project);
+                self.dialog = Dialog::NewMission { project, from, branches, mission: String::new() };
+            }
+            Some(_) => self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() },
+            None => {}
+        }
+    }
+
+    /// The account the next sessions use.
+    fn chosen_account(&self) -> String {
+        self.state["settings"]["account"].as_str().unwrap_or("claude").to_owned()
     }
 
     /// Takes away the tiles of what closed, and finds a place for what opened,
@@ -1082,7 +1242,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, view::BACKGROUND);
         let in_use = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
-        let edge = if in_use { RUN } else { Color32::from_gray(60) };
+        let edge = if in_use { theme::ACCENT } else { theme::EDGE };
         ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         if view::screen(ui, terminal, rect, in_use) {
             self.focused = Some(terminal.id.clone());
@@ -1118,8 +1278,8 @@ impl App {
     /// The + for images and the microphone, on the session; above them, the words
     /// heard so far while the player speaks.
     fn tools(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, screen: egui::Rect, place: egui::Rect) {
-        ui.painter().rect(place, TOOLS.y / 2.0, Color32::from_rgba_unmultiplied(44, 48, 58, 240),
-                          egui::Stroke::new(1.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
+        ui.painter().rect(place, TOOLS.y / 2.0, theme::IDLE.gamma_multiply(0.95),
+                          egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
         let plus = egui::Rect::from_center_size(egui::pos2(place.left() + 17.0, place.center().y), vec2(28.0, 28.0));
         let microphone = egui::Rect::from_center_size(egui::pos2(place.right() - 17.0, place.center().y), vec2(28.0, 28.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| self.bar_images_menu(ui, terminal));
@@ -1377,8 +1537,7 @@ impl App {
                         *project = value;
                         (*from, *branches) = self.branches_of(project);
                     }
-                    ui.horizontal(|ui| {
-                        ui.label("Partir de la branche");
+                    labelled(ui, "Partir de la branche", |ui| {
                         if let Some(value) = pick(ui, "mission-branch", from, branches) {
                             *from = value;
                         }
@@ -1401,8 +1560,7 @@ impl App {
                 Dialog::AddProject { path, name, named, test, roblox } => {
                     ui.heading("Ajouter un dossier");
                     ui.weak("N'importe quel dossier de travail : un jeu, un site, des scripts…");
-                    ui.horizontal(|ui| {
-                        ui.label("Dossier");
+                    labelled(ui, "Dossier", |ui| {
                         let edited = ui.add(egui::TextEdit::singleline(path).hint_text(r"C:\Dev\MonProjet").desired_width(440.0)).changed();
                         let mut picked = false;
                         if ui.button("Choisir…").clicked()
@@ -1414,14 +1572,12 @@ impl App {
                             *name = folder_name(path);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Nom");
+                    labelled(ui, "Nom", |ui| {
                         if ui.add(egui::TextEdit::singleline(name).char_limit(40)).changed() {
                             *named = !name.is_empty();
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Commande de test (facultatif)");
+                    labelled(ui, "Commande de test (facultatif)", |ui| {
                         ui.add(egui::TextEdit::singleline(test).hint_text("bash ./tools/test.sh"));
                     });
                     ui.checkbox(roblox, "Projet Roblox (Rojo et Studio)");
@@ -1459,8 +1615,7 @@ impl App {
                 }
                 Dialog::AddAccount { name, provider } => {
                     ui.heading("Ajouter un compte");
-                    ui.horizontal(|ui| {
-                        ui.label("Quel compte ?");
+                    labelled(ui, "Quel compte ?", |ui| {
                         for (value, label) in [("claude", "Claude"), ("antigravity", "Google (Antigravity)")] {
                             if ui.selectable_label(provider == value, label).clicked() {
                                 *provider = value.to_owned();
@@ -1469,8 +1624,7 @@ impl App {
                     });
                     if provider == "claude" {
                         ui.label("Ceci crée un compte Claude. Tu t'y connecteras sur le site de Claude, depuis l'onglet Paramètres : l'Ai-telier ne voit jamais ton mot de passe.");
-                        ui.horizontal(|ui| {
-                            ui.label("Nom");
+                        labelled(ui, "Nom", |ui| {
                             ui.text_edit_singleline(name);
                         });
                     } else {
@@ -1692,23 +1846,66 @@ impl App {
             self.read_state();
             self.announce_waiting(ctx);
         }
+        if self.probe.is_none() && self.window_read.elapsed().as_secs() >= 2 {
+            self.window_read = Instant::now();
+            self.keep_window_place(ctx);
+        }
+    }
+
+    /// Notes where the window is, for the next time. Maximized, it keeps the place
+    /// it had before, to go back to; minimized, nothing changes.
+    fn keep_window_place(&mut self, ctx: &egui::Context) {
+        let seen = ctx.input(|input| {
+            let viewport = input.viewport();
+            Some((viewport.outer_rect?, viewport.inner_rect?, viewport.maximized.unwrap_or(false), viewport.minimized.unwrap_or(false)))
+        });
+        let Some((outer, inner, maximized, minimized)) = seen else { return };
+        if minimized {
+            return;
+        }
+        let before = self.state["settings"]["window"].as_str().and_then(saved_window);
+        let place = match (maximized, before) {
+            (true, Some(before)) => WindowPlace { maximized: true, ..before },
+            _ => WindowPlace { position: [outer.min.x, outer.min.y], size: [inner.width(), inner.height()], maximized },
+        };
+        if before != Some(place) && saved_window(&window_setting(place)).is_some() {
+            self.setting("window", &window_setting(place));
+        }
+    }
+
+    /// What went wrong, in a bubble at the bottom right until it is closed.
+    fn notice_bubble(&mut self, ctx: &egui::Context) {
+        egui::Area::new(egui::Id::new("notice"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0))
+            .show(ctx, |ui| {
+                egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, BAD.gamma_multiply(0.6))).corner_radius(10)
+                    .inner_margin(egui::Margin { left: 12, right: 8, top: 10, bottom: 10 })
+                    .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) })
+                    .show(ui, |ui| {
+                        ui.set_max_width(380.0);
+                        ui.horizontal(|ui| {
+                            if let Some(font) = theme::icon_font(16.0) {
+                                ui.label(RichText::new(icon::WARNING.to_string()).font(font).color(BAD));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&self.notice).color(theme::TEXT)).wrap());
+                            if ui.small_button("×").clicked() {
+                                self.notice.clear();
+                            }
+                        });
+                    });
+            });
     }
 
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::Panel::left("side").exact_size(SIDE).show(ui, |ui| self.side(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
-                ui.horizontal(|ui| {
-                    ui.colored_label(BAD, &self.notice);
-                    if ui.small_button("×").clicked() {
-                        self.notice.clear();
-                    }
-                });
-            }
-            self.panels(ui);
-        });
+        egui::Panel::left("side").exact_size(SIDE).frame(egui::Frame::new().fill(theme::SIDE).inner_margin(12)
+            .stroke(egui::Stroke::new(1.0, theme::EDGE))).show(ui, |ui| self.side(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| self.panels(ui));
+        if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
+            self.notice_bubble(&ctx);
+        }
         self.dialogs(&ctx);
     }
 }
@@ -1736,6 +1933,15 @@ mod tests {
     fn a_folder_offers_its_name() {
         assert_eq!(folder_name(r#""C:\Dev\MonProjet\""#), "MonProjet");
         assert_eq!(folder_name("C:/Dev/Jeu"), "Jeu");
+    }
+
+    #[test]
+    fn the_window_place_is_read_back_as_it_was_written() {
+        let place = WindowPlace { position: [-1910.0, 40.0], size: [1400.0, 860.0], maximized: true };
+        assert_eq!(saved_window(&window_setting(place)), Some(place));
+        assert_eq!(saved_window("10,10,200,100,0"), None, "too small to be the window");
+        assert_eq!(saved_window("10,10,1400,860"), None);
+        assert_eq!(saved_window("a,10,1400,860,0"), None);
     }
 
     #[test]

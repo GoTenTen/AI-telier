@@ -61,7 +61,11 @@ fn main() -> eframe::Result {
     };
     atelier.port.store(server.port, std::sync::atomic::Ordering::SeqCst);
     atelier.start_monitor();
-    let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]).with_min_inner_size([900.0, 560.0]);
+    // Where the player left it last time.
+    if probe.is_none() && let Some(place) = atelier.config()["settings"]["window"].as_str().and_then(atelier::ui::saved_window) {
+        viewport = viewport.with_position(place.position).with_inner_size(place.size).with_maximized(place.maximized);
+    }
     if probe.is_some() {
         // Tested while the player works on this PC: nothing on the screen or the taskbar.
         viewport = viewport.with_position([-6000.0, 100.0]).with_taskbar(false).with_active(false);
@@ -78,6 +82,7 @@ fn main() -> eframe::Result {
         "Ai-telier",
         options,
         Box::new(move |creation| {
+            atelier::theme::apply(&creation.egui_ctx);
             let ctx = creation.egui_ctx.clone();
             atelier.set_wake(Arc::new(move || ctx.request_repaint()));
             Ok(Box::new(App::new(atelier, probe)))
