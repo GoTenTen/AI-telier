@@ -21,6 +21,8 @@ const PANE_MIN: f32 = 160.0;
 const SIDE: f32 = 300.0;
 /// The side panel folded away.
 const RAIL: f32 = 44.0;
+/// How long the side panel takes to fold or unfold, in seconds.
+const SLIDE: f32 = 0.2;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
 const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
@@ -2012,12 +2014,19 @@ impl App {
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let side_frame = |margin: i8| egui::Frame::new().fill(theme::SIDE).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE));
-        if self.state["settings"]["side"] == "closed" {
-            egui::Panel::left("side-rail").exact_size(RAIL).resizable(false).frame(side_frame(6)).show(ui, |ui| self.rail(ui));
-        } else {
-            egui::Panel::left("side").exact_size(SIDE).resizable(false).frame(side_frame(12)).show(ui, |ui| self.side(ui));
-        }
+        // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
+        // second, empty on the way; what it holds shows once it is there.
+        let open = self.state["settings"]["side"] != "closed";
+        let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SLIDE, egui::emath::easing::cubic_out);
+        let margin = (6.0 + 6.0 * shown).round() as i8;
+        let frame = egui::Frame::new().fill(theme::SIDE).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE));
+        egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).frame(frame).show(ui, |ui| {
+            if shown >= 1.0 {
+                self.side(ui);
+            } else if shown <= 0.0 {
+                self.rail(ui);
+            }
+        });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| self.panels(ui));
         if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
             self.notice_bubble(&ctx);
