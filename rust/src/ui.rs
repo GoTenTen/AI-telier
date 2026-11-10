@@ -161,6 +161,7 @@ enum Dialog {
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
     Text { title: String, text: String },
+    LocalModel { file: String, server: String, ollama: String },
     Confirm { text: String, yes: Box<dyn FnOnce(&Arc<Atelier>) -> Result<(), String> + Send> },
 }
 
@@ -945,9 +946,27 @@ impl App {
         let kind = model["kind"].as_str().unwrap_or("off").to_owned();
         card(ui, |ui| {
             title(ui, "Modèle local", "");
-            ui.label(short_model(model["model"].as_str().unwrap_or("…")));
+            let name = model["model"].as_str().unwrap_or("");
+            ui.label(RichText::new(if name.is_empty() { "aucun modèle choisi".to_owned() } else { short_model(name) }).font(theme::bold(14.0)));
+            let config = self.atelier.config();
+            let file = config["llama"]["model"].as_str().unwrap_or("").to_owned();
+            if !file.is_empty() && std::path::Path::new(&file).is_file() {
+                ui.add(egui::Label::new(RichText::new(&file).small().weak()).truncate()).on_hover_text(&file);
+            } else if !name.is_empty() {
+                ui.add(egui::Label::new(RichText::new("dans Ollama").small().weak()));
+            }
             ui.weak(model["note"].as_str().unwrap_or(""));
             let running = kind == "llama.cpp" || kind == "ollama";
+            let free = !running && kind != "starting";
+            let width = ui.available_width();
+            let change = ui.add_enabled_ui(free, |ui| icon_button(ui, Some(icon::FOLDER), "Changer de modèle", Look::Plain, Some(width))).inner;
+            if change.on_disabled_hover_text("Arrête d'abord le modèle pour en changer").clicked() {
+                self.dialog = Dialog::LocalModel {
+                    file,
+                    server: config["llama"]["server"].as_str().unwrap_or("").to_owned(),
+                    ollama: config["ollama"]["model"].as_str().unwrap_or("").to_owned(),
+                };
+            }
             let label = if running { "Arrêter le modèle" } else if kind == "starting" { "Démarrage…" } else { "Lancer le modèle" };
             let (glyph, look) = if running { (icon::STOP, Look::Danger) } else { (icon::PLAY, Look::Main) };
             let width = ui.available_width();
@@ -1610,6 +1629,38 @@ impl App {
                                 self.notice = problem.to_string();
                             }
                             keep = false;
+                        }
+                    });
+                }
+                Dialog::LocalModel { file, server, ollama } => {
+                    ui.heading("Modèle local");
+                    ui.weak("Un fichier .gguf lancé par llama.cpp, sur ta carte graphique. Sans fichier, un modèle déjà téléchargé dans Ollama. Pris au prochain lancement du modèle.");
+                    ui.add_space(6.0);
+                    let row = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, pick: Option<(&str, &[&str])>| {
+                        labelled(ui, label, |ui| {
+                            let room = ui.available_width() - if pick.is_some() { 90.0 } else { 0.0 };
+                            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(room));
+                            if let Some((kind, extensions)) = pick
+                                && ui.button("Choisir…").clicked()
+                                && let Some(chosen) = rfd::FileDialog::new().add_filter(kind, extensions).pick_file() {
+                                *value = chosen.to_string_lossy().into_owned();
+                            }
+                        });
+                    };
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    row(ui, "Fichier", file, r"C:\Modeles\mon-modele.gguf", Some(("Modèle", &["gguf"])));
+                    row(ui, "Serveur", server, r"C:\llama.cpp\llama-server.exe", Some(("llama-server", &["exe"])));
+                    row(ui, "Ollama", ollama, "sans fichier : ex. qwen3:14b", None);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Enregistrer").clicked() {
+                            match self.atelier.set_local_model(file, server, ollama) {
+                                Ok(()) => keep = false,
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
                         }
                     });
                 }

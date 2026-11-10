@@ -8,7 +8,7 @@ folder itself and nothing of it remains.
 
 Outside the Atelier, a few things were set up for it and are left alone
 unless asked: the Ollama setting OLLAMA_NUM_PARALLEL (add --ollama to remove
-it), the Ornith model in Ollama (remove it with: ollama rm <name>), and the
+it), a model chosen in Ollama (remove it with: ollama rm <name>), and the
 model files and llama.cpp builds under C:/Dev/tools-ext.
 """
 

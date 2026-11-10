@@ -27,7 +27,10 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 **Barre des tâches** : clic droit sur `Atelier.lnk` (dans ce dossier), puis
 « Épingler à la barre des tâches ».
 
-- Le modèle : `C:\Dev\tools-ext\models\Ternary-Bonsai-2-27B-PTQ1_0.gguf`,
+- **Le modèle se choisit dans l'onglet Modèle** (« Changer de modèle ») : un
+  fichier `.gguf` et le `llama-server.exe` qui le lance, ou à défaut le nom
+  d'un modèle déjà téléchargé dans Ollama. Le modèle est arrêté pour en changer.
+- Par défaut : `C:\Dev\tools-ext\models\Ternary-Bonsai-2-27B-PTQ1_0.gguf`,
   lancé par la version de llama.cpp de son fabricant
   (`C:\Dev\tools-ext\llama-prism\`), réflexion « moyen » (à fond, il tourne
   en rond). Sa mémoire de travail (82 000 mots-machine) est rangée en
@@ -37,7 +40,7 @@ bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
 - **Un agent à la fois** : les suivants attendent leur tour (« en attente »).
   Le modèle n'est chargé qu'une fois, mais chaque agent en plus demanderait
   sa propre mémoire de travail, au-delà des 10 Go qu'on s'est fixés.
-- Sans ce modèle, l'Atelier prend celui d'Ollama.
+- Sans fichier `.gguf`, l'Atelier prend le modèle Ollama indiqué, s'il y en a un.
 
 ## Plusieurs tâches en parallèle
 
@@ -174,8 +177,8 @@ python uninstall.py --ollama  # en plus : le réglage OLLAMA_NUM_PARALLEL
 ```
 
 Puis détacher l'Atelier de la barre des tâches (clic droit, « Détacher ») et
-supprimer le dossier `C:\Dev\Atelier`. Le modèle Ornith reste dans Ollama :
-`ollama rm hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M` pour l'enlever. Les
+supprimer le dossier `C:\Dev\Atelier`. Un modèle choisi dans Ollama y reste :
+`ollama rm <nom>` pour l'enlever. Les
 modèles et les llama.cpp sont dans `C:\Dev\tools-ext` : supprime ce dossier
 si plus rien ne s'en sert. Rien d'autre n'a été installé pour l'Atelier :
 pas de paquet, pas de registre.

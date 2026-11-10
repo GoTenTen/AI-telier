@@ -1478,3 +1478,32 @@ fn a_sessions_screen_can_be_read_by_its_id() {
     assert_ne!(world.call("/api/terminal/nobody/screen", None).0, 200);
 }
 
+
+#[test]
+fn the_player_chooses_the_local_model() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let file = world.top.join("Mon-Modele-Q4.gguf");
+    let server = world.top.join("llama-server.exe");
+    fs::write(&file, b"gguf").unwrap();
+    fs::write(&server, b"").unwrap();
+    let (file, server) = (file.to_string_lossy().into_owned(), server.to_string_lossy().into_owned());
+    world.atelier.backend.pretend("off", ""); // the world starts with one loaded
+
+    assert!(world.atelier.set_local_model(&file, "", "").unwrap_err().to_string().contains("llama-server"), "a file needs its server");
+    assert!(world.atelier.set_local_model(&server, &server, "").unwrap_err().to_string().contains(".gguf"));
+    assert!(world.atelier.set_local_model("", "", "").is_err(), "something to run");
+
+    world.atelier.set_local_model(&format!("\"{file}\""), &server, "").unwrap();
+    assert_eq!(world.atelier.backend.model(), "Mon-Modele-Q4");
+    let stored: Value = serde_json::from_str(&fs::read_to_string(Paths::under(&world.top.join("home")).data.join("config.json")).unwrap()).unwrap();
+    assert_eq!(stored["llama"]["model"], json!(file.replace('\\', "/")), "kept for the next time");
+
+    // Without a file, a model Ollama has.
+    world.atelier.set_local_model("", "", "qwen3:14b").unwrap();
+    assert_eq!(world.atelier.backend.model(), "qwen3:14b");
+
+    // Not while one is loaded.
+    world.atelier.backend.pretend("llama.cpp", "http://127.0.0.1:1");
+    assert!(world.atelier.set_local_model(&file, &server, "").unwrap_err().to_string().contains("arrête"));
+}

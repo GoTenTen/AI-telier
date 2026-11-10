@@ -429,6 +429,43 @@ impl Atelier {
         Ok(self.backend.view())
     }
 
+    /// The local model the player chose: a .gguf file and the llama.cpp server that
+    /// runs it, or, without a file, the name of a model in Ollama. Taken at the next
+    /// start: the model is stopped to change it.
+    pub fn set_local_model(&self, file: &str, server: &str, ollama: &str) -> Answer<()> {
+        if self.backend.ready() || self.backend.starting() {
+            return bad("arrête d'abord le modèle pour en changer");
+        }
+        let (file, server, ollama) = (file.trim().trim_matches('"'), server.trim().trim_matches('"'), ollama.trim());
+        if !file.is_empty() {
+            if !file.to_ascii_lowercase().ends_with(".gguf") {
+                return bad("le modèle doit être un fichier .gguf");
+            }
+            if !Path::new(file).is_file() {
+                return bad(format!("fichier introuvable : {file}"));
+            }
+            if !Path::new(server).is_file() {
+                return bad("pour un fichier .gguf, indique aussi le serveur llama.cpp (llama-server.exe)");
+            }
+        }
+        if file.is_empty() && ollama.is_empty() {
+            return bad("choisis un fichier .gguf, ou indique un modèle Ollama");
+        }
+        if ollama.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return bad("un nom de modèle Ollama n'a pas d'espace");
+        }
+        let config = {
+            let mut config = self.config.lock().unwrap();
+            config["llama"]["model"] = json!(file.replace('\\', "/"));
+            config["llama"]["server"] = json!(server.replace('\\', "/"));
+            config["ollama"]["model"] = json!(ollama);
+            config.clone()
+        };
+        self.save_config();
+        self.backend.reconfigure(&config);
+        Ok(())
+    }
+
     // --- Local agents --------------------------------------------------------
 
     /// OpenCode's environment for one agent: its own config (the local model,
@@ -456,7 +493,7 @@ impl Atelier {
             "$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
             "provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "Local",
                 "options": {"baseURL": format!("{}/v1", self.backend.url()), "apiKey": "EMPTY"},
-                "models": {"agent": {"name": self.backend.model, "tool_call": true, "reasoning": true,
+                "models": {"agent": {"name": self.backend.model(), "tool_call": true, "reasoning": true,
                                      "limit": {"context": context, "output": 16384}}}}},
             "model": "local/agent", "small_model": "local/agent", "instructions": notes,
             "permission": {"edit": "allow", "read": "allow", "bash": bash, "webfetch": "deny", "external_directory": "deny"},

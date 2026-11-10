@@ -9,6 +9,7 @@ use crate::system::home;
 
 /// Its own port: the Python Atelier (7878) may still run next to it.
 pub const DEFAULT_PORT: u16 = 7879;
+const OLD_OLLAMA_MODEL: &str = "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M";
 const OLD_DATA: &str = r"C:\Dev\Atelier\data";
 
 /// Everything sits under ~/.atelier, away from any project: Claude Code and
@@ -63,7 +64,7 @@ pub fn defaults() -> Value {
     json!({
         "port": DEFAULT_PORT,
         "projects": {},
-        "ollama": {"url": "http://127.0.0.1:11434", "model": "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q5_K_M"},
+        "ollama": {"url": "http://127.0.0.1:11434", "model": ""},
         // Bonsai's fast file needs PrismML's own llama.cpp; it thinks in circles at its
         // default effort, hence "medium". One agent at a time keeps llama.cpp under 10 GB of
         // the card. Its working memory is stored in 8 bits: 80k tokens in 8.7 GB measured,
@@ -99,6 +100,11 @@ pub fn load(paths: &Paths) -> Value {
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     forget_gemini(&mut config);
+    // Ornith in Ollama was the model by default before the player could choose one:
+    // never a choice, so it goes.
+    if config["ollama"]["model"] == OLD_OLLAMA_MODEL {
+        config["ollama"]["model"] = json!("");
+    }
     merge(&mut config, &defaults());
     // Saved before Antigravity CLI was installed: look for it again.
     if config["antigravity"] == "" {
@@ -166,6 +172,18 @@ pub fn write(path: &Path, value: &Value) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_old_default_model_goes_and_a_chosen_one_stays() {
+        let top = temp("ornith");
+        let paths = Paths::under(&top);
+        fs::create_dir_all(&paths.data).unwrap();
+        fs::write(paths.data.join("config.json"), json!({"ollama": {"model": OLD_OLLAMA_MODEL}}).to_string()).unwrap();
+        assert_eq!(load(&paths)["ollama"]["model"], "");
+        fs::write(paths.data.join("config.json"), json!({"ollama": {"model": "qwen3:14b"}}).to_string()).unwrap();
+        assert_eq!(load(&paths)["ollama"]["model"], "qwen3:14b");
+        let _ = fs::remove_dir_all(top);
+    }
+
     #[test]
     fn what_a_saved_file_says_of_gemini_goes() {
         let mut config = json!({"gemini": "C:/old/gemini.cmd",
