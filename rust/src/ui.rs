@@ -19,6 +19,8 @@ use crate::view;
 
 const PANE_MIN: f32 = 160.0;
 const SIDE: f32 = 300.0;
+/// The side panel folded away.
+const RAIL: f32 = 44.0;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
 const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
@@ -339,6 +341,23 @@ fn title(ui: &mut egui::Ui, text: &str, hint: &str) {
     ui.add_space(2.0);
 }
 
+/// Folds the side panel away (`open`: it is open now), or brings it back.
+fn fold_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    let label = if open { "Replier le menu" } else { "Déplier le menu" };
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 6.0, theme::HOVER);
+    }
+    let ink = if hovered { theme::TEXT } else { theme::WEAK };
+    match theme::icon_font(14.0) {
+        Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_LEFT } else { icon::CHEVRON_RIGHT }, font, ink); }
+        None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { "«" } else { "»" }, egui::FontId::proportional(18.0), ink); }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Plain,
@@ -475,6 +494,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if fold_button(ui, true).clicked() {
+                    self.setting("side", "closed");
+                }
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
         });
@@ -1947,6 +1969,22 @@ impl App {
         }
     }
 
+    /// The side panel folded away: a button to bring it back, and how many sessions wait.
+    fn rail(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            if fold_button(ui, false).clicked() {
+                self.setting("side", "open");
+            }
+            let waiting = self.waiting.len();
+            if waiting > 0 {
+                ui.add_space(8.0);
+                ui.label(RichText::new(waiting.to_string()).font(theme::bold(14.0)).color(WAIT))
+                    .on_hover_text(format!("{waiting} session(s) t'attendent"));
+            }
+        });
+    }
+
     /// What went wrong, in a bubble at the bottom right until it is closed.
     fn notice_bubble(&mut self, ctx: &egui::Context) {
         egui::Area::new(egui::Id::new("notice"))
@@ -1974,8 +2012,12 @@ impl App {
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::Panel::left("side").exact_size(SIDE).frame(egui::Frame::new().fill(theme::SIDE).inner_margin(12)
-            .stroke(egui::Stroke::new(1.0, theme::EDGE))).show(ui, |ui| self.side(ui));
+        let side_frame = |margin: i8| egui::Frame::new().fill(theme::SIDE).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE));
+        if self.state["settings"]["side"] == "closed" {
+            egui::Panel::left("side-rail").exact_size(RAIL).resizable(false).frame(side_frame(6)).show(ui, |ui| self.rail(ui));
+        } else {
+            egui::Panel::left("side").exact_size(SIDE).resizable(false).frame(side_frame(12)).show(ui, |ui| self.side(ui));
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| self.panels(ui));
         if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
             self.notice_bubble(&ctx);

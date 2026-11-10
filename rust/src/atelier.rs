@@ -1847,6 +1847,7 @@ impl Atelier {
             "super_limit" => SUPER_LIMITS.iter().any(|limit| limit.to_string() == value),
             "super_account" => self.accounts().iter().any(|a| a.id == value),
             "window" => crate::ui::saved_window(value).is_some(),
+            "side" => value == "open" || value == "closed",
             _ => false,
         };
         if !allowed {

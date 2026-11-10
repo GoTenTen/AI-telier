@@ -1272,3 +1272,19 @@ fn the_small_i_tells_what_a_card_is_for() {
     assert!(window.query_by_label_contains(said).is_none(), "folded again");
     world.atelier.shutdown();
 }
+
+#[test]
+fn the_side_panel_folds_away_and_comes_back() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("Nouvelle tâche").is_some());
+    click(&mut window, "Replier le menu");
+    assert!(window.query_by_label("Nouvelle tâche").is_none(), "folded away");
+    assert_eq!(world.atelier.config()["settings"]["side"], "closed", "kept for the next time");
+    click(&mut window, "Déplier le menu");
+    assert!(window.query_by_label("Nouvelle tâche").is_some(), "back");
+    assert_eq!(world.atelier.config()["settings"]["side"], "open");
+    world.atelier.shutdown();
+}

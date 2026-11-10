@@ -83,7 +83,7 @@ pub fn defaults() -> Value {
         // Extra signed-in accounts, each with a login folder of its own.
         "accounts": [],
         "settings": {"claude_model": "", "claude_effort": "", "agent_effort": "medium", "project": "", "account": "claude",
-                     "super_limit": "2", "super_account": "antigravity", "agy_model": "", "sound_volume": "100"},
+                     "super_limit": "2", "super_account": "antigravity", "agy_model": "", "sound_volume": "100", "side": "open"},
     })
 }
 
