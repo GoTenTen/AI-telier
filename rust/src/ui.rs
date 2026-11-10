@@ -60,17 +60,20 @@ fn session_colour(view: &Value) -> Color32 {
 }
 
 /// A microphone, in lines.
+/// A microphone 15 points high, from the top of its head to its foot, centred on `centre`:
+/// the head, the cradle around its lower half with room between them, the stem and the foot.
 fn paint_microphone(painter: &egui::Painter, centre: egui::Pos2, colour: Color32) {
-    let stroke = egui::Stroke::new(1.6, colour);
-    let capsule = egui::Rect::from_center_size(centre - vec2(0.0, 3.0), vec2(7.0, 11.0));
-    painter.rect_filled(capsule, 3.5, colour);
-    let arc: Vec<egui::Pos2> = (0..=12).map(|step| {
-        let angle = std::f32::consts::PI * step as f32 / 12.0;
-        centre + vec2(6.5 * angle.cos(), 6.5 * angle.sin() - 2.0)
+    let stroke = egui::Stroke::new(1.5, colour);
+    let head = egui::Rect::from_min_max(centre + vec2(-3.0, -7.5), centre + vec2(3.0, 1.0));
+    painter.rect_filled(head, 3.0, colour);
+    let middle = centre + vec2(0.0, -2.0);
+    let arc: Vec<egui::Pos2> = (0..=16).map(|step| {
+        let angle = std::f32::consts::PI * step as f32 / 16.0;
+        middle + vec2(5.5 * angle.cos(), 5.5 * angle.sin())
     }).collect();
     painter.add(egui::Shape::line(arc, stroke));
-    painter.line_segment([centre + vec2(0.0, 4.5), centre + vec2(0.0, 8.0)], stroke);
-    painter.line_segment([centre + vec2(-3.5, 8.0), centre + vec2(3.5, 8.0)], stroke);
+    painter.line_segment([centre + vec2(0.0, 3.5), centre + vec2(0.0, 7.5)], stroke);
+    painter.line_segment([centre + vec2(-3.5, 7.5), centre + vec2(3.5, 7.5)], stroke);
 }
 
 /// What one tile of the work area shows.
@@ -1561,13 +1564,24 @@ impl App {
     }
 
     fn bar_images_menu(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        // The same round light under the pointer as the microphone's.
+        let place = ui.max_rect();
+        if ui.rect_contains_pointer(place) {
+            ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         ui.spacing_mut().button_padding = egui::Vec2::ZERO;
         ui.style_mut().visuals.button_frame = false;
         ui.centered_and_justified(|ui| self.bar_plus(ui, terminal));
     }
 
     fn bar_plus(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
-        let plus = RichText::new("+").size(20.0).color(Color32::from_gray(220));
+        // Drawn by hand, like the microphone: a font's + sits on its line, not in the middle.
+        let place = ui.max_rect();
+        let plus = RichText::new("+").size(20.0).color(Color32::TRANSPARENT);
+        let stroke = egui::Stroke::new(1.6, Color32::from_gray(220));
+        ui.painter().line_segment([place.center() - vec2(6.0, 0.0), place.center() + vec2(6.0, 0.0)], stroke);
+        ui.painter().line_segment([place.center() - vec2(0.0, 6.0), place.center() + vec2(0.0, 6.0)], stroke);
         let menu = ui.menu_button(plus, |ui| {
             ui.style_mut().visuals.button_frame = true;
             ui.spacing_mut().button_padding = vec2(6.0, 3.0);
