@@ -46,6 +46,7 @@ pub mod icon {
     pub const VOLUME: char = '\u{E767}';
     pub const CHEVRON_LEFT: char = '\u{E76B}';
     pub const CHEVRON_RIGHT: char = '\u{E76C}';
+    pub const CHECK: char = '\u{E73E}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);

@@ -206,6 +206,67 @@ fn bad<T>(text: impl Into<String>) -> Answer<T> {
     Err(Problem::Bad(text.into()))
 }
 
+/// What a task changed since it started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Changes {
+    /// Its commits' subjects, the newest first.
+    pub commits: Vec<String>,
+    pub files: Vec<FileChange>,
+    /// Where "Fusionner" puts it.
+    pub base_branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    /// Its old name, when it was renamed.
+    pub was: Option<String>,
+    /// 'A' added, 'M' modified, 'D' deleted, 'R' renamed.
+    pub kind: char,
+    pub added: usize,
+    pub removed: usize,
+    pub binary: bool,
+    /// Its lines from the first "@@" on.
+    pub lines: Vec<String>,
+}
+
+/// `git diff`'s text, one entry per file.
+pub fn split_diff(text: &str) -> Vec<FileChange> {
+    let mut files: Vec<FileChange> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            // "a/x b/x": the new name is after the last " b/".
+            let path = rest.rfind(" b/").map(|at| rest[at + 3..].to_owned()).unwrap_or_else(|| rest.to_owned());
+            files.push(FileChange { path, was: None, kind: 'M', added: 0, removed: 0, binary: false, lines: Vec::new() });
+            continue;
+        }
+        let Some(file) = files.last_mut() else { continue };
+        let in_hunks = !file.lines.is_empty();
+        if in_hunks || line.starts_with("@@") {
+            if line.starts_with('+') {
+                file.added += 1;
+            } else if line.starts_with('-') {
+                file.removed += 1;
+            }
+            file.lines.push(line.to_owned());
+        } else if line.starts_with("new file mode") {
+            file.kind = 'A';
+        } else if line.starts_with("deleted file mode") {
+            file.kind = 'D';
+        } else if let Some(old) = line.strip_prefix("rename from ") {
+            file.kind = 'R';
+            file.was = Some(old.to_owned());
+        } else if let Some(new) = line.strip_prefix("rename to ") {
+            file.path = new.to_owned();
+        } else if let Some(new) = line.strip_prefix("+++ b/") {
+            file.path = new.to_owned();
+        } else if line.starts_with("Binary files") {
+            file.binary = true;
+        }
+    }
+    files
+}
+
 /// Who runs a session: a program and a signed-in account of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
@@ -1764,6 +1825,51 @@ impl Atelier {
         let commits = if log.trim().is_empty() { String::new() } else { format!("Commits:\n{}\n\n", log.trim()) };
         let all = format!("{commits}{diff}");
         Ok(if all.trim().is_empty() { "(no change)".to_owned() } else { all.trim().to_owned() })
+    }
+
+    /// A task's work, file by file, for the player to read before keeping it.
+    pub fn task_changes(&self, ident: &str) -> Answer<Changes> {
+        let task = self.task(ident)?;
+        let root = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+        let base = task["base"].as_str().unwrap_or("HEAD");
+        git(&["add", "-A", "-N"], &root)?; // new files show too, nothing is staged
+        let log = git(&["log", "--format=%s", &format!("{base}..HEAD")], &root)?;
+        let diff = git(&["-c", "core.quotePath=false", "diff", "--find-renames", base], &root)?;
+        Ok(Changes {
+            commits: log.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
+            files: split_diff(&diff),
+            base_branch: task["base_branch"].as_str().unwrap_or("").to_owned(),
+        })
+    }
+
+    /// Keeps a task's work: what it left unsaved is committed on its branch,
+    /// that branch is merged into the one it started from, in the project's
+    /// own folder, and the task goes away with its copy. Nothing moves when
+    /// the merge cannot be made cleanly.
+    pub fn merge_task(&self, ident: &str) -> Answer<()> {
+        let task = self.task(ident)?;
+        let repo = self.project_path(task["project"].as_str().unwrap_or(""));
+        let root = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+        let branch = task["branch"].as_str().unwrap_or("").to_owned();
+        let into = task["base_branch"].as_str().unwrap_or("").to_owned();
+        if into.is_empty() {
+            return bad("cette tâche est partie d'un commit sans branche : rien où la fusionner");
+        }
+        let open = git_value(&["branch", "--show-current"], &repo);
+        if open != into {
+            return bad(format!("le dossier du projet est sur « {open} », pas sur « {into} » : repasse sur « {into} » puis réessaie"));
+        }
+        git(&["add", "-A"], &root)?;
+        if git(&["diff", "--cached", "--quiet"], &root).is_err() {
+            let title = task["title"].as_str().unwrap_or("");
+            git(&["commit", "-q", "-m", &format!("Ai-telier : {title}")], &root)?;
+        }
+        if let Err(problem) = git(&["merge", "--no-edit", &branch], &repo) {
+            let _ = git(&["merge", "--abort"], &repo);
+            let first = problem.lines().next().unwrap_or("").to_owned();
+            return bad(format!("la fusion dans « {into} » n'a pas pu se faire, rien n'a changé : {first}"));
+        }
+        self.discard_task(ident)
     }
 
     pub fn discard_task(&self, ident: &str) -> Answer<()> {

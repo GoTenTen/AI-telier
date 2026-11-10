@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, vec2};
 use serde_json::Value;
 
-use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
+use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, Changes, FileChange, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
 use crate::opencode::Agent;
 use crate::sounds::{self, Sound};
 use crate::terminal::Terminal;
@@ -165,6 +165,8 @@ enum Dialog {
     OfferGit { path: String, name: String, test: String, roblox: bool },
     AddAccount { name: String, provider: String },
     Text { title: String, text: String },
+    /// A task's work, read in the background: the files on the left, the chosen one's lines on the right.
+    Changes { ident: String, title: String, branch: String, loaded: Arc<Mutex<Option<Result<Changes, String>>>>, chosen: usize },
     LocalModel { file: String, server: String, ollama: String },
     Confirm { text: String, yes: Box<dyn FnOnce(&Arc<Atelier>) -> Result<(), String> + Send> },
 }
@@ -401,6 +403,132 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
+enum ChangesNext {
+    Merge(String),
+    Discard,
+}
+
+/// What a task changed: its commits, its files on the left, the chosen file's
+/// lines on the right with what was added in green and what was removed in red.
+fn changes_view(ui: &mut egui::Ui, changes: &Changes, chosen: &mut usize) {
+    if !changes.commits.is_empty() {
+        egui::CollapsingHeader::new(RichText::new(format!("{} commit(s)", changes.commits.len())).color(theme::WEAK)).id_salt("changes-commits").show(ui, |ui| {
+            for commit in &changes.commits {
+                ui.label(RichText::new(format!("• {commit}")).small());
+            }
+        });
+    }
+    if changes.files.is_empty() {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Aucun changement pour l'instant.").color(theme::WEAK));
+        ui.add_space(12.0);
+        return;
+    }
+    let (added, removed) = changes.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} fichier(s)", changes.files.len())).color(theme::WEAK));
+        ui.label(RichText::new(format!("+{added}")).color(OK));
+        ui.label(RichText::new(format!("−{removed}")).color(BAD));
+    });
+    *chosen = (*chosen).min(changes.files.len() - 1);
+    let height = ui.available_height().max(120.0);
+    ui.horizontal_top(|ui| {
+        let list_width = 280.0;
+        ui.allocate_ui_with_layout(vec2(list_width, height), Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(vec2(list_width, height));
+            egui::ScrollArea::vertical().id_salt("changes-files").auto_shrink([false, false]).show(ui, |ui| {
+                for (at, file) in changes.files.iter().enumerate() {
+                    if file_row(ui, file, at == *chosen).clicked() {
+                        *chosen = at;
+                    }
+                }
+            });
+        });
+        let file = &changes.files[*chosen];
+        egui::Frame::new().fill(view::BACKGROUND).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            let size = vec2(ui.available_width(), height - 16.0);
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            if file.binary {
+                ui.label(RichText::new("Fichier binaire : son contenu ne s'affiche pas.").color(theme::WEAK));
+                return;
+            }
+            if file.lines.is_empty() {
+                ui.label(RichText::new(if file.kind == 'R' { "Renommé, sans autre changement." } else { "Fichier vide." }).color(theme::WEAK));
+                return;
+            }
+            // One line under the other, not in the row this sits in.
+            ui.vertical(|ui| diff_lines(ui, file));
+        });
+    });
+}
+
+/// A file's lines, only those on screen drawn: a big change stays smooth.
+fn diff_lines(ui: &mut egui::Ui, file: &FileChange) {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let row = ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0;
+    egui::ScrollArea::both().id_salt(("changes-lines", &file.path)).auto_shrink([false, false]).show_rows(ui, row, file.lines.len(), |ui, rows| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for line in &file.lines[rows] {
+            let (ink, fill) = if line.starts_with("@@") {
+                (theme::ACCENT, Color32::TRANSPARENT)
+            } else if line.starts_with('+') {
+                (OK, OK.gamma_multiply(0.14))
+            } else if line.starts_with('-') {
+                (BAD, BAD.gamma_multiply(0.14))
+            } else {
+                (theme::TEXT.gamma_multiply(0.8), Color32::TRANSPARENT)
+            };
+            let galley = ui.painter().layout_no_wrap(line.replace('\t', "    "), font.clone(), ink);
+            let width = (galley.size().x + 8.0).max(ui.available_width());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, row), Sense::hover());
+            if fill != Color32::TRANSPARENT {
+                ui.painter().rect_filled(rect, 0.0, fill);
+            }
+            ui.painter().galley(egui::pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0), galley, ink);
+        }
+    });
+}
+
+/// One file in the changes list: what happened to it, its name, how much moved.
+fn file_row(ui: &mut egui::Ui, file: &FileChange, chosen: bool) -> egui::Response {
+    let (letter, colour) = match file.kind {
+        'A' => ("A", OK),
+        'D' => ("S", BAD),
+        'R' => ("R", RUN),
+        _ => ("M", theme::WEAK),
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::SelectableLabel, true, &file.path));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if chosen {
+            painter.rect_filled(rect, 5.0, theme::HELD);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 5.0, theme::HOVER);
+        }
+        let mid = rect.center().y;
+        painter.text(egui::pos2(rect.left() + 8.0, mid), egui::Align2::LEFT_CENTER, letter, theme::bold(13.0), colour);
+        let counts = format!("+{} −{}", file.added, file.removed);
+        let small = egui::FontId::proportional(11.5);
+        let counts_width = painter.layout_no_wrap(counts.clone(), small.clone(), theme::WEAK).size().x;
+        let room = rect.width() - 26.0 - counts_width - 14.0;
+        let font = egui::FontId::proportional(13.5);
+        let mut shown = name.clone();
+        while shown.chars().count() > 4 && painter.layout_no_wrap(shown.clone(), font.clone(), theme::TEXT).size().x > room {
+            shown = format!("{}…", crate::system::head(&shown, shown.chars().count().saturating_sub(3)));
+        }
+        painter.text(egui::pos2(rect.left() + 26.0, mid), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT);
+        painter.text(egui::pos2(rect.right() - 6.0, mid), egui::Align2::RIGHT_CENTER, counts, small, theme::WEAK);
+    }
+    let hint = match &file.was {
+        Some(was) => format!("{was} → {}", file.path),
+        None => file.path.clone(),
+    };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint)
+}
+
 /// A button the width of the side panel.
 fn wide_with(ui: &mut egui::Ui, icon: char, label: &str, look: Look) -> bool {
     let width = ui.available_width();
@@ -455,7 +583,17 @@ impl App {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
         }
-        Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog: Dialog::None, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
+        // The first task's changes, read at once: the picture is taken later.
+        let dialog = match &state["tasks"][0] {
+            task if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("changes") && task.is_object() => {
+                let ident = task["id"].as_str().unwrap_or("").to_owned();
+                let read = atelier.task_changes(&ident).map_err(|p| p.to_string());
+                Dialog::Changes { ident, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
+                                  loaded: Arc::new(Mutex::new(Some(read))), chosen: 0 }
+            }
+            _ => Dialog::None,
+        };
+        Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                probe, done_tx, done_rx }
     }
@@ -483,6 +621,26 @@ impl App {
         let Ok(view) = self.atelier.project_branches(Some(project)) else { return (String::new(), Vec::new()) };
         let names = view["branches"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|name| (name.to_owned(), name.to_owned())).collect();
         (view["open"].as_str().unwrap_or("").to_owned(), names)
+    }
+
+    /// The changes window opens at once; git reads them meanwhile, not in the
+    /// thread that draws the window.
+    fn open_changes(&mut self, ctx: &egui::Context, task: &Value) {
+        let ident = task["id"].as_str().unwrap_or("").to_owned();
+        let loaded = Arc::new(Mutex::new(None));
+        let (atelier, slot, ctx, wanted) = (self.atelier.clone(), loaded.clone(), ctx.clone(), ident.clone());
+        std::thread::spawn(move || {
+            let read = atelier.task_changes(&wanted).map_err(|p| p.to_string());
+            *slot.lock().unwrap() = Some(read);
+            ctx.request_repaint();
+        });
+        self.dialog = Dialog::Changes {
+            ident,
+            title: task["title"].as_str().unwrap_or("").to_owned(),
+            branch: task["branch"].as_str().unwrap_or("").to_owned(),
+            loaded,
+            chosen: 0,
+        };
     }
 
     fn current_project(&self) -> String {
@@ -1263,8 +1421,7 @@ impl App {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
                 ui.small(task["branch"].as_str().unwrap_or(""));
                 if ui.small_button("Changements").clicked() {
-                    let tx_text = self.atelier.task_diff(&ident).unwrap_or_else(|p| p.to_string());
-                    self.dialog = Dialog::Text { title: "Changements de la tâche".to_owned(), text: tx_text };
+                    self.open_changes(ui.ctx(), task);
                 }
                 let tests = &task["tests"];
                 let state = tests["state"].as_str().unwrap_or("");
@@ -1519,7 +1676,8 @@ impl App {
         let projects = self.project_options();
         let accounts = self.account_options();
         egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
-            ui.set_width(620.0);
+            let wide = matches!(dialog, Dialog::Changes { .. });
+            ui.set_width(if wide { (ctx.content_rect().width() - 140.0).clamp(620.0, 1300.0) } else { 620.0 });
             match &mut dialog {
                 Dialog::None => {}
                 Dialog::NewAgent { project, title, task } => {
@@ -1749,6 +1907,65 @@ impl App {
                     });
                     if ui.button("Fermer").clicked() {
                         keep = false;
+                    }
+                }
+                Dialog::Changes { ident, title, branch, loaded, chosen } => {
+                    let read = loaded.lock().unwrap().clone();
+                    // The same size while reading as after: the window is centred once.
+                    let height = (ctx.content_rect().height() - 220.0).clamp(280.0, 680.0);
+                    let mut next = None;
+                    ui.horizontal(|ui| {
+                        ui.heading(format!("Changements : {title}"));
+                        ui.label(RichText::new(branch.as_str()).small().color(theme::WEAK));
+                    });
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_height(height);
+                    match &read {
+                        None => {
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new("Lecture des changements…").color(theme::WEAK));
+                            });
+                            ui.add_space(12.0);
+                        }
+                        Some(Err(problem)) => {
+                            ui.colored_label(BAD, problem.as_str());
+                        }
+                        Some(Ok(changes)) => changes_view(ui, changes, chosen),
+                    }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if icon_button(ui, None, "Fermer", Look::Plain, None).clicked() {
+                            keep = false;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let into = match &read { Some(Ok(changes)) => changes.base_branch.clone(), _ => String::new() };
+                            let label = if into.is_empty() { "Fusionner".to_owned() } else { format!("Fusionner dans {into}") };
+                            if ui.add_enabled_ui(!into.is_empty(), |ui| icon_button(ui, Some(icon::CHECK), &label, Look::Main, None)).inner.clicked() {
+                                next = Some(ChangesNext::Merge(into));
+                            }
+                            if icon_button(ui, Some(icon::DELETE), "Jeter", Look::Danger, None).clicked() {
+                                next = Some(ChangesNext::Discard);
+                            }
+                        });
+                    });
+                    let target = ident.clone();
+                    match next {
+                        Some(ChangesNext::Merge(into)) => {
+                            dialog = Dialog::Confirm {
+                                text: format!("Fusionner ce travail dans « {into} », dans le dossier du projet ? Ce qui n'était pas encore enregistré l'est d'abord sur la branche de la tâche ; ensuite la tâche, sa copie et sa branche disparaissent."),
+                                yes: Box::new(move |atelier| atelier.merge_task(&target).map_err(|p| p.to_string())),
+                            };
+                        }
+                        Some(ChangesNext::Discard) => {
+                            dialog = Dialog::Confirm {
+                                text: "Jeter ce travail ? La tâche, sa copie et sa branche sont supprimées, et ce qu'elle a fait est perdu.".to_owned(),
+                                yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
+                            };
+                        }
+                        None => {}
                     }
                 }
                 Dialog::Confirm { text, .. } => {

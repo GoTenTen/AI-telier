@@ -1570,3 +1570,78 @@ fn an_antigravity_session_can_be_the_chief_and_claude_comes_first() {
     assert!(!ids.iter().any(|id| task["terminal"] == id.as_str()), "{ids:?}");
     assert_eq!(ids.len(), 2);
 }
+
+// --- Reading and keeping a task's work ---------------------------------------
+
+/// A task that wrote in its copy: one file changed, one new, nothing committed.
+fn task_with_work(world: &World) -> (String, PathBuf) {
+    let task = world.atelier.start_task("Shop", Some("Demo"), Vec::new(), None).unwrap();
+    let copy = PathBuf::from(world.wait_cli_runs(1)[0]["cwd"].as_str().unwrap());
+    fs::write(copy.join("readme.txt"), "hello\nshop").unwrap();
+    fs::write(copy.join("shop.txt"), "a\nb\nc\n").unwrap();
+    (task["id"].as_str().unwrap().to_owned(), copy)
+}
+
+#[test]
+fn a_tasks_work_is_read_file_by_file() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let (ident, _) = task_with_work(&world);
+    let changes = world.atelier.task_changes(&ident).unwrap();
+    assert_eq!(changes.base_branch, "main");
+    assert!(changes.commits.is_empty());
+    let files: Vec<(&str, char, usize, usize)> = changes.files.iter().map(|f| (f.path.as_str(), f.kind, f.added, f.removed)).collect();
+    assert_eq!(files, [("readme.txt", 'M', 2, 1), ("shop.txt", 'A', 3, 0)]);
+    assert!(changes.files[1].lines[0].starts_with("@@"), "from its first hunk: {:?}", changes.files[1].lines);
+    assert!(world.atelier.task_changes("nope").is_err());
+}
+
+#[test]
+fn git_diffs_split_into_files_whatever_happened_to_them() {
+    let text = "diff --git a/old name.txt b/new name.txt\nsimilarity index 100%\nrename from old name.txt\nrename to new name.txt\n\
+                diff --git a/gone.lua b/gone.lua\ndeleted file mode 100644\nindex 1..0\n--- a/gone.lua\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n--- b\n\
+                diff --git a/pic.png b/pic.png\nnew file mode 100644\nBinary files /dev/null and b/pic.png differ\n";
+    let files = atelier::atelier::split_diff(text);
+    assert_eq!(files.len(), 3);
+    assert_eq!((files[0].path.as_str(), files[0].kind, files[0].was.as_deref()), ("new name.txt", 'R', Some("old name.txt")));
+    assert!(files[0].lines.is_empty());
+    assert_eq!((files[1].path.as_str(), files[1].kind, files[1].removed, files[1].added), ("gone.lua", 'D', 2, 0), "a removed line can start with ---");
+    assert!(files[2].binary && files[2].kind == 'A');
+    assert!(atelier::atelier::split_diff("").is_empty());
+}
+
+#[test]
+fn merging_a_task_keeps_its_work_in_the_project_and_clears_the_task() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let (ident, copy) = task_with_work(&world);
+    world.atelier.merge_task(&ident).unwrap();
+    assert_eq!(fs::read_to_string(world.repo.join("shop.txt")).unwrap().replace("\r\n", "\n"), "a\nb\nc\n");
+    assert_eq!(fs::read_to_string(world.repo.join("readme.txt")).unwrap().replace("\r\n", "\n"), "hello\nshop");
+    assert!(git(&["status", "--porcelain"], &world.repo).unwrap().trim().is_empty(), "committed, nothing left over");
+    assert!(git(&["log", "-1", "--format=%s"], &world.repo).unwrap().contains("Shop"));
+    assert_eq!(world.atelier.state()["tasks"].as_array().unwrap().len(), 0);
+    assert!(!copy.exists(), "its copy is gone");
+    assert!(git(&["branch", "--list", "atelier/*"], &world.repo).unwrap().trim().is_empty(), "and its branch");
+}
+
+#[test]
+fn a_merge_that_cannot_be_made_changes_nothing() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let (ident, _) = task_with_work(&world);
+
+    git(&["switch", "-q", "-c", "other"], &world.repo).unwrap();
+    let refused = world.atelier.merge_task(&ident).unwrap_err().to_string();
+    assert!(refused.contains("« other »") && refused.contains("« main »"), "{refused}");
+    git(&["switch", "-q", "main"], &world.repo).unwrap();
+
+    fs::write(world.repo.join("readme.txt"), "hello\nsomething else").unwrap();
+    git(&["commit", "-q", "-am", "Meanwhile"], &world.repo).unwrap();
+    let refused = world.atelier.merge_task(&ident).unwrap_err().to_string();
+    assert!(refused.contains("rien n'a changé"), "{refused}");
+    assert_eq!(fs::read_to_string(world.repo.join("readme.txt")).unwrap().replace("\r\n", "\n"), "hello\nsomething else");
+    assert!(git(&["status", "--porcelain"], &world.repo).unwrap().trim().is_empty(), "no merge left halfway");
+    assert!(!world.repo.join("shop.txt").exists());
+    assert_eq!(world.atelier.state()["tasks"].as_array().unwrap().len(), 1, "the task stays, to be fixed");
+}

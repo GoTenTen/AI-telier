@@ -1288,3 +1288,32 @@ fn the_side_panel_folds_away_and_comes_back() {
     assert_eq!(world.atelier.config()["settings"]["side"], "open");
     world.atelier.shutdown();
 }
+
+#[test]
+fn a_tasks_changes_are_read_then_merged_from_their_window() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.start_task("Shop", Some("Demo"), Vec::new(), None).unwrap();
+    let mut window = world.window();
+    wait_until(&mut window, "the session to start", || !world.cli_runs().is_empty());
+    let copy = PathBuf::from(world.cli_runs()[0]["cwd"].as_str().unwrap());
+    fs::create_dir_all(copy.join("src")).unwrap();
+    fs::write(copy.join("src").join("shop.lua"), "local shop = {}\n").unwrap();
+    frames(&mut window);
+    click(&mut window, "Changements");
+    for _ in 0..200 {
+        if window.query_by_label("Fusionner dans main").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        window.step();
+    }
+    window.get_by_label("src/shop.lua"); // the file, named in full in the list
+    assert!(window.query_by_label("Jeter").is_some());
+    click(&mut window, "Fusionner dans main");
+    assert!(window.query_by_label_contains("disparaissent").is_some(), "asked first");
+    click(&mut window, "Oui");
+    wait_until(&mut window, "the merge", || world.repo.join("src").join("shop.lua").is_file());
+    wait_until(&mut window, "the task to go", || world.atelier.state()["tasks"].as_array().unwrap().is_empty());
+    world.atelier.shutdown();
+}
