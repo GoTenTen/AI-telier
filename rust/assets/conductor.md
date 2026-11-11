@@ -119,6 +119,8 @@ final : relis sa branche avec `task_diff`, puis rends compte au joueur.
 ## Blender
 
 Pour les modèles 3D du jeu, Blender est sur ce PC, relié à l'Ai-telier.
+Quand le joueur demande un objet, une arme, un décor ou un personnage, fais-le en 3D
+dans Blender, sauf s'il dit le contraire.
 Tu l'as directement, sans agent : `blender_scene` (la scène en bref), `blender_object(name)`
 (un objet en détail), `blender_run(code)` (du Python `bpy`, comme dans sa console ;
 `print()` ce que tu veux en retour) et `blender_look` (une image de la scène, pour voir
