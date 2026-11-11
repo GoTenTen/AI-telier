@@ -20,7 +20,7 @@ use crate::antigravity;
 use crate::backend::Backend;
 use crate::claude_info;
 use crate::config::{self, Paths};
-use crate::mcp::{AGENT_TOOLS, CHIEF_TOOLS, MISSION_TOOLS};
+use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS};
 use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
 use crate::projects::{self, Projects, command_of};
 use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
@@ -382,6 +382,10 @@ pub struct Atelier {
     agy_update: Mutex<Value>,
     /// Each project's GitHub as last read, and when: {project: (at, reading)}.
     github: Mutex<HashMap<String, (f64, Value)>>,
+    pub blender_port: u16,
+    /// Blender being made ready (its add-on put in, then opened), and what went wrong.
+    blender_busy: AtomicBool,
+    blender_said: Mutex<String>,
     agy_models: Mutex<Vec<Value>>,
     reading_logins: AtomicBool,
     wake: Mutex<Wake>,
@@ -401,6 +405,8 @@ pub struct Options {
     pub sound: Sounds,
     pub clipboard: ClipboardReader,
     pub microphone: crate::voice::Microphone,
+    /// Where Blender's add-on listens: the tests have their own.
+    pub blender_port: u16,
 }
 
 /// One dictation at a time, into the session it started in.
@@ -429,6 +435,7 @@ impl Default for Options {
             sound: Arc::new(crate::sounds::play),
             clipboard: Arc::new(crate::view::read_clipboard),
             microphone: Arc::new(|stop, heard| crate::voice::record(stop, heard)),
+            blender_port: crate::blender::PORT,
         }
     }
 }
@@ -476,6 +483,9 @@ impl Atelier {
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
                 github: Mutex::new(HashMap::new()),
+                blender_port: options.blender_port,
+                blender_busy: AtomicBool::new(false),
+                blender_said: Mutex::new(String::new()),
                 agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
@@ -1112,17 +1122,17 @@ impl Atelier {
 
     /// The tools a sub agent uses without being asked each time.
     fn subagent_allowed() -> String {
-        AGENT_TOOLS.iter().chain(["tell_chief"].iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain(["tell_chief"].iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// The tools a chief uses without being asked each time. Starting a mission or a sub agent stays the player's to allow.
     fn chief_allowed() -> String {
-        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent"].contains(*name))).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// What a Claude mission uses without being asked: its own tools and the local agents.
     fn mission_allowed() -> String {
-        AGENT_TOOLS.iter().chain(MISSION_TOOLS.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain(MISSION_TOOLS.iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// A Claude mission's limits, as Antigravity's: the same list of commands it runs
@@ -1150,6 +1160,9 @@ impl Atelier {
         let mut args = vec!["--mcp".to_owned(), "--port".to_owned(), self.port.load(Ordering::SeqCst).to_string()];
         if let Some(task) = task {
             args.extend(["--task".to_owned(), task.to_owned()]);
+        }
+        if self.blender_port != crate::blender::PORT {
+            args.extend(["--blender-port".to_owned(), self.blender_port.to_string()]);
         }
         json!({"atelier": {"command": self.exe.to_string_lossy(), "args": args}})
     }
@@ -2121,8 +2134,74 @@ impl Atelier {
             "studio": {"rojo": rojo, "ours": roblox && self.projects.rojo_ours(project), "open": studio,
                        "ready": crate::connections::studio_ready(rojo, studio), "steps": crate::connections::studio_steps(rojo, studio)},
             "github": github,
+            "blender": self.blender_state(),
             "accounts": accounts,
         })
+    }
+
+    /// Blender's program: the one set in the config (`blender`), or the newest on this PC.
+    pub fn blender_path(&self) -> Option<PathBuf> {
+        match self.config()["blender"].as_str() {
+            Some(set) => Some(PathBuf::from(set)).filter(|exe| exe.is_file()),
+            None => crate::blender::find(),
+        }
+    }
+
+    /// Whether the bundled add-on is in this Blender, as last put there.
+    fn blender_addon_in(&self, exe: &Path) -> bool {
+        self.config()["blender_addon"] == format!("{}|{}", exe.display(), crate::blender::addon_mark()).as_str()
+    }
+
+    /// What the Ai-telier sees of Blender. Knocks on the add-on's door: never from a frame.
+    pub fn blender_state(&self) -> Value {
+        let exe = self.blender_path();
+        let addon = exe.as_deref().is_some_and(|exe| self.blender_addon_in(exe));
+        let open = crate::blender::answers(self.blender_port);
+        json!({
+            "path": exe.as_ref().map(|e| e.display().to_string()),
+            "installed": exe.is_some(), "addon": addon, "open": open, "ready": open,
+            "busy": self.blender_busy.load(Ordering::SeqCst), "said": *self.blender_said.lock().unwrap(),
+            "steps": crate::blender::steps(exe.is_some(), addon, open),
+        })
+    }
+
+    /// Puts the add-on into Blender if it is not there yet, then opens Blender,
+    /// unless it already answers. In the background: installing takes a few seconds.
+    pub fn open_blender(self: &Arc<Self>) -> Answer<()> {
+        let Some(exe) = self.blender_path() else { return bad("Blender n'est pas installé") };
+        if self.blender_busy.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.blender_said.lock().unwrap().clear();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let made = me.make_blender_ready(&exe);
+            if let Err(problem) = made {
+                *me.blender_said.lock().unwrap() = problem;
+            }
+            me.blender_busy.store(false, Ordering::SeqCst);
+            me.wake();
+        });
+        Ok(())
+    }
+
+    fn make_blender_ready(&self, exe: &Path) -> Result<(), String> {
+        if !self.blender_addon_in(exe) {
+            crate::blender::install_addon(exe, &self.paths.data.join("blender").join("blender_mcp.py"))?;
+            self.config.lock().unwrap()["blender_addon"] = json!(format!("{}|{}", exe.display(), crate::blender::addon_mark()));
+            self.save_config();
+        }
+        if crate::blender::answers(self.blender_port) {
+            return Ok(());
+        }
+        // Its own window: nothing of it is the Ai-telier's to close.
+        quiet(exe)
+            .env("BLENDERMCP_NO_UPDATE_CHECK", "1")
+            .env("BLENDER_PORT", self.blender_port.to_string())
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("Blender ne s'ouvre pas : {e}"))
     }
 
     pub fn start_rojo(&self, name: &str) -> Answer<()> {

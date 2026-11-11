@@ -292,3 +292,14 @@ fn the_real_whisper_understands_french() {
     println!("[real] microphone: {} samples", heard.len());
     assert!((12000..24000).contains(&heard.len()), "{}", heard.len());
 }
+
+#[test]
+#[ignore = "the real Blender, without a window"]
+fn the_real_blender_takes_the_addon() {
+    let exe = atelier::blender::find().expect("Blender is installed on this PC");
+    let copy = std::env::temp_dir().join(format!("atelier-real-blender-{}", random_id())).join("blender_mcp.py");
+    let started = Instant::now();
+    atelier::blender::install_addon(&exe, &copy).unwrap();
+    println!("installed into {} in {:.1} s", exe.display(), started.elapsed().as_secs_f32());
+    let _ = fs::remove_dir_all(copy.parent().unwrap());
+}

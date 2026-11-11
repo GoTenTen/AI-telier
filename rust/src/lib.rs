@@ -4,6 +4,7 @@
 pub mod antigravity;
 pub mod atelier;
 pub mod backend;
+pub mod blender;
 pub mod claude_info;
 pub mod config;
 pub mod connections;

@@ -18,7 +18,7 @@ fn fake_cli() -> PathBuf {
 fn opening_the_app_updates_antigravity_once_with_its_own_updater_off() {
     let top = std::env::temp_dir().join(format!("atelier-startup-{}", std::process::id()));
     let paths = Paths::under(&top.join("home"));
-    config::write(&paths.data.join("config.json"), &json!({"projects": {}, "claude": "C:/nowhere/claude.exe", "antigravity": fake_cli().to_string_lossy()})).unwrap();
+    config::write(&paths.data.join("config.json"), &json!({"projects": {}, "claude": "C:/nowhere/claude.exe", "antigravity": fake_cli().to_string_lossy(), "blender": "C:/nowhere/blender.exe"})).unwrap();
     let log = top.join("cli.jsonl");
     // SAFETY: the only test in this process, before any thread starts.
     unsafe { std::env::set_var("FAKE_CLI_LOG", &log) };
@@ -33,6 +33,7 @@ fn opening_the_app_updates_antigravity_once_with_its_own_updater_off() {
         sound: Arc::new(|_, _| {}),
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone: Arc::new(|_, _| Ok(())),
+        blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(paths, options);
     assert!(atelier.agy_update_state().is_null(), "nothing before the app opens");

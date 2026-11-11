@@ -29,8 +29,12 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn fake_cli() -> PathBuf {
+    example("fake_cli")
+}
+
+fn example(name: &str) -> PathBuf {
     let test_exe = std::env::current_exe().unwrap();
-    test_exe.parent().unwrap().parent().unwrap().join("examples").join("fake_cli.exe")
+    test_exe.parent().unwrap().parent().unwrap().join("examples").join(format!("{name}.exe"))
 }
 
 struct World {
@@ -44,15 +48,25 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        Self::made(false)
+        Self::made(false, "none")
+    }
+
+    /// Blender is on this PC: a stand-in that answers like its add-on.
+    fn blender() -> Self {
+        Self::made(false, "fake")
+    }
+
+    /// A blender.exe that is not a program.
+    fn broken_blender() -> Self {
+        Self::made(false, "broken")
     }
 
     /// Demo is a Roblox game, served by a stand-in for Rojo that just waits.
     fn roblox() -> Self {
-        Self::made(true)
+        Self::made(true, "none")
     }
 
-    fn made(roblox: bool) -> Self {
+    fn made(roblox: bool, blender: &str) -> Self {
         let top = std::env::temp_dir().join(format!("atelier-window-{}", random_id()));
         let repo = top.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -64,7 +78,11 @@ impl World {
         git(&["commit", "-q", "-m", "start"], &repo).unwrap();
         let paths = Paths::under(&top.join("home"));
         let mut stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
-                                "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe"});
+                                "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe",
+                                "blender": match blender { "fake" => example("fake_blender"), "broken" => top.join("blender.exe"), _ => PathBuf::from("C:/nowhere/blender.exe") }.to_string_lossy()});
+        if blender == "broken" {
+            fs::write(top.join("blender.exe"), "not a program").unwrap();
+        }
         if roblox {
             stored["projects"]["Demo"]["serve"] = json!(["cmd.exe", "/c", "ping -n 120 127.0.0.1 >nul"]);
         }
@@ -83,6 +101,7 @@ impl World {
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
+            blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log, studio }
@@ -370,6 +389,7 @@ fn a_mission_starts_from_its_dialog() {
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
+            blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -496,6 +516,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
+            blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -562,6 +583,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
         sound: Arc::new(move |sound, volume| heard.lock().unwrap().push((sound, volume))),
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
+        blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -669,6 +691,7 @@ fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (
         sound: Arc::new(|_, _| {}),
         clipboard: Arc::new(move || copied.lock().unwrap().clone()),
         microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
+        blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -776,6 +799,7 @@ fn dictating_window(world: &World, microphone: atelier::voice::Microphone) -> (A
         sound: Arc::new(|_, _| {}),
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone,
+        blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
     };
     let atelier = Atelier::new(Paths::under(&world.top.join("home")), options);
     let app = App::new(atelier.clone(), None);
@@ -1601,4 +1625,93 @@ fn a_sign_in_card_closes_with_escape_and_never_hides_a_question() {
     assert!(window.query_by_label("Connexion à Claude Code en attente").is_none(), "no bubble either");
     fs::remove_file(&waits).unwrap();
     world.atelier.shutdown();
+}
+
+/// Closes the stand-in for Blender, and waits until its door is shut.
+fn close_blender(world: &World) {
+    let _ = atelier::blender::command(world.atelier.blender_port, "quit", json!({}), Duration::from_secs(1));
+    for _ in 0..100 {
+        if !atelier::blender::answers(world.atelier.blender_port) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the fake Blender stayed open");
+}
+
+#[test]
+fn opening_blender_puts_its_addon_in_then_links_it() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let copy = world.top.join("home").join("app").join("blender").join("blender_mcp.py");
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label_contains("Blender est fermé").is_some());
+    click(&mut window, "Ouvrir Blender");
+
+    // The add-on first, without a window; then Blender opens, and its add-on answers.
+    window.get_by_label_contains("Mise en route de Blender");
+    window.get_by_label("Blender installé : fait");
+    window.get_by_label("Continuer sans attendre");
+    wait_for(&mut window, "the add-on", |w| w.query_by_label("Module de l'Ai-telier ajouté : fait").is_some());
+    wait_for(&mut window, "linked", |w| w.query_by_label("Blender est relié").is_some());
+    window.get_by_label("Blender ouvert et relié : fait");
+    window.get_by_label("3/3");
+    window.get_by_label_contains("Claude peut voir la scène");
+    let mark = world.atelier.config()["blender_addon"].as_str().unwrap().to_owned();
+    assert!(mark.ends_with(&atelier::blender::addon_mark()) && mark.contains("fake_blender"), "{mark}");
+    assert!(fs::read_to_string(&copy).unwrap().contains("MCP for Blender"), "the add-on handed to Blender: {copy:?}");
+    click(&mut window, "C'est fait");
+    assert!(window.query_by_label_contains("Mise en route de Blender").is_none(), "closed");
+    wait_for(&mut window, "the tab says it", |w| w.query_by_label_contains("Relié : Claude peut s'en servir").is_some());
+    assert!(window.query_by_label("Ouvrir Blender").is_none());
+
+    // Claude's tools reach it.
+    let mcp = atelier::mcp::Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: world.atelier.blender_port };
+    assert_eq!(mcp.run_tool("blender_scene", &json!({}))["objects"][0]["name"], "Cube");
+    assert_eq!(mcp.run_tool("blender_run", &json!({"code": "print(1)"}))["result"], "ran\n");
+
+    // Closed, then opened again: the add-on is already in.
+    close_blender(&world);
+    fs::remove_file(&copy).unwrap();
+    wait_for(&mut window, "closed", |w| w.query_by_label("Ouvrir Blender").is_some());
+    click(&mut window, "Ouvrir Blender");
+    wait_for(&mut window, "linked again", |w| w.query_by_label("Blender est relié").is_some());
+    assert!(!copy.exists(), "not put in twice");
+    click(&mut window, "C'est fait");
+    close_blender(&world);
+}
+
+#[test]
+fn without_blender_there_is_nothing_to_open() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label_contains("Blender n'est pas installé").is_some());
+    assert!(window.query_by_label("Ouvrir Blender").is_none());
+    assert!(world.atelier.open_blender().is_err());
+}
+
+#[test]
+fn a_blender_that_does_not_start_says_so_and_can_be_tried_again() {
+    let _guard = one_at_a_time();
+    let world = World::broken_blender();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label_contains("Blender est fermé").is_some());
+    click(&mut window, "Ouvrir Blender");
+    wait_for(&mut window, "the problem", |w| w.query_by_label("Réessayer").is_some());
+    window.get_by_label("Module de l'Ai-telier ajouté : en attente");
+    assert!(window.query_all_by_label_contains("Blender ne démarre pas").count() >= 1);
+    window.get_by_label("1/3");
+    assert!(world.atelier.config()["blender_addon"].is_null(), "not marked as in");
+    click(&mut window, "Réessayer");
+    wait_for(&mut window, "the problem again", |w| w.query_by_label("Réessayer").is_some());
+    click(&mut window, "Continuer sans attendre");
+    assert!(window.query_by_label_contains("Mise en route de Blender").is_none());
+    wait_for(&mut window, "the tab says it", |w| w.query_by_label_contains("Blender ne démarre pas").is_some());
 }

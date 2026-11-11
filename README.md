@@ -133,6 +133,16 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     tâches ont besoin de git : pour un dossier qui n'y est pas encore,
     l'Atelier propose de le préparer (`git init` et un premier commit, rien
     n'est supprimé).
+- **Connexions** : ce que l'Ai-telier relie, avec un point vert quand c'est
+  branché. **Roblox Studio** (Relier à Studio : Rojo, Studio, puis le Connect
+  du plugin), **Blender** (Ouvrir Blender : l'Ai-telier y ajoute son module, sans
+  fenêtre, puis l'ouvre ; les sessions Claude ont alors `blender_scene`,
+  `blender_object`, `blender_look` et `blender_run`, ce dernier demandé à chaque
+  fois), **GitHub** (Vérifier), et les comptes **Claude Code** et **Antigravity**
+  (Se connecter : une carte suit la connexion jusqu'au bout). Blender s'installe
+  dans `%LOCALAPPDATA%\Programs\Blender` ; le module vient de
+  [blender-mcp](https://github.com/ahujasid/blender-mcp) (MIT), dans
+  `rust/assets/blender`.
 - **Modèle** : **Lancer le modèle / Arrêter le modèle** (il ne démarre jamais
   tout seul : tant qu'il est arrêté, la carte graphique reste libre et aucun
   agent local ne peut partir), sa vitesse, la mémoire et la charge de la

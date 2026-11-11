@@ -50,6 +50,7 @@ pub mod icon {
     pub const GAME: char = '\u{E7FC}';
     pub const CLOUD: char = '\u{E753}';
     pub const LINK: char = '\u{E71B}';
+    pub const CUBE: char = '\u{F158}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);

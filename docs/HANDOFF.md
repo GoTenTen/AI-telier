@@ -122,6 +122,10 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
 - L'onglet **Connexions** et la carte « Connexion de … à Studio » avec un vrai
   Rojo et un vrai Studio (les tests utilisent des faux). GitHub est vérifié par
   `git ls-remote`, sans jamais ouvrir de fenêtre de mot de passe.
+- **Blender** (onglet Connexions, « Ouvrir Blender ») avec le vrai Blender ouvert :
+  le module doit se relier seul, et `blender_scene`, `blender_run`, `blender_look`
+  doivent répondre depuis une session Claude. L'installation du module sans fenêtre
+  est couverte par `cargo test --test real the_real_blender -- --ignored`.
 
 ## Idées pour la suite (non commencées)
 

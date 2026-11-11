@@ -231,6 +231,8 @@ pub struct App {
     links_read_at: Option<Instant>,
     linking: Option<Linking>,
     signing: Option<Signing>,
+    /// Since when the big card of Blender being opened shows.
+    blending: Option<Instant>,
     waiting: Vec<String>,
     probe: Option<Probe>,
     done_tx: Sender<Result<(), String>>,
@@ -761,6 +763,7 @@ impl App {
         let signing = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("signing"))
             .then(|| Signing { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), terminal: String::new(),
                                hidden: false, read_at: Instant::now(), ended: None });
+        let blending = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("blender")).then(Instant::now);
         // The first task's changes, read at once: the picture is taken later.
         let dialog = match &state["tasks"][0] {
             task if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("changes") && task.is_object() => {
@@ -773,7 +776,7 @@ impl App {
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
-               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing,
+               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending,
                probe, done_tx, done_rx }
     }
 
@@ -1309,6 +1312,28 @@ impl App {
             }
         });
 
+        let blender = &links["blender"];
+        let said = blender["said"].as_str().unwrap_or("").to_owned();
+        let (status, colour) = if !blender.is_object() {
+            ("Vérification…".to_owned(), OFF)
+        } else if blender["ready"] == true {
+            ("Relié : Claude peut s'en servir.".to_owned(), OK)
+        } else if blender["installed"] != true {
+            ("Blender n'est pas installé.".to_owned(), OFF)
+        } else if blender["busy"] == true {
+            ("Ouverture…".to_owned(), WAIT)
+        } else if !said.is_empty() {
+            (said, BAD)
+        } else {
+            ("Blender est fermé.".to_owned(), OFF)
+        };
+        card(ui, |ui| {
+            link_line(ui, icon::CUBE, "Blender", &status, colour);
+            if blender["installed"] == true && blender["ready"] != true && wide_with(ui, icon::PLAY, "Ouvrir Blender", Look::Main) {
+                self.open_blender();
+            }
+        });
+
         let github = &links["github"];
         let (status, colour) = match github["state"].as_str() {
             _ if !read || current.is_empty() => (if current.is_empty() { "Pas de projet en cours.".to_owned() } else { "Vérification…".to_owned() }, OFF),
@@ -1401,6 +1426,80 @@ impl App {
         }
         if close || back || modal.should_close() {
             self.linking = None;
+            self.links_read_at = None;
+        }
+    }
+
+    /// Puts the add-on into Blender if needed and opens it, with the card that follows it.
+    fn open_blender(&mut self) {
+        match self.atelier.open_blender() {
+            Ok(()) => {
+                self.blending = Some(Instant::now());
+                self.links_read_at = None;
+            }
+            Err(problem) => self.notice = problem.to_string(),
+        }
+    }
+
+    /// The big card of Blender being opened: the add-on put in, Blender open, the
+    /// add-on answering. All three are seen by the Ai-telier.
+    fn blender_card(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.blending else { return };
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        self.read_links(ctx, 1.0, false);
+        let links = self.links.lock().unwrap().clone();
+        let blender = &links["blender"];
+        let ready = blender["ready"] == true;
+        let said = blender["said"].as_str().unwrap_or("").to_owned();
+        let failed = !said.is_empty() && blender["busy"] != true;
+        let mut steps = blender["steps"].as_array().cloned().unwrap_or_else(|| crate::blender::steps(true, false, false));
+        let stuck = !ready && blender["busy"] != true && since.elapsed().as_secs() > 60;
+        if let Some(step) = steps.iter_mut().find(|s| s["state"] != "done") {
+            if failed {
+                step["hint"] = serde_json::json!(said);
+                step["bad"] = serde_json::json!(true);
+            } else if stuck && step["label"] == "Blender ouvert et relié" {
+                step["hint"] = serde_json::json!("Blender ne répond pas : dans Blender, touche N, onglet « MCP for Blender », puis démarre le serveur.");
+                step["bad"] = serde_json::json!(true);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let (mut close, mut again) = (false, false);
+        let modal = egui::Modal::new(egui::Id::new("blending")).frame(link_frame()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.add_space(6.0);
+            bond(ui, icon::CUBE, "Blender", ready);
+            bond_heading(ui, if ready { "Blender est relié" } else { "Ouverture de Blender…" }, ready);
+            if ready {
+                ui.vertical_centered(|ui| ui.label(RichText::new("Claude peut voir la scène, modéliser et exporter.").color(theme::WEAK)));
+            }
+            ui.add_space(10.0);
+            steps_box(ui, "Mise en route de Blender", &steps, ready);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ready {
+                        if icon_button(ui, Some(icon::CHECK), "C'est fait", Look::Main, None).clicked() {
+                            close = true;
+                        }
+                    } else {
+                        if failed && icon_button(ui, Some(icon::SYNC), "Réessayer", Look::Main, None).clicked() {
+                            again = true;
+                        }
+                        ui.add_space(10.0);
+                        if foot_link(ui, "Continuer sans attendre") {
+                            close = true;
+                        }
+                    }
+                });
+            });
+        });
+        if again {
+            self.open_blender();
+        } else if close || modal.should_close() {
+            self.blending = None;
             self.links_read_at = None;
         }
     }
@@ -2747,6 +2846,7 @@ impl App {
         self.dialogs(&ctx);
         self.linking_card(&ctx);
         self.signing_card(&ctx);
+        self.blender_card(&ctx);
     }
 }
 

@@ -19,6 +19,14 @@ pub const AGENT_TOOLS: [&str; 7] =
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
 /// What a chief has, besides the local agents.
 pub const CHIEF_TOOLS: [&str; 9] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request"];
+/// Blender's, for every session: the add-on in the open Blender answers them directly.
+pub const BLENDER_TOOLS: [&str; 4] = ["blender_scene", "blender_object", "blender_run", "blender_look"];
+/// The Blender tools that only look, used without being asked. A script (blender_run)
+/// can do anything Python can: the player allows each one, in the session.
+pub const BLENDER_LOOKING: [&str; 3] = ["blender_scene", "blender_object", "blender_look"];
+/// How long a script in Blender may take.
+const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
+const BLENDER_WAIT: Duration = Duration::from_secs(60);
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 2] = ["ask_chief", "tell_chief"];
 const WAITING: [&str; 2] = ["queued", "running"];
@@ -84,6 +92,16 @@ fn all_tools() -> Vec<Value> {
                    "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
                    "required": ["task"]}}),
+        json!({"name": "blender_scene",
+               "description": "Blender, open on this PC (for the game's 3D models): its scene in short, the objects with their type, place and materials. Blender must be open from the Ai-telier; if it is not, the answer says how to ask the user.",
+               "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "blender_object", "description": "One object of the open Blender scene in detail: transform, materials, mesh size, modifiers.",
+               "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}),
+        json!({"name": "blender_run",
+               "description": "Runs Python (bpy) in the open Blender, as its own console would: to model, change materials, or export a model (e.g. bpy.ops.export_scene.fbx for Roblox Studio). print() what you need back: the printed text is the answer. A script cannot be undone: work on a copy or save the file first (bpy.ops.wm.save_mainfile) when the user has work open.",
+               "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}),
+        json!({"name": "blender_look", "description": "A picture of Blender's 3D view as it is now, to see what the model looks like.",
+               "inputSchema": {"type": "object", "properties": {"max_size": {"type": "integer", "description": "largest side in pixels, 800 by default"}}}}),
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
         json!({"name": "mission_screen", "description": "What a super agent or a Claude sub agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
@@ -105,11 +123,16 @@ pub struct Mcp {
     pub mission: bool,
     pub chief: bool,
     pub subagent: bool,
+    /// Where Blender's add-on listens.
+    pub blender_port: u16,
 }
 
 impl Mcp {
     /// Who gets what: a free session is a chief, a Claude task can be one, a mission asks, a sub agent reports.
     fn allowed(&self, name: &str) -> bool {
+        if BLENDER_TOOLS.contains(&name) {
+            return true;
+        }
         match &self.task {
             None => !MISSION_TOOLS.contains(&name),
             Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && MISSION_TOOLS.contains(&name)) || (self.chief && CHIEF_TOOLS.contains(&name)) || (self.subagent && name == "tell_chief"),
@@ -176,6 +199,25 @@ impl Mcp {
         }
     }
 
+    fn blender(&self, kind: &str, params: Value, wait: Duration) -> Value {
+        crate::blender::command(self.blender_port, kind, params, wait).unwrap_or_else(|problem| json!({"error": problem}))
+    }
+
+    /// The 3D view, saved by Blender in a file of its own, handed over as a picture.
+    fn blender_look(&self, args: &Value) -> Value {
+        let file = std::env::temp_dir().join(format!("atelier-blender-look-{}.png", crate::system::random_id()));
+        let size = args["max_size"].as_u64().unwrap_or(800).clamp(100, 2000);
+        let said = self.blender("get_viewport_screenshot", json!({"max_size": size, "filepath": file.to_string_lossy(), "format": "png"}), BLENDER_WAIT);
+        let read = std::fs::read(&file);
+        let _ = std::fs::remove_file(&file);
+        match read {
+            Ok(bytes) if said.get("error").is_none() => json!({"image": crate::blender::base64(&bytes), "said": said}),
+            Ok(_) => said,
+            Err(_) if said.get("error").is_some() => said,
+            Err(_) => json!({"error": "Blender gave no picture", "said": said}),
+        }
+    }
+
     pub fn run_tool(&self, name: &str, args: &Value) -> Value {
         if !self.allowed(name) {
             return json!({"error": format!("unknown tool: {name}")});
@@ -220,6 +262,10 @@ impl Mcp {
             },
             "start_mission" => self.call("/api/missions", Some(json!({"mission": args["mission"], "from_branch": args["from_branch"], "project": args["project"]}))),
             "start_subagent" => self.call("/api/subagents", Some(json!({"task": args["task"], "from_branch": args["from_branch"], "project": args["project"]}))),
+            "blender_scene" => self.blender("get_scene_info", json!({}), BLENDER_WAIT),
+            "blender_object" => self.blender("get_object_info", json!({"name": args["name"]}), BLENDER_WAIT),
+            "blender_run" => self.blender("execute_code", json!({"code": args["code"]}), BLENDER_RUN_WAIT),
+            "blender_look" => self.blender_look(args),
             "list_branches" => self.call("/api/branches", Some(json!({"project": args["project"]}))),
             "mission_screen" => self.call(&format!("/api/mission/{id}/screen"), None),
             "tell_mission" => self.call(&format!("/api/mission/{id}/message"), Some(json!({"message": args["message"]}))),
@@ -241,9 +287,13 @@ impl Mcp {
             "tools/list" => json!({"tools": self.tools()}),
             "tools/call" => {
                 let empty = json!({});
-                let output = tool(params["name"].as_str().unwrap_or(""), params.get("arguments").unwrap_or(&empty));
-                json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&output).unwrap_or_default()}],
-                       "isError": output.get("error").is_some()})
+                let mut output = tool(params["name"].as_str().unwrap_or(""), params.get("arguments").unwrap_or(&empty));
+                let mut content = Vec::new();
+                if let Some(image) = output.as_object_mut().and_then(|o| o.remove("image")) {
+                    content.push(json!({"type": "image", "data": image, "mimeType": "image/png"}));
+                }
+                content.push(json!({"type": "text", "text": serde_json::to_string_pretty(&output).unwrap_or_default()}));
+                json!({"content": content, "isError": output.get("error").is_some()})
             }
             "ping" => json!({}),
             _ => return Some(json!({"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "unknown method"}})),
@@ -261,6 +311,7 @@ pub fn main(args: &[String]) {
         mission: args.iter().any(|a| a == "--mission"),
         chief: args.iter().any(|a| a == "--chief"),
         subagent: args.iter().any(|a| a == "--subagent"),
+        blender_port: value_of("--blender-port").and_then(|p| p.parse().ok()).unwrap_or(crate::blender::PORT),
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -286,7 +337,7 @@ mod tests {
 
     #[test]
     fn the_protocol() {
-        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: 1 };
         let tool = |_: &str, _: &Value| json!({"id": "x1"});
         let init = mcp.handle(&json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &tool).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "atelier");
@@ -305,9 +356,9 @@ mod tests {
 
     #[test]
     fn a_task_gets_the_local_agents_only() {
-        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false, subagent: false };
+        let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false, subagent: false, blender_port: 1 };
         let tools = mcp.tools();
-        assert_eq!(tools.len(), AGENT_TOOLS.len());
+        assert_eq!(tools.len(), AGENT_TOOLS.len() + BLENDER_TOOLS.len());
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
         assert!(spawn["inputSchema"]["properties"].get("project").is_none(), "the task's project");
         assert!(spawn["description"].as_str().unwrap().contains("merge"));
@@ -318,7 +369,7 @@ mod tests {
 
     #[test]
     fn the_atelier_down_is_reported() {
-        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false };
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: 1 };
         assert!(mcp.run_tool("list_agents", &json!({}))["error"].as_str().unwrap().contains("not running"));
     }
 
@@ -337,7 +388,7 @@ mod tests {
     #[test]
     fn wait_agent_polls_until_the_end_and_caps_the_wait() {
         let (port, asked) = fake_atelier(vec!["queued", "running", "running", "stopped"]);
-        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false, blender_port: 1 };
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |seconds: f64| time.set(time.get() + seconds));
         let view = mcp.wait_agent("a1", Some(&json!(5)), 3.0, &clock, &sleep);
@@ -346,7 +397,7 @@ mod tests {
         assert!(asked.lock().unwrap().iter().all(|path| path == "/api/agent/a1/status"));
 
         let (port, _) = fake_atelier(vec![]);
-        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false };
+        let mcp = Mcp { port, task: None, mission: false, chief: false, subagent: false, blender_port: 1 };
         let polls = RefCell::new(0);
         let time = Cell::new(0.0);
         let (clock, sleep) = (|| time.get(), |_: f64| { *polls.borrow_mut() += 1; time.set(time.get() + 120.0); });
@@ -356,5 +407,99 @@ mod tests {
         time.set(0.0);
         let view = mcp.wait_agent("a1", Some(&json!("soon")), 3.0, &clock, &sleep);
         assert!(view["note"].as_str().unwrap().contains("after 5 min"), "a junk wait falls back");
+    }
+
+    /// Answers like Blender's add-on, one command per connection, and keeps what it was asked.
+    fn fake_blender(asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>>) -> u16 {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut said = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let command: Value = loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break Value::Null;
+                    }
+                    said.extend_from_slice(&chunk[..read]);
+                    if let Ok(command) = serde_json::from_slice(&said) {
+                        break command;
+                    }
+                };
+                if command.is_null() {
+                    continue;
+                }
+                asked.lock().unwrap().push(command.clone());
+                let answer = match command["type"].as_str().unwrap_or("") {
+                    "get_scene_info" => json!({"status": "success", "result": {"name": "Scene", "object_count": 1, "objects": [{"name": "Cube"}]}}),
+                    "get_object_info" => json!({"status": "success", "result": {"name": command["params"]["name"]}}),
+                    "execute_code" => json!({"status": "success", "result": {"executed": true, "result": "made\n"}}),
+                    "get_viewport_screenshot" => {
+                        std::fs::write(command["params"]["filepath"].as_str().unwrap(), b"\x89PNG fake").unwrap();
+                        json!({"status": "success", "result": {"width": 800, "height": 450}})
+                    }
+                    _ => json!({"status": "error", "message": "Unknown command type"}),
+                };
+                let _ = stream.write_all(answer.to_string().as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn every_session_reaches_blender() {
+        for mcp in [Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: 1 },
+                    Mcp { port: 1, task: Some("t".into()), mission: true, chief: false, subagent: false, blender_port: 1 },
+                    Mcp { port: 1, task: Some("t".into()), mission: false, chief: false, subagent: true, blender_port: 1 },
+                    Mcp { port: 1, task: Some("t".into()), mission: false, chief: true, subagent: false, blender_port: 1 }] {
+            let names: Vec<String> = mcp.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+            for name in BLENDER_TOOLS {
+                assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_blender_tools_speak_to_its_addon() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: fake_blender(asked.clone()) };
+        assert_eq!(mcp.run_tool("blender_scene", &json!({}))["objects"][0]["name"], "Cube");
+        assert_eq!(mcp.run_tool("blender_object", &json!({"name": "Cube"}))["name"], "Cube");
+        assert_eq!(mcp.run_tool("blender_run", &json!({"code": "print('made')"}))["result"], "made\n");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked[2], json!({"type": "execute_code", "params": {"code": "print('made')"}}));
+        assert_eq!(asked[1]["params"]["name"], "Cube");
+    }
+
+    #[test]
+    fn blenders_view_comes_back_as_a_picture() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: fake_blender(asked.clone()) };
+        let reply = mcp.handle(&json!({"id": 1, "method": "tools/call", "params": {"name": "blender_look", "arguments": {"max_size": 400}}}),
+                               &|name, args| mcp.run_tool(name, args)).unwrap();
+        let content = &reply["result"]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["mimeType"], "image/png");
+        assert_eq!(content[0]["data"], crate::blender::base64(b"\x89PNG fake"));
+        assert_eq!(content[1]["type"], "text", "what Blender said, without the picture in it");
+        assert!(!content[1]["text"].as_str().unwrap().contains("iVBOR"));
+        assert_eq!(reply["result"]["isError"], false);
+        let file = asked.lock().unwrap()[0]["params"]["filepath"].as_str().unwrap().to_owned();
+        assert_eq!(asked.lock().unwrap()[0]["params"]["max_size"], 400);
+        assert!(!std::path::Path::new(&file).exists(), "the picture's file is not left behind");
+    }
+
+    #[test]
+    fn a_closed_blender_is_an_error_that_says_what_to_do() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: free };
+        for (name, args) in [("blender_scene", json!({})), ("blender_run", json!({"code": "x"})), ("blender_look", json!({}))] {
+            let reply = mcp.handle(&json!({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}), &|n, a| mcp.run_tool(n, a)).unwrap();
+            assert_eq!(reply["result"]["isError"], true, "{name}");
+            assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Ouvrir Blender"), "{name}");
+        }
     }
 }
