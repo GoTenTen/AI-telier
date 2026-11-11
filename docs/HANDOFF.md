@@ -1,7 +1,7 @@
 # Handoff — où en est l'Ai-telier
 
 À lire en reprenant le travail sur un autre PC (ou dans une nouvelle session
-Claude Code). Mis à jour le 2026-11-10.
+Claude Code). Mis à jour le 2026-11-11.
 
 ## Reprendre sur un autre PC
 
@@ -25,8 +25,13 @@ cargo build --release
 - Photo de la fenêtre sans l'ouvrir à l'écran :
   `Ai-telier.exe --probe sortie.png 6`, avec `ATELIER_HOME=<dossier de test>`
   pour ne pas toucher aux vraies données. `ATELIER_PROBE_TAB`,
-  `ATELIER_PROBE_SHELLS` et `ATELIER_PROBE_OPEN` (`shell`, `changes`)
-  choisissent ce qui est ouvert.
+  `ATELIER_PROBE_SHELLS` et `ATELIER_PROBE_OPEN` (`shell`, `changes`,
+  `linking`, `signing`, `blender`, `blender-view`) choisissent ce qui est
+  ouvert. `blender-view` démarre le vrai Blender, sans fenêtre.
+- Blender 5.2.3 LTS est installé dans `%LOCALAPPDATA%\Programs\Blender`
+  (téléchargé sur blender.org, empreinte SHA-256 vérifiée). Sur un autre PC,
+  l'installer au même endroit, ou indiquer son `blender.exe` dans la config
+  (`"blender"`).
 
 ## Façon de travailler
 
@@ -34,8 +39,12 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (210 tests au 2026-11-10, plus 4 « vrais » essais
+- `cargo test` doit passer (247 tests au 2026-11-11, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
+- Les tests ne lancent jamais le vrai Blender : leur config pointe vers
+  `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
+  changé un exemple, `cargo build --examples` (un `cargo test` filtré ne le
+  recompile pas).
 - `LaMenace` dans le code et les tests = le jeu Roblox du joueur, pas du
   code mort.
 
@@ -112,6 +121,36 @@ consignes le disent). Pas de fusion pendant qu'il travaille.
 la fenêtre. Elle est lue à part ; « Lancer » attend qu'elle arrive, pour
 qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
 
+**Onglet Connexions** (`7a4ad06`, `affbc7a`). Ce que l'app relie, au même
+endroit, avec un point vert quand c'est branché : Roblox Studio (une grande
+carte suit Rojo, Studio puis le Connect du plugin), GitHub, et les comptes
+Claude Code et Antigravity. « Se connecter » ouvre la connexion dans son
+panneau, et une carte la suit jusqu'au bout. On peut la cacher dans une petite
+bulle pendant qu'on se connecte.
+
+**Blender relié** (`dd34815`). Pour les modèles 3D du jeu. Le module
+[blender-mcp](https://github.com/ahujasid/blender-mcp) (MIT) est livré avec
+l'app (`rust/assets/blender`), relu : il n'écoute que sur ce PC, l'envoi de
+données et la recherche de mises à jour sont coupés. L'app l'installe sans
+fenêtre et parle elle-même son protocole (JSON sur 127.0.0.1:9876) : ni Python
+ni `uv` à installer. Toutes les sessions ont `blender_scene`, `blender_object`
+et `blender_look` sans demander. `blender_run` (un script Python) demande
+l'accord du joueur à chaque fois, parce qu'un script peut tout faire sur le PC.
+
+**Panneau Blender** (`eee9612`, `3fc69cb`). Le joueur voulait Blender *dans*
+l'app. Coller la vraie fenêtre de Blender dedans serait fragile (clavier,
+clignotements). À la place, Blender tourne sans fenêtre
+(`rust/assets/blender/atelier_view.py`, qui parle comme le module). L'app lui
+demande des images de la scène (moteur Workbench, 20 à 40 ms) et les affiche
+dans un panneau à côté des sessions. On glisse pour tourner autour, on zoome à
+la molette. La scène est sauvée après chaque changement
+(`~/.atelier/app/blender/scene.blend`). « Ouvrir dans Blender » la passe dans
+la vraie fenêtre. Ce Blender s'arrête avec le panneau ou l'app, ou de
+lui-même si l'app disparaît. Si Blender est fermé, le premier outil Blender
+d'une session ouvre le panneau tout seul. Le chef d'orchestre fait les
+objets, armes, décors et personnages en 3D dans Blender, sauf avis contraire
+(`e2f519d`). Essayé en vrai par le joueur : une épée construite sous ses yeux.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
@@ -122,14 +161,14 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
 - L'onglet **Connexions** et la carte « Connexion de … à Studio » avec un vrai
   Rojo et un vrai Studio (les tests utilisent des faux). GitHub est vérifié par
   `git ls-remote`, sans jamais ouvrir de fenêtre de mot de passe.
-- **Blender** (onglet Connexions, « Ouvrir Blender ») avec le vrai Blender ouvert :
-  le module doit se relier seul, et `blender_scene`, `blender_run`, `blender_look`
-  doivent répondre depuis une session Claude. L'installation du module sans fenêtre
-  est couverte par `cargo test --test real the_real_blender -- --ignored`.
-- **Panneau Blender** (branche `claude/blender-view`) : le sens de rotation au
-  glisser et le zoom, la netteté de l'image, et une vraie session qui construit un
-  objet sous les yeux du joueur. Le Blender sans fenêtre est couvert par
-  `cargo test --test real the_real_blender_shows -- --ignored`.
+- **Blender** : la fenêtre reliée et le panneau ont marché en vrai le
+  2026-11-11. Restent à essayer :
+  - « Ouvrir dans Blender » depuis le panneau : la fenêtre doit s'ouvrir sur la
+    même scène ;
+  - le sens de rotation au glisser, à régler selon le goût du joueur ;
+  - un export FBX importé dans Roblox Studio.
+
+  Couverts par `cargo test --test real the_real_blender -- --ignored`.
 
 ## Idées pour la suite (non commencées)
 
@@ -143,6 +182,9 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
    qu'on parlait, mais Whisper tournait sans arrêt sur la carte graphique.
    Retirée le 2026-11-10 (le texte arrive à la fin) ; le code est dans
    l'historique de git (`dictation_preview`, `transcribe_quickly`).
-5. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+5. Ménage des branches distantes déjà fusionnées ou abandonnées :
+   `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
+   `claude/blender`, `claude/blender-view` (demander avant de supprimer).
+6. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.
