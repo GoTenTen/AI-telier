@@ -27,6 +27,8 @@ pub const BLENDER_LOOKING: [&str; 3] = ["blender_scene", "blender_object", "blen
 /// How long a script in Blender may take.
 const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
 const BLENDER_WAIT: Duration = Duration::from_secs(60);
+/// How long Blender may take to start for the panel.
+const BLENDER_START: Duration = Duration::from_secs(60);
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 2] = ["ask_chief", "tell_chief"];
 const WAITING: [&str; 2] = ["queued", "running"];
@@ -93,14 +95,14 @@ fn all_tools() -> Vec<Value> {
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
                    "required": ["task"]}}),
         json!({"name": "blender_scene",
-               "description": "Blender, open on this PC (for the game's 3D models): its scene in short, the objects with their type, place and materials. Blender must be open from the Ai-telier; if it is not, the answer says how to ask the user.",
+               "description": "Blender, on this PC (for the game's 3D models): its scene in short, the objects with their type and place. If Blender is not open, the Ai-telier starts it without a window and shows its scene in its Blender panel, next to your session, where the user watches what you make.",
                "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "blender_object", "description": "One object of the open Blender scene in detail: transform, materials, mesh size, modifiers.",
                "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}),
         json!({"name": "blender_run",
-               "description": "Runs Python (bpy) in the open Blender, as its own console would: to model, change materials, or export a model (e.g. bpy.ops.export_scene.fbx for Roblox Studio). print() what you need back: the printed text is the answer. A script cannot be undone: work on a copy or save the file first (bpy.ops.wm.save_mainfile) when the user has work open.",
+               "description": "Runs Python (bpy) in the open Blender, as its own console would: to model, change materials, or export a model (e.g. bpy.ops.export_scene.fbx for Roblox Studio). print() what you need back: the printed text is the answer. A script cannot be undone. In the Ai-telier's panel the scene is saved after each script; in Blender's own window, save first (bpy.ops.wm.save_mainfile) when the user has work open.",
                "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}),
-        json!({"name": "blender_look", "description": "A picture of Blender's 3D view as it is now, to see what the model looks like.",
+        json!({"name": "blender_look", "description": "A picture of the Blender scene as it is now, to see what the model looks like. Look after each change that matters.",
                "inputSchema": {"type": "object", "properties": {"max_size": {"type": "integer", "description": "largest side in pixels, 800 by default"}}}}),
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
@@ -199,7 +201,14 @@ impl Mcp {
         }
     }
 
+    /// A closed Blender is opened first, without a window, in the Ai-telier's Blender panel.
     fn blender(&self, kind: &str, params: Value, wait: Duration) -> Value {
+        if !crate::blender::answers(self.blender_port) && self.call("/api/blender/show", Some(json!({}))).get("error").is_none() {
+            let started = std::time::Instant::now();
+            while started.elapsed() < BLENDER_START && !crate::blender::answers(self.blender_port) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         crate::blender::command(self.blender_port, kind, params, wait).unwrap_or_else(|problem| json!({"error": problem}))
     }
 

@@ -143,6 +143,12 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
   dans `%LOCALAPPDATA%\Programs\Blender` ; le module vient de
   [blender-mcp](https://github.com/ahujasid/blender-mcp) (MIT), dans
   `rust/assets/blender`.
+- **Panneau Blender** (Connexions, « Voir Blender ici », ou de lui-même dès qu'une
+  session Claude se sert de Blender) : Blender tourne sans fenêtre et sa scène
+  s'affiche à côté des sessions ; on la fait tourner en glissant, on zoome à la
+  molette. La scène est sauvée après chaque changement dans
+  `~/.atelier/app/blender/scene.blend`. « Ouvrir dans Blender » la passe dans la
+  vraie fenêtre de Blender ; « Fermer » arrête ce Blender sans fenêtre.
 - **Modèle** : **Lancer le modèle / Arrêter le modèle** (il ne démarre jamais
   tout seul : tant qu'il est arrêté, la carte graphique reste libre et aucun
   agent local ne peut partir), sa vitesse, la mémoire et la charge de la

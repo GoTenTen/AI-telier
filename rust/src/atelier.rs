@@ -386,6 +386,10 @@ pub struct Atelier {
     /// Blender being made ready (its add-on put in, then opened), and what went wrong.
     blender_busy: AtomicBool,
     blender_said: Mutex<String>,
+    /// Blender without a window, started for the Blender panel: the Ai-telier's to stop.
+    blender_hidden: Mutex<Option<std::process::Child>>,
+    /// Whether the Blender panel is open, by the player or by a session's tool.
+    blender_pane: AtomicBool,
     agy_models: Mutex<Vec<Value>>,
     reading_logins: AtomicBool,
     wake: Mutex<Wake>,
@@ -486,6 +490,8 @@ impl Atelier {
                 blender_port: options.blender_port,
                 blender_busy: AtomicBool::new(false),
                 blender_said: Mutex::new(String::new()),
+                blender_hidden: Mutex::new(None),
+                blender_pane: AtomicBool::new(false),
                 agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
                 wake: Mutex::new(Arc::new(|| {})),
@@ -1219,6 +1225,7 @@ impl Atelier {
             self.close_terminal(&terminal.id);
         }
         self.projects.stop_all();
+        self.stop_hidden_blender();
         self.backend.stop();
     }
 
@@ -2156,11 +2163,14 @@ impl Atelier {
     pub fn blender_state(&self) -> Value {
         let exe = self.blender_path();
         let addon = exe.as_deref().is_some_and(|exe| self.blender_addon_in(exe));
-        let open = crate::blender::answers(self.blender_port);
+        let hidden = self.hidden_blender_alive();
+        // Its own window, linked: the panel's Blender answers too, but has none.
+        let open = crate::blender::answers(self.blender_port) && !hidden;
         json!({
             "path": exe.as_ref().map(|e| e.display().to_string()),
             "installed": exe.is_some(), "addon": addon, "open": open, "ready": open,
             "busy": self.blender_busy.load(Ordering::SeqCst), "said": *self.blender_said.lock().unwrap(),
+            "hidden": hidden, "pane": self.blender_pane(),
             "steps": crate::blender::steps(exe.is_some(), addon, open),
         })
     }
@@ -2191,17 +2201,106 @@ impl Atelier {
             self.config.lock().unwrap()["blender_addon"] = json!(format!("{}|{}", exe.display(), crate::blender::addon_mark()));
             self.save_config();
         }
+        // The panel's Blender hands its scene over to the window.
+        if self.hidden_blender_alive() {
+            let _ = crate::blender::command(self.blender_port, "atelier_hand_over", json!({}), Duration::from_secs(30));
+            self.stop_hidden_blender();
+        }
         if crate::blender::answers(self.blender_port) {
             return Ok(());
         }
         // Its own window: nothing of it is the Ai-telier's to close.
-        quiet(exe)
+        let mut window = quiet(exe);
+        let scene = self.blender_scene();
+        if scene.is_file() {
+            window.arg(&scene);
+        }
+        window
             .env("BLENDERMCP_NO_UPDATE_CHECK", "1")
             .env("BLENDER_PORT", self.blender_port.to_string())
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn()
             .map(drop)
             .map_err(|e| format!("Blender ne s'ouvre pas : {e}"))
+    }
+
+    /// The scene the Blender panel works on, kept between two openings.
+    pub fn blender_scene(&self) -> PathBuf {
+        self.paths.data.join("blender").join("scene.blend")
+    }
+
+    /// Whether the Blender panel is open.
+    pub fn blender_pane(&self) -> bool {
+        self.blender_pane.load(Ordering::SeqCst)
+    }
+
+    /// Whether the Blender without a window, the panel's, still runs.
+    pub fn hidden_blender_alive(&self) -> bool {
+        let mut hidden = self.blender_hidden.lock().unwrap();
+        match hidden.as_mut().map(|child| child.try_wait()) {
+            Some(Ok(None)) => true,
+            Some(_) => {
+                *hidden = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Opens the Blender panel, with Blender started without a window for it, unless
+    /// a Blender already answers (its own window, or the panel's). Returns whether
+    /// that Blender is in its own window.
+    pub fn show_blender(&self) -> Answer<bool> {
+        let shown = || {
+            self.blender_pane.store(true, Ordering::SeqCst);
+            self.wake();
+        };
+        if self.hidden_blender_alive() {
+            shown();
+            return Ok(false);
+        }
+        if crate::blender::answers(self.blender_port) {
+            shown();
+            return Ok(true);
+        }
+        let Some(exe) = self.blender_path() else { return bad("Blender n'est pas installé") };
+        shown();
+        let child = crate::blender::start_hidden(&exe, &self.paths.data.join("blender").join("atelier_view.py"), &self.blender_scene(),
+                                                 self.blender_port, std::process::id())?;
+        *self.blender_hidden.lock().unwrap() = Some(child);
+        Ok(false)
+    }
+
+    /// Closes the Blender panel, and the Blender without a window with it: its scene is saved.
+    pub fn hide_blender(&self) {
+        self.blender_pane.store(false, Ordering::SeqCst);
+        self.stop_hidden_blender();
+        self.wake();
+    }
+
+    /// Asks the panel's Blender to stop, and makes sure it did.
+    fn stop_hidden_blender(&self) {
+        let Some(mut child) = self.blender_hidden.lock().unwrap().take() else { return };
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = crate::blender::command(self.blender_port, "quit", json!({}), Duration::from_secs(5));
+            for _ in 0..50 {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+
+    /// Starts the panel's scene again from Blender's own first scene: a cube, a light, a camera.
+    pub fn new_blender_scene(&self) -> Answer<()> {
+        if !self.hidden_blender_alive() {
+            return bad("Blender n'est pas ouvert dans l'Ai-telier");
+        }
+        crate::blender::command(self.blender_port, "atelier_new", json!({}), Duration::from_secs(30))?;
+        Ok(())
     }
 
     pub fn start_rojo(&self, name: &str) -> Answer<()> {
@@ -2363,6 +2462,7 @@ impl Atelier {
             ("GET", ["api", "requests"]) => Ok(json!(self.waiting_requests())),
             ("GET", ["api", "request", id]) => self.request_status(id),
             ("POST", ["api", "request", id]) => self.answer_request(id, body["approve"] == true, &text("reason").unwrap_or_default()),
+            ("POST", ["api", "blender", "show"]) => self.show_blender().map(|window| json!({"ok": true, "window": window})),
             ("POST", ["api", "show"]) => {
                 self.show.store(true, Ordering::SeqCst);
                 self.wake();

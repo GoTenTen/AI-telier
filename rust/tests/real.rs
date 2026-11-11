@@ -303,3 +303,63 @@ fn the_real_blender_takes_the_addon() {
     println!("installed into {} in {:.1} s", exe.display(), started.elapsed().as_secs_f32());
     let _ = fs::remove_dir_all(copy.parent().unwrap());
 }
+
+#[test]
+#[ignore = "the real Blender, without a window"]
+fn the_real_blender_shows_its_scene_without_a_window() {
+    let exe = atelier::blender::find().expect("Blender is installed on this PC");
+    let top = std::env::temp_dir().join(format!("atelier-real-view-{}", random_id()));
+    let scene = top.join("scene.blend");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let started = Instant::now();
+    let mut child = atelier::blender::start_hidden(&exe, &top.join("atelier_view.py"), &scene, port, std::process::id()).unwrap();
+    let mut changes = Err(String::new());
+    while started.elapsed() < Duration::from_secs(60) && changes.is_err() {
+        std::thread::sleep(Duration::from_millis(200));
+        changes = atelier::blender::changes(port);
+    }
+    assert_eq!(changes.unwrap(), 0);
+    println!("answering after {:.1} s", started.elapsed().as_secs_f32());
+
+    let eye = atelier::blender::Eye::default();
+    let (width, height, pixels) = atelier::blender::picture(port, eye, 320, 200).unwrap();
+    assert_eq!((width, height, pixels.len()), (320, 200, 320 * 200 * 4));
+    let seen = |pixels: &[u8]| pixels.chunks(4).filter(|p| p[3] > 0).count();
+    let cube = seen(&pixels);
+    assert!(cube > 320 * 200 / 10, "the cube fills part of it: {cube}");
+    assert!(cube < 320 * 200, "around it, nothing: the background is the panel's");
+
+    let ran = atelier::blender::command(port, "execute_code", serde_json::json!({"code": "import bpy\nbpy.data.objects['Cube'].scale = (0.3, 0.3, 3)\nprint(len(bpy.data.objects))"}), Duration::from_secs(30)).unwrap();
+    assert_eq!(ran["result"], "3\n");
+    assert_eq!(atelier::blender::changes(port).unwrap(), 1);
+    assert!(scene.is_file(), "saved after the change");
+    let (_, _, tall) = atelier::blender::picture(port, eye, 320, 200).unwrap();
+    assert_ne!(seen(&tall), cube, "the picture follows the change");
+    let turned = atelier::blender::picture(port, eye.turned(120.0, 40.0), 320, 200).unwrap().2;
+    assert_ne!(turned, tall, "seen from another side");
+    let said = atelier::blender::command(port, "get_scene_info", serde_json::json!({}), Duration::from_secs(10)).unwrap();
+    assert_eq!(said["object_count"], 3, "the panel's eye is not left in the scene: {said}");
+
+    atelier::blender::command(port, "quit", serde_json::json!({}), Duration::from_secs(10)).unwrap();
+    for _ in 0..100 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(child.try_wait().unwrap().is_some(), "it stops when told");
+
+    // Started again, it reads its scene.
+    let mut child = atelier::blender::start_hidden(&exe, &top.join("atelier_view.py"), &scene, port, std::process::id()).unwrap();
+    let started = Instant::now();
+    let mut said = Err(String::new());
+    while started.elapsed() < Duration::from_secs(60) && said.is_err() {
+        std::thread::sleep(Duration::from_millis(200));
+        said = atelier::blender::command(port, "get_object_info", serde_json::json!({"name": "Cube"}), Duration::from_secs(10));
+    }
+    let cube = said.unwrap();
+    assert!((cube["scale"][2].as_f64().unwrap() - 3.0).abs() < 1e-6, "{cube}");
+    let _ = atelier::blender::command(port, "quit", serde_json::json!({}), Duration::from_secs(10));
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&top);
+}

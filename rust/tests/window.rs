@@ -1715,3 +1715,144 @@ fn a_blender_that_does_not_start_says_so_and_can_be_tried_again() {
     assert!(window.query_by_label_contains("Mise en route de Blender").is_none());
     wait_for(&mut window, "the tab says it", |w| w.query_by_label_contains("Blender ne démarre pas").is_some());
 }
+
+/// The label of the Blender panel's picture, while it shows one.
+fn blender_picture(window: &Harness<'_, App>) -> Option<u64> {
+    window.query_by_label_contains("Vue de Blender, image ")?;
+    (1..2000).find(|n| window.query_by_label(&format!("Vue de Blender, image {n}")).is_some())
+}
+
+/// Waits for a picture newer than `seen`, and gives its number.
+fn newer_picture(window: &mut Harness<'_, App>, what: &str, seen: u64) -> u64 {
+    wait_for(window, what, |w| blender_picture(w).is_some_and(|n| n > seen));
+    blender_picture(window).unwrap()
+}
+
+#[test]
+fn the_blender_panel_shows_the_scene_and_follows_it() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let scene = world.atelier.blender_scene();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label("Voir Blender ici").is_some());
+    click(&mut window, "Voir Blender ici");
+
+    // Blender starts without a window, and its scene shows in a panel.
+    let first = newer_picture(&mut window, "the first picture", 0);
+    assert!(world.atelier.hidden_blender_alive());
+    window.get_by_label("Claude y construit ce que tu lui demandes");
+    wait_for(&mut window, "the card says where it is", |w| w.query_by_label_contains("Ouvert dans l'Ai-telier, sans fenêtre").is_some());
+    assert!(window.query_by_label("Voir Blender ici").is_none(), "already on show");
+    let place = window.state().pane_places().into_iter().find(|(p, _)| *p == atelier::ui::Pane::Blender).expect("on show").1;
+
+    // A change made by Claude is seen at once, and saved.
+    let mcp = atelier::mcp::Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: world.atelier.blender_port };
+    assert_eq!(mcp.run_tool("blender_run", &json!({"code": "make()"}))["result"], "ran\n");
+    let changed = newer_picture(&mut window, "the change", first);
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "1", "saved after the change");
+
+    // Turned with the pointer, then put back.
+    assert!(window.query_by_label("Recentrer").is_none(), "seen from its usual side");
+    drag(&mut window, place.center(), place.center() + egui::vec2(60.0, 20.0));
+    let turned = newer_picture(&mut window, "the turned scene", changed);
+    click(&mut window, "Recentrer");
+    newer_picture(&mut window, "the usual side again", turned);
+    assert!(window.query_by_label("Recentrer").is_none());
+
+    // Closed: Blender stops with the panel.
+    click(&mut window, "Fermer");
+    wait_for(&mut window, "the panel gone", |w| w.query_by_label_contains("Vue de Blender").is_none() && w.query_by_label("Commencer : Session libre").is_some());
+    wait_until(&mut window, "Blender stopped", || !world.atelier.hidden_blender_alive() && !atelier::blender::answers(world.atelier.blender_port));
+
+    // Opened again, it finds its scene as it was.
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label("Voir Blender ici").is_some());
+    click(&mut window, "Voir Blender ici");
+    newer_picture(&mut window, "the picture again", 0);
+    assert_eq!(mcp.run_tool("blender_scene", &json!({}))["object_count"], 2, "the change kept");
+}
+
+#[test]
+fn a_new_scene_is_asked_for_first() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let mut window = world.window();
+    world.atelier.show_blender().unwrap();
+    let first = newer_picture(&mut window, "the first picture", 0);
+    click(&mut window, "Nouvelle scène");
+    window.get_by_label_contains("Tout ce qui est dans la scène de Blender sera effacé");
+    click(&mut window, "Annuler");
+    assert_eq!(atelier::blender::changes(world.atelier.blender_port).unwrap(), 0, "nothing done");
+    click(&mut window, "Nouvelle scène");
+    click(&mut window, "Oui");
+    newer_picture(&mut window, "the new scene", first);
+    assert_eq!(atelier::blender::changes(world.atelier.blender_port).unwrap(), 1);
+}
+
+#[test]
+fn the_scene_moves_to_blenders_window_and_back() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let mut window = world.window();
+    world.atelier.show_blender().unwrap();
+    newer_picture(&mut window, "the first picture", 0);
+    atelier::blender::command(world.atelier.blender_port, "execute_code", json!({"code": "make()"}), Duration::from_secs(5)).unwrap();
+
+    // Its scene saved, the panel's Blender stops; Blender's window opens on that scene.
+    click(&mut window, "Ouvrir dans Blender");
+    wait_for(&mut window, "linked", |w| w.query_by_label("Blender est relié").is_some());
+    assert!(!world.atelier.hidden_blender_alive());
+    assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), "1");
+    let mcp = atelier::mcp::Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: world.atelier.blender_port };
+    assert_eq!(mcp.run_tool("blender_scene", &json!({}))["name"], "scene", "the window opened the panel's scene");
+    click(&mut window, "C'est fait");
+    wait_for(&mut window, "the panel says where it is", |w| w.query_by_label("Ouvert dans sa propre fenêtre").is_some());
+    assert!(window.query_by_label_contains("Vue de Blender, image").is_none(), "no picture of a scene it does not see");
+
+    // The window closed, the panel takes the scene back.
+    close_blender(&world);
+    wait_for(&mut window, "closed", |w| w.query_by_label("Blender est fermé").is_some());
+    click(&mut window, "Voir ici");
+    newer_picture(&mut window, "the scene back", 0);
+    assert_eq!(atelier::blender::changes(world.atelier.blender_port).unwrap(), 1, "as it was left");
+}
+
+#[test]
+fn a_session_opens_the_blender_panel_by_itself() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let route: Arc<atelier::http::Route> = {
+        let atelier = world.atelier.clone();
+        Arc::new(move |method, parts, body| atelier.route(method, parts, body))
+    };
+    let port = atelier::http::serve(0, route).unwrap().port;
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("Commencer : Session libre").is_some(), "nothing open");
+
+    // Claude asks Blender for its scene: Blender starts, in the panel, and answers.
+    let mcp = atelier::mcp::Mcp { port, task: None, mission: false, chief: false, subagent: false, blender_port: world.atelier.blender_port };
+    let scene = mcp.run_tool("blender_scene", &json!({}));
+    assert_eq!(scene["objects"][0]["name"], "Cube", "{scene}");
+    assert!(world.atelier.blender_pane() && world.atelier.hidden_blender_alive());
+    newer_picture(&mut window, "the panel", 0);
+
+    // Without the Ai-telier, the answer still says what to do.
+    world.atelier.hide_blender();
+    let alone = atelier::mcp::Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: world.atelier.blender_port };
+    assert!(alone.run_tool("blender_scene", &json!({}))["error"].as_str().unwrap().contains("Ouvrir Blender"));
+}
+
+#[test]
+fn without_blender_the_panel_cannot_open() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    assert!(world.atelier.show_blender().is_err());
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("Commencer : Session libre").is_some(), "no panel");
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label_contains("Blender n'est pas installé").is_some());
+    assert!(window.query_by_label("Voir Blender ici").is_none());
+}

@@ -81,6 +81,86 @@ fn paint_microphone(painter: &egui::Painter, centre: egui::Pos2, colour: Color32
 pub enum Pane {
     Terminal(String),
     Agent(String),
+    /// The scene of Blender, run without a window.
+    Blender,
+}
+
+/// What the Blender panel shows, filled by its worker meanwhile.
+#[derive(Default)]
+struct BlenderShared {
+    eye: crate::blender::Eye,
+    /// The picture's size wanted, in pixels: the panel's.
+    size: [u32; 2],
+    /// A new picture, and its number, until the window takes it.
+    picture: Option<(u64, egui::ColorImage)>,
+    serial: u64,
+    /// "starting", "ready", "window", "closed" or "missing".
+    status: String,
+    problem: String,
+}
+
+/// The Blender panel's side of the window: the worker that asks Blender for
+/// pictures, and the last one, ready to draw.
+#[derive(Default)]
+struct BlenderView {
+    shared: Arc<Mutex<BlenderShared>>,
+    running: Arc<AtomicBool>,
+    texture: Option<(u64, egui::TextureHandle)>,
+}
+
+impl BlenderView {
+    /// Starts the worker if it is not running: it stops once the panel is closed.
+    fn run(&self, atelier: &Arc<Atelier>, ctx: &egui::Context) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (atelier, shared, running, ctx) = (atelier.clone(), self.shared.clone(), self.running.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let port = atelier.blender_port;
+            let mut drawn = None;
+            while atelier.blender_pane() {
+                let mut busy = false;
+                let status = if atelier.hidden_blender_alive() {
+                    match crate::blender::changes(port) {
+                        Ok(changes) => {
+                            let (eye, size) = { let s = shared.lock().unwrap(); (s.eye, s.size) };
+                            let wanted = Some((changes, eye, size));
+                            if size[0] > 0 && drawn != wanted {
+                                busy = true;
+                                let made = crate::blender::picture(port, eye, size[0], size[1]);
+                                let mut s = shared.lock().unwrap();
+                                match made {
+                                    Ok((width, height, pixels)) => {
+                                        s.serial += 1;
+                                        s.picture = Some((s.serial, egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels)));
+                                        s.problem.clear();
+                                        drawn = wanted;
+                                    }
+                                    Err(problem) => s.problem = problem,
+                                }
+                            }
+                            "ready"
+                        }
+                        Err(_) => "starting",
+                    }
+                } else {
+                    drawn = None;
+                    if crate::blender::answers(port) { "window" } else if atelier.blender_path().is_none() { "missing" } else { "closed" }
+                };
+                let changed = {
+                    let mut s = shared.lock().unwrap();
+                    let changed = s.status != status;
+                    s.status = status.to_owned();
+                    changed
+                };
+                if changed || busy {
+                    ctx.request_repaint();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(if busy { 15 } else if status == "ready" { 120 } else { 400 }));
+            }
+            running.store(false, Ordering::SeqCst);
+        });
+    }
 }
 
 /// Lets the tiles draw what the window knows how to draw.
@@ -96,6 +176,7 @@ impl Panes<'_> {
             Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| t.spec.title.clone()),
             Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id)
                 .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
+            Pane::Blender => Some("Blender".to_owned()),
         }.unwrap_or_default()
     }
 }
@@ -117,6 +198,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
                         self.app.agent_panel(ui, &agent);
                     }
                 }
+                Pane::Blender => self.app.blender_panel(ui),
             }
         });
         egui_tiles::UiResponse::None
@@ -233,6 +315,7 @@ pub struct App {
     signing: Option<Signing>,
     /// Since when the big card of Blender being opened shows.
     blending: Option<Instant>,
+    blender_view: BlenderView,
     waiting: Vec<String>,
     probe: Option<Probe>,
     done_tx: Sender<Result<(), String>>,
@@ -752,6 +835,9 @@ impl App {
                 let _ = atelier.open_free_session(account);
             }
         }
+        if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("blender-view") {
+            let _ = atelier.show_blender();
+        }
         if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("shell") {
             let _ = atelier.open_shell();
             let _ = atelier.open_shell();
@@ -776,7 +862,7 @@ impl App {
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
-               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending,
+               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, done_tx, done_rx }
     }
 
@@ -1316,6 +1402,8 @@ impl App {
         let said = blender["said"].as_str().unwrap_or("").to_owned();
         let (status, colour) = if !blender.is_object() {
             ("Vérification…".to_owned(), OFF)
+        } else if blender["hidden"] == true {
+            ("Ouvert dans l'Ai-telier, sans fenêtre : Claude peut s'en servir.".to_owned(), OK)
         } else if blender["ready"] == true {
             ("Relié : Claude peut s'en servir.".to_owned(), OK)
         } else if blender["installed"] != true {
@@ -1329,7 +1417,10 @@ impl App {
         };
         card(ui, |ui| {
             link_line(ui, icon::CUBE, "Blender", &status, colour);
-            if blender["installed"] == true && blender["ready"] != true && wide_with(ui, icon::PLAY, "Ouvrir Blender", Look::Main) {
+            if blender["installed"] == true && blender["pane"] != true && blender["ready"] != true && wide_with(ui, icon::CUBE, "Voir Blender ici", Look::Main) {
+                self.show_blender();
+            }
+            if blender["installed"] == true && blender["ready"] != true && wide_with(ui, icon::PLAY, "Ouvrir Blender", Look::Plain) {
                 self.open_blender();
             }
         });
@@ -1431,6 +1522,118 @@ impl App {
     }
 
     /// Puts the add-on into Blender if needed and opens it, with the card that follows it.
+    /// Opens the Blender panel, with Blender started without a window for it.
+    fn show_blender(&mut self) {
+        match self.atelier.show_blender() {
+            Ok(_) => self.links_read_at = None,
+            Err(problem) => self.notice = problem.to_string(),
+        }
+    }
+
+    /// The Blender panel: the scene, from the side the player turned it to.
+    fn blender_panel(&mut self, ui: &mut egui::Ui) {
+        self.blender_view.run(&self.atelier, ui.ctx());
+        let (status, problem, eye, fresh) = {
+            let mut s = self.blender_view.shared.lock().unwrap();
+            (s.status.clone(), s.problem.clone(), s.eye, s.picture.take())
+        };
+        if let Some((serial, image)) = fresh {
+            match &mut self.blender_view.texture {
+                Some((at, texture)) => {
+                    texture.set(image, egui::TextureOptions::LINEAR);
+                    *at = serial;
+                }
+                None => self.blender_view.texture = Some((serial, ui.ctx().load_texture("blender-view", image, egui::TextureOptions::LINEAR))),
+            }
+        }
+        let ready = status == "ready";
+        let (said, colour) = match status.as_str() {
+            "ready" if !problem.is_empty() => ("Blender ne montre pas la scène", BAD),
+            "ready" => ("Claude y construit ce que tu lui demandes", OK),
+            "window" => ("Ouvert dans sa propre fenêtre", OK),
+            "missing" => ("Blender n'est pas installé", OFF),
+            "closed" => ("Blender est fermé", OFF),
+            _ => ("Démarrage de Blender…", WAIT),
+        };
+        ui.horizontal(|ui| {
+            dot(ui, colour);
+            ui.label(RichText::new(said).small().color(theme::WEAK));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Fermer").clicked() {
+                    self.blender_view.texture = None;
+                    self.in_background(ui.ctx(), |atelier| {
+                        atelier.hide_blender();
+                        Ok(())
+                    });
+                }
+                if ready {
+                    if ui.small_button("Ouvrir dans Blender").on_hover_text("La scène passe dans la fenêtre de Blender, pour y travailler toi-même.").clicked() {
+                        self.open_blender();
+                    }
+                    if ui.small_button("Nouvelle scène").clicked() {
+                        self.dialog = Dialog::Confirm {
+                            text: "Repartir d'une scène neuve ? Tout ce qui est dans la scène de Blender sera effacé.".to_owned(),
+                            yes: Box::new(|atelier| atelier.new_blender_scene().map_err(|p| p.to_string())),
+                        };
+                    }
+                    if eye != crate::blender::Eye::default() && ui.small_button("Recentrer").clicked() {
+                        self.blender_view.shared.lock().unwrap().eye = crate::blender::Eye::default();
+                    }
+                }
+                if matches!(status.as_str(), "closed" | "window") && ui.small_button("Voir ici").clicked() {
+                    self.show_blender();
+                }
+            });
+        });
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 4.0, theme::DEEP);
+        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+        // The picture as big as the panel, in its own pixels: taken again when it changes size.
+        let scale = ui.ctx().pixels_per_point();
+        let pixels = |points: f32| ((points * scale / 16.0).floor().max(0.0) as u32 * 16).clamp(64, 1600);
+        let size = [pixels(rect.width() - 8.0), pixels(rect.height() - 8.0)];
+        let mut serial = 0;
+        if let Some((at, texture)) = &self.blender_view.texture
+            && ready {
+            serial = *at;
+            let shown = texture.size_vec2() / scale;
+            let fit = (rect.width() / shown.x).min(rect.height() / shown.y);
+            let place = egui::Rect::from_center_size(rect.center(), shown * fit);
+            ui.painter().image(texture.id(), place, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let middle = match status.as_str() {
+            "ready" if !problem.is_empty() => problem.clone(),
+            "ready" if serial == 0 => "Dessin de la scène…".to_owned(),
+            "ready" => String::new(),
+            "window" => "Blender est ouvert dans sa fenêtre : c'est là que tu vois la scène. Ferme-le, puis « Voir ici » pour la retrouver dans l'Ai-telier.".to_owned(),
+            "missing" => "Blender n'est pas installé sur ce PC.".to_owned(),
+            "closed" => "Blender est fermé. « Voir ici » le rouvre, avec la scène telle qu'elle était.".to_owned(),
+            _ => "Blender démarre, sans fenêtre…".to_owned(),
+        };
+        if !middle.is_empty() {
+            let text = ui.painter().layout(middle.clone(), egui::FontId::proportional(13.0), theme::WEAK, (rect.width() - 40.0).max(80.0));
+            ui.painter().galley(rect.center() - text.size() / 2.0, text, theme::WEAK);
+        }
+        if ready && serial > 0 {
+            ui.painter().text(rect.left_bottom() + vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, "Glisse pour tourner autour · molette pour zoomer",
+                              egui::FontId::proportional(11.5), theme::WEAK);
+        }
+        let label = if ready && serial > 0 { format!("Vue de Blender, image {serial}") } else { middle };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
+        let mut s = self.blender_view.shared.lock().unwrap();
+        s.size = size;
+        if ready {
+            if response.dragged() {
+                let moved = response.drag_delta();
+                s.eye = s.eye.turned(moved.x, moved.y);
+            }
+            let wheel = if response.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+            if wheel != 0.0 {
+                s.eye = s.eye.zoomed(wheel);
+            }
+        }
+    }
+
     fn open_blender(&mut self) {
         match self.atelier.open_blender() {
             Ok(()) => {
@@ -1833,8 +2036,9 @@ impl App {
     fn panels(&mut self, ui: &mut egui::Ui) {
         let terminals = self.atelier.terminals();
         let agents = self.atelier.agents();
-        self.sync_panes(&terminals, &agents);
-        let count = terminals.len() + agents.len();
+        let blender = self.atelier.blender_pane();
+        self.sync_panes(&terminals, &agents, blender);
+        let count = terminals.len() + agents.len() + blender as usize;
         if count == 0 {
             self.welcome(ui);
             return;
@@ -1906,9 +2110,10 @@ impl App {
 
     /// Takes away the tiles of what closed, and finds a place for what opened,
     /// leaving the layout the player made as it is.
-    fn sync_panes(&mut self, terminals: &[Arc<Terminal>], agents: &[Arc<Agent>]) {
+    fn sync_panes(&mut self, terminals: &[Arc<Terminal>], agents: &[Arc<Agent>], blender: bool) {
         let open: Vec<Pane> = terminals.iter().map(|t| Pane::Terminal(t.id.clone()))
-            .chain(agents.iter().map(|a| Pane::Agent(a.setup.ident.clone()))).collect();
+            .chain(agents.iter().map(|a| Pane::Agent(a.setup.ident.clone())))
+            .chain(blender.then_some(Pane::Blender)).collect();
         let gone: Vec<egui_tiles::TileId> = self.tree.tiles.iter().filter_map(|(id, tile)| match tile {
             egui_tiles::Tile::Pane(pane) if !open.contains(pane) => Some(*id),
             _ => None,

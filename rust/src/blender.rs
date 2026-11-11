@@ -17,6 +17,8 @@ use crate::system::quiet;
 pub const PORT: u16 = 9876;
 /// The add-on, as Blender loads it: a single file.
 pub const ADDON: &str = include_str!("../assets/blender/blender_mcp.py");
+/// Blender without a window, for the Ai-telier's Blender panel: it speaks as the add-on does.
+pub const VIEW: &str = include_str!("../assets/blender/atelier_view.py");
 /// Its module name once installed.
 pub const ADDON_NAME: &str = "blender_mcp";
 /// What the installing script prints once the add-on is in and on.
@@ -161,6 +163,90 @@ pub fn command(port: u16, kind: &str, params: Value, wait: Duration) -> Result<V
     }
 }
 
+/// Where the panel looks at the scene from: around its middle, in degrees, and how near.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+}
+
+impl Default for Eye {
+    /// Blender's own side: in front, on the right, a little above.
+    fn default() -> Self {
+        Self { yaw: -45.0, pitch: 22.0, zoom: 1.0 }
+    }
+}
+
+impl Eye {
+    /// Turned by a drag of the pointer, in points.
+    pub fn turned(self, right: f32, down: f32) -> Self {
+        Self { yaw: (self.yaw - right * 0.5).rem_euclid(360.0), pitch: (self.pitch + down * 0.5).clamp(-85.0, 85.0), ..self }
+    }
+
+    /// Nearer for a positive wheel, farther for a negative one.
+    pub fn zoomed(self, wheel: f32) -> Self {
+        Self { zoom: (self.zoom * 1.0015f32.powf(wheel)).clamp(0.2, 8.0), ..self }
+    }
+}
+
+/// Starts Blender without a window, its scene read from `scene` when there is one
+/// and saved there after each change. `script` is where the panel's script is
+/// written first. It stops by itself once the process `parent` is gone.
+pub fn start_hidden(exe: &Path, script: &Path, scene: &Path, port: u16, parent: u32) -> Result<std::process::Child, String> {
+    if let Some(folder) = script.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(script, VIEW).map_err(|e| e.to_string())?;
+    let mut command = quiet(exe);
+    command.arg("-b");
+    if scene.is_file() {
+        command.arg(scene);
+    }
+    command.arg("--python").arg(script)
+        .env("BLENDER_PORT", port.to_string())
+        .env("ATELIER_SCENE", scene)
+        .env("ATELIER_PARENT", parent.to_string())
+        .env("BLENDERMCP_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| format!("Blender ne démarre pas : vérifie qu'il est bien installé ({})", exe.display()))
+}
+
+/// How many changes the hidden Blender has seen: the panel's picture is taken again when it grows.
+pub fn changes(port: u16) -> Result<u64, String> {
+    Ok(command(port, "atelier_changes", json!({}), Duration::from_secs(10))?["changes"].as_u64().unwrap_or(0))
+}
+
+/// A picture of the hidden Blender's scene, seen from `eye`: its width, height and RGBA pixels.
+pub fn picture(port: u16, eye: Eye, width: u32, height: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let file = std::env::temp_dir().join(format!("atelier-blender-view-{}.png", crate::system::random_id()));
+    let said = command(port, "atelier_view", json!({"filepath": file.to_string_lossy(), "width": width, "height": height,
+                                                   "yaw": eye.yaw, "pitch": eye.pitch, "zoom": eye.zoom}), Duration::from_secs(60));
+    let read = std::fs::read(&file);
+    let _ = std::fs::remove_file(&file);
+    said?;
+    rgba(&read.map_err(|_| "Blender gave no picture".to_owned())?)
+}
+
+/// A png's pixels, four bytes each, whatever its kind.
+pub fn rgba(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buffer = vec![0; reader.output_buffer_size().ok_or("too big")?];
+    let info = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
+    buffer.truncate(info.buffer_size());
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => buffer,
+        png::ColorType::Rgb => buffer.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buffer.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buffer.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("an indexed png".to_owned()),
+    };
+    Ok((info.width, info.height, pixels))
+}
+
 /// The steps of opening Blender for the Ai-telier. All three are seen by the Ai-telier.
 pub fn steps(installed: bool, addon: bool, answers: bool) -> Vec<Value> {
     let state = |yes: bool| if yes { "done" } else { "waiting" };
@@ -229,6 +315,44 @@ mod tests {
         assert_eq!(addon_mark().len(), 16);
         assert_eq!(addon_mark(), addon_mark());
         assert!(INSTALL_SCRIPT.contains(INSTALLED) && INSTALL_SCRIPT.contains(ADDON_NAME));
+    }
+
+    #[test]
+    fn the_eye_turns_and_zooms_within_bounds() {
+        let eye = Eye::default();
+        let turned = eye.turned(20.0, -10.0);
+        assert_eq!((turned.yaw, turned.pitch, turned.zoom), (305.0, 17.0, 1.0));
+        assert_eq!(eye.turned(0.0, 1000.0).pitch, 85.0, "never over the top");
+        assert_eq!(eye.turned(0.0, -1000.0).pitch, -85.0);
+        assert!((0.0..360.0).contains(&eye.turned(-5000.0, 0.0).yaw));
+        assert!(eye.zoomed(100.0).zoom > 1.0 && eye.zoomed(-100.0).zoom < 1.0, "the wheel up brings it nearer");
+        assert_eq!(eye.zoomed(1e6).zoom, 8.0);
+        assert_eq!(eye.zoomed(-1e6).zoom, 0.2);
+    }
+
+    #[test]
+    fn a_png_of_any_kind_comes_out_as_rgba() {
+        let encode = |colour: png::ColorType, pixels: &[u8]| {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, 2, 1);
+            encoder.set_color(colour);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(pixels).unwrap();
+            out
+        };
+        assert_eq!(rgba(&encode(png::ColorType::Rgba, &[1, 2, 3, 4, 5, 6, 7, 8])).unwrap(), (2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(rgba(&encode(png::ColorType::Rgb, &[1, 2, 3, 4, 5, 6])).unwrap().2, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(rgba(&encode(png::ColorType::Grayscale, &[9, 7])).unwrap().2, vec![9, 9, 9, 255, 7, 7, 7, 255]);
+        assert!(rgba(b"not a png").is_err());
+    }
+
+    #[test]
+    fn the_hidden_blenders_script_speaks_like_the_addon() {
+        for command in ["get_scene_info", "get_object_info", "execute_code", "get_viewport_screenshot", "atelier_view", "atelier_changes", "atelier_new", "atelier_hand_over"] {
+            assert!(VIEW.contains(&format!("\"{command}\"")), "{command}");
+        }
+        assert!(VIEW.contains("BLENDER_PORT") && VIEW.contains("ATELIER_SCENE") && VIEW.contains("ATELIER_PARENT"));
+        assert!(VIEW.contains("\"127.0.0.1\""), "only this PC");
     }
 
     #[test]

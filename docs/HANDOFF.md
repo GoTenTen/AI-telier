@@ -126,6 +126,10 @@ qu'une mission ne parte jamais d'une branche qu'on ne lui a pas donnée.
   le module doit se relier seul, et `blender_scene`, `blender_run`, `blender_look`
   doivent répondre depuis une session Claude. L'installation du module sans fenêtre
   est couverte par `cargo test --test real the_real_blender -- --ignored`.
+- **Panneau Blender** (branche `claude/blender-view`) : le sens de rotation au
+  glisser et le zoom, la netteté de l'image, et une vraie session qui construit un
+  objet sous les yeux du joueur. Le Blender sans fenêtre est couvert par
+  `cargo test --test real the_real_blender_shows -- --ignored`.
 
 ## Idées pour la suite (non commencées)
 
