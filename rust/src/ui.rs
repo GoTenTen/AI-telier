@@ -168,6 +168,20 @@ struct Linking {
     started: Instant,
 }
 
+/// The big card shown while an account signs in, in its panel. Hidden, it leaves the
+/// panel free and waits in a small bubble; it comes back once the account is in.
+#[derive(Clone)]
+struct Signing {
+    id: String,
+    name: String,
+    provider: String,
+    terminal: String,
+    hidden: bool,
+    read_at: Instant,
+    /// When its panel was first seen ended: Claude's closes by itself once signed in.
+    ended: Option<Instant>,
+}
+
 /// A project's open branch and all its branches, once git has listed them.
 type Branches = Arc<Mutex<Option<(String, Vec<(String, String)>)>>>;
 
@@ -216,6 +230,7 @@ pub struct App {
     links_reading: Arc<AtomicBool>,
     links_read_at: Option<Instant>,
     linking: Option<Linking>,
+    signing: Option<Signing>,
     waiting: Vec<String>,
     probe: Option<Probe>,
     done_tx: Sender<Result<(), String>>,
@@ -353,6 +368,108 @@ fn link_line(ui: &mut egui::Ui, glyph: char, name: &str, status: &str, colour: C
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| dot(ui, colour));
     });
     ui.add_space(4.0);
+}
+
+/// The frame of a big link card.
+fn link_frame() -> egui::Frame {
+    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).inner_margin(22).corner_radius(14)
+}
+
+/// The two ends of a link joined by a line: the Ai-telier on the left, what it links
+/// to on the right, a check between them once it is made and moving dots until then.
+fn bond(ui: &mut egui::Ui, glyph: char, name: &str, ready: bool) {
+    let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+    let (left, right) = (band.center() - vec2(110.0, 10.0), band.center() + vec2(110.0, -10.0));
+    let painter = ui.painter();
+    painter.line_segment([left + vec2(26.0, 0.0), right - vec2(26.0, 0.0)], egui::Stroke::new(2.0, if ready { OK } else { theme::EDGE }));
+    for (centre, glyph, name) in [(left, icon::ROBOT, "Ai-telier"), (right, glyph, name)] {
+        painter.circle(centre, 22.0, theme::IDLE, egui::Stroke::new(1.0, theme::EDGE));
+        if let Some(font) = theme::icon_font(18.0) {
+            painter.text(centre, egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT);
+        }
+        painter.text(centre + vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), theme::WEAK);
+    }
+    let middle = egui::pos2(band.center().x, left.y);
+    if ready {
+        painter.circle_filled(middle, 11.0, OK);
+        if let Some(font) = theme::icon_font(11.0) {
+            painter.text(middle, egui::Align2::CENTER_CENTER, icon::CHECK, font, theme::DEEP);
+        }
+    } else {
+        let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
+        for dot in 0..3 {
+            let colour = if dot == turn { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) };
+            painter.circle_filled(middle + vec2((dot as f32 - 1.0) * 9.0, 0.0), 3.0, colour);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+    }
+    ui.add_space(8.0);
+}
+
+/// A big card's heading, centred, with a check before it once the link is made.
+fn bond_heading(ui: &mut egui::Ui, heading: &str, ready: bool) {
+    ui.vertical_centered(|ui| {
+        ui.horizontal(|ui| {
+            let width = ui.painter().layout_no_wrap(heading.to_owned(), theme::bold(17.0), theme::TEXT).size().x + if ready { 24.0 } else { 0.0 };
+            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+            if ready && let Some(font) = theme::icon_font(15.0) {
+                ui.label(RichText::new(icon::CHECK.to_string()).font(font).color(OK));
+            }
+            ui.label(RichText::new(heading).font(theme::bold(17.0)).color(theme::TEXT));
+        });
+    });
+}
+
+/// The steps of a link in their box: how many are done, a bar, then each step with
+/// its hint while it is not done. Each step reads "{label} : fait|à toi|arrêté|en attente".
+fn steps_box(ui: &mut egui::Ui, heading: &str, steps: &[Value], ready: bool) {
+    let done = steps.iter().filter(|s| s["state"] == "done").count();
+    egui::Frame::new().fill(theme::DEEP).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(heading).color(theme::TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{done}/{}", steps.len())).color(theme::WEAK)));
+        });
+        bar(ui, done as f32 / steps.len().max(1) as f32, if ready { OK } else { theme::ACCENT });
+        ui.add_space(6.0);
+        for step in steps {
+            let state = step["state"].as_str().unwrap_or("");
+            let label = step["label"].as_str().unwrap_or("");
+            let hint = step["hint"].as_str().unwrap_or("");
+            let hint_colour = if state == "stopped" || step["bad"] == true { BAD } else { theme::WEAK };
+            let said = match state { "done" => "fait", "manual" => "à toi", "stopped" => "arrêté", _ => "en attente" };
+            let row = ui.horizontal(|ui| {
+                let (spot, _) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::hover());
+                let centre = spot.center();
+                match (state, theme::icon_font(12.0)) {
+                    ("done", Some(font)) => { ui.painter().text(centre, egui::Align2::CENTER_CENTER, icon::CHECK, font, OK); }
+                    ("manual", _) => {
+                        ui.painter().circle_stroke(centre, 5.0, egui::Stroke::new(1.4, WAIT));
+                        ui.painter().circle_filled(centre, 2.0, WAIT);
+                    }
+                    ("stopped", _) => {
+                        ui.painter().circle_stroke(centre, 5.0, egui::Stroke::new(1.4, BAD));
+                        ui.painter().line_segment([centre - vec2(2.2, 2.2), centre + vec2(2.2, 2.2)], egui::Stroke::new(1.4, BAD));
+                        ui.painter().line_segment([centre + vec2(-2.2, 2.2), centre + vec2(2.2, -2.2)], egui::Stroke::new(1.4, BAD));
+                    }
+                    _ => { ui.painter().circle_stroke(centre, 4.5, egui::Stroke::new(1.4, theme::ACCENT)); }
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).color(if state == "done" { theme::TEXT } else { theme::WEAK }));
+                    if state != "done" {
+                        ui.add(egui::Label::new(RichText::new(hint).small().color(hint_colour)).wrap());
+                    }
+                });
+            }).response;
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} : {said}")));
+        }
+    });
+}
+
+/// A grey word that acts as a link, at the foot of a big card.
+fn foot_link(ui: &mut egui::Ui, text: &str) -> bool {
+    ui.add(egui::Label::new(RichText::new(text).color(theme::WEAK)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -640,6 +757,10 @@ impl App {
         // The card of a game being linked to Studio, to see it without clicking.
         let linking = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("linking"))
             .then(|| Linking { project: state["project"].as_str().unwrap_or("").to_owned(), started: Instant::now() });
+        // The card of an account signing in, the same way.
+        let signing = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("signing"))
+            .then(|| Signing { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), terminal: String::new(),
+                               hidden: false, read_at: Instant::now(), ended: None });
         // The first task's changes, read at once: the picture is taken later.
         let dialog = match &state["tasks"][0] {
             task if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("changes") && task.is_object() => {
@@ -652,7 +773,7 @@ impl App {
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
-               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking,
+               links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing,
                probe, done_tx, done_rx }
     }
 
@@ -1221,10 +1342,7 @@ impl App {
             card(ui, |ui| {
                 link_line(ui, glyph, &name, &status, colour);
                 if account["connected"] == false && wide_with(ui, icon::SIGN_IN, &format!("Se connecter à {name}"), Look::Main) {
-                    match self.atelier.open_login(account["id"].as_str().unwrap_or("")) {
-                        Ok(terminal) => self.reveal_terminal(&terminal.id),
-                        Err(problem) => self.notice = problem.to_string(),
-                    }
+                    self.sign_in(account["id"].as_str().unwrap_or(""));
                 }
             });
         }
@@ -1247,97 +1365,24 @@ impl App {
         let read = links["project"] == project.as_str();
         let studio = &links["studio"];
         let ready = read && studio["ready"] == true;
-        let steps = if read { studio["steps"].as_array().cloned().unwrap_or_default() } else { crate::connections::studio_steps(false, false) };
-        let done = steps.iter().filter(|s| s["state"] == "done").count();
+        let mut steps = if read { studio["steps"].as_array().cloned().unwrap_or_default() } else { crate::connections::studio_steps(false, false) };
+        if let Some(rojo) = steps.iter_mut().find(|s| s["label"] == "Rojo démarré" && s["state"] == "waiting")
+            && waited > 20.0 {
+            rojo["hint"] = serde_json::json!(format!("Rojo ne répond pas. Son journal : {}", self.atelier.paths.data.join("rojo.log").display()));
+            rojo["bad"] = serde_json::json!(true);
+        }
         let mut close = false;
         let mut back = false;
-        let frame = egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).inner_margin(22).corner_radius(14);
-        let modal = egui::Modal::new(egui::Id::new("linking")).frame(frame).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("linking")).frame(link_frame()).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.add_space(6.0);
-            // The two ends, joined.
-            let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
-            let (left, right) = (band.center() - vec2(110.0, 10.0), band.center() + vec2(110.0, -10.0));
-            let painter = ui.painter();
-            painter.line_segment([left + vec2(26.0, 0.0), right - vec2(26.0, 0.0)], egui::Stroke::new(2.0, if ready { OK } else { theme::EDGE }));
-            for (centre, glyph, name) in [(left, icon::ROBOT, "Ai-telier"), (right, icon::GAME, "Roblox Studio")] {
-                painter.circle(centre, 22.0, theme::IDLE, egui::Stroke::new(1.0, theme::EDGE));
-                if let Some(font) = theme::icon_font(18.0) {
-                    painter.text(centre, egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT);
-                }
-                painter.text(centre + vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), theme::WEAK);
-            }
-            let middle = egui::pos2(band.center().x, left.y);
-            if ready {
-                painter.circle_filled(middle, 11.0, OK);
-                if let Some(font) = theme::icon_font(11.0) {
-                    painter.text(middle, egui::Align2::CENTER_CENTER, icon::CHECK, font, theme::DEEP);
-                }
-            } else {
-                let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
-                for dot in 0..3 {
-                    let colour = if dot == turn { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) };
-                    painter.circle_filled(middle + vec2((dot as f32 - 1.0) * 9.0, 0.0), 3.0, colour);
-                }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
-            }
-            ui.add_space(8.0);
-            let heading = if ready { format!("{project} est ouvert dans Studio") } else { format!("Connexion de {project} à Studio…") };
-            ui.vertical_centered(|ui| {
-                ui.horizontal(|ui| {
-                    let width = ui.painter().layout_no_wrap(heading.clone(), theme::bold(17.0), theme::TEXT).size().x + if ready { 24.0 } else { 0.0 };
-                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                    if ready && let Some(font) = theme::icon_font(15.0) {
-                        ui.label(RichText::new(icon::CHECK.to_string()).font(font).color(OK));
-                    }
-                    ui.label(RichText::new(&heading).font(theme::bold(17.0)).color(theme::TEXT));
-                });
-            });
+            bond(ui, icon::GAME, "Roblox Studio", ready);
+            bond_heading(ui, &if ready { format!("{project} est ouvert dans Studio") } else { format!("Connexion de {project} à Studio…") }, ready);
             ui.add_space(10.0);
-            // The steps, with how far along.
-            egui::Frame::new().fill(theme::DEEP).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(8).inner_margin(10).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Mise en route du projet").color(theme::TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{done}/{}", steps.len())).color(theme::WEAK)));
-                });
-                bar(ui, done as f32 / steps.len().max(1) as f32, if ready { OK } else { theme::ACCENT });
-                ui.add_space(6.0);
-                for step in &steps {
-                    let state = step["state"].as_str().unwrap_or("");
-                    let label = step["label"].as_str().unwrap_or("");
-                    let mut hint = step["hint"].as_str().unwrap_or("").to_owned();
-                    let mut hint_colour = theme::WEAK;
-                    if label == "Rojo démarré" && state == "waiting" && waited > 20.0 {
-                        hint = format!("Rojo ne répond pas. Son journal : {}", self.atelier.paths.data.join("rojo.log").display());
-                        hint_colour = BAD;
-                    }
-                    let said = match state { "done" => "fait", "manual" => "à toi", _ => "en attente" };
-                    let row = ui.horizontal(|ui| {
-                        let (spot, _) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::hover());
-                        match (state, theme::icon_font(12.0)) {
-                            ("done", Some(font)) => { ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, icon::CHECK, font, OK); }
-                            ("manual", _) => {
-                                ui.painter().circle_stroke(spot.center(), 5.0, egui::Stroke::new(1.4, WAIT));
-                                ui.painter().circle_filled(spot.center(), 2.0, WAIT);
-                            }
-                            _ => { ui.painter().circle_stroke(spot.center(), 4.5, egui::Stroke::new(1.4, theme::ACCENT)); }
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(label).color(if state == "done" { theme::TEXT } else { theme::WEAK }));
-                            if state != "done" {
-                                ui.add(egui::Label::new(RichText::new(&hint).small().color(hint_colour)).wrap());
-                            }
-                        });
-                    }).response;
-                    row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} : {said}")));
-                }
-            });
+            steps_box(ui, "Mise en route du projet", &steps, ready);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let link = |ui: &mut egui::Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).color(theme::WEAK)).sense(Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                if link(ui, "← Retour aux projets") {
+                if foot_link(ui, "← Retour aux projets") {
                     back = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1345,7 +1390,7 @@ impl App {
                         if icon_button(ui, Some(icon::CHECK), "C'est fait", Look::Main, None).clicked() {
                             close = true;
                         }
-                    } else if link(ui, "Continuer sans attendre") {
+                    } else if foot_link(ui, "Continuer sans attendre") {
                         close = true;
                     }
                 });
@@ -1356,6 +1401,108 @@ impl App {
         }
         if close || back || modal.should_close() {
             self.linking = None;
+            self.links_read_at = None;
+        }
+    }
+
+    /// Opens an account's sign-in in its panel, and the card that follows it.
+    fn sign_in(&mut self, ident: &str) {
+        let Some(account) = self.atelier.accounts().into_iter().find(|a| a.id == ident) else { return };
+        match self.atelier.open_login(ident) {
+            Ok(terminal) => {
+                self.reveal_terminal(&terminal.id);
+                self.signing = Some(Signing { id: account.id, name: account.name, provider: account.provider, terminal: terminal.id.clone(),
+                                              hidden: false, read_at: Instant::now(), ended: None });
+            }
+            Err(problem) => self.notice = problem.to_string(),
+        }
+    }
+
+    /// The big card of an account signing in: the Ai-telier and the account joined,
+    /// the steps below, read again every two seconds.
+    fn signing_card(&mut self, ctx: &egui::Context) {
+        let Some(signing) = self.signing.clone() else { return };
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let alive = self.atelier.terminals().iter().any(|t| t.id == signing.terminal && t.alive());
+        let just_ended = !alive && signing.ended.is_none();
+        if just_ended {
+            self.signing.as_mut().unwrap().ended = Some(Instant::now());
+        }
+        if just_ended || signing.read_at.elapsed().as_secs_f32() >= 2.0 {
+            self.signing.as_mut().unwrap().read_at = Instant::now();
+            let atelier = self.atelier.clone();
+            std::thread::spawn(move || atelier.refresh_logins());
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let login = self.atelier.logins().into_iter().find(|(a, _)| a.id == signing.id).map(|(_, l)| l).unwrap_or(Value::Null);
+        let ready = login["connected"] == true;
+        let open = alive || self.signing.as_ref().unwrap().ended.is_some_and(|at| at.elapsed().as_secs_f32() < 4.0);
+        let steps = crate::connections::sign_in_steps(&signing.provider, open, ready);
+        let name = signing.name.clone();
+        if signing.hidden && !ready {
+            // Out of the way of the panel, until the account is in.
+            let mut back = false;
+            egui::Area::new(egui::Id::new("signing-bubble")).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -18.0)).show(ctx, |ui| {
+                egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(16).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Connexion à {name} en attente")).color(theme::TEXT));
+                        ui.add_space(8.0);
+                        back = foot_link(ui, "Revenir à la carte");
+                    });
+                });
+            });
+            if back {
+                self.signing.as_mut().unwrap().hidden = false;
+            }
+            return;
+        }
+        let glyph = if signing.provider == "antigravity" { icon::FLAG } else { icon::CHAT };
+        let (mut close, mut hide, mut again) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::new("signing")).frame(link_frame()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.add_space(6.0);
+            bond(ui, glyph, &name, ready);
+            bond_heading(ui, &if ready { format!("{name} est connecté") } else { format!("Connexion à {name}…") }, ready);
+            if let Some(email) = login["email"].as_str().filter(|e| ready && !e.is_empty()) {
+                ui.vertical_centered(|ui| ui.label(RichText::new(format!("Compte : {email}")).color(theme::WEAK)));
+            }
+            ui.add_space(10.0);
+            steps_box(ui, "Connexion du compte", &steps, ready);
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("Ton mot de passe reste sur la page du service : l'Ai-telier ne le voit jamais.").small().color(theme::WEAK)).wrap());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if !ready && open && foot_link(ui, "Voir la fenêtre de connexion") {
+                    hide = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ready {
+                        if icon_button(ui, Some(icon::CHECK), "C'est fait", Look::Main, None).clicked() {
+                            close = true;
+                        }
+                    } else if !open {
+                        if icon_button(ui, Some(icon::SYNC), "Réessayer", Look::Main, None).clicked() {
+                            again = true;
+                        }
+                        ui.add_space(10.0);
+                        if foot_link(ui, "Fermer") {
+                            close = true;
+                        }
+                    } else if foot_link(ui, "Continuer sans attendre") {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if hide {
+            self.signing.as_mut().unwrap().hidden = true;
+            self.reveal_terminal(&signing.terminal);
+        } else if again {
+            self.sign_in(&signing.id);
+        } else if close || modal.should_close() {
+            self.signing = None;
             self.links_read_at = None;
         }
     }
@@ -1413,10 +1560,7 @@ impl App {
                         };
                     }
                 } else if login["connected"] == false && wide_with(ui, icon::SIGN_IN, &format!("Se connecter à {}", account.name), Look::Main) {
-                    match self.atelier.open_login(&account.id) {
-                        Ok(terminal) => self.reveal_terminal(&terminal.id),
-                        Err(problem) => self.notice = problem.to_string(),
-                    }
+                    self.sign_in(&account.id);
                 }
                 if account.home.is_some() && wide_with(ui, icon::DELETE, &format!("Retirer {}", account.name), Look::Danger) {
                     let (ident, name) = (account.id.clone(), account.name.clone());
@@ -2602,6 +2746,7 @@ impl App {
         }
         self.dialogs(&ctx);
         self.linking_card(&ctx);
+        self.signing_card(&ctx);
     }
 }
 

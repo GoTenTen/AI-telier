@@ -42,6 +42,14 @@ fn main() {
             .or_else(|_| std::env::var("FAKE_CLI_LOG").map(|log| format!("{log}.signed-in"))).unwrap();
         match argv[1].as_str() {
             "login" => {
+                // A sign-in that takes its time, or one that fails, when the test says so.
+                while std::path::Path::new(&format!("{marker}.wait")).exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if std::path::Path::new(&format!("{marker}.fail")).exists() {
+                    println!("login failed");
+                    return;
+                }
                 std::fs::write(&marker, "x").unwrap();
                 println!("signed in");
             }

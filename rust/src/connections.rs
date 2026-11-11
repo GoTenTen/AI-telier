@@ -27,6 +27,24 @@ pub fn studio_steps(rojo: bool, studio: bool) -> Vec<Value> {
     ]
 }
 
+/// The steps of signing an account in. The first is "stopped" when its panel closed
+/// before the end; the second is the player's, on the service's own page.
+pub fn sign_in_steps(provider: &str, open: bool, connected: bool) -> Vec<Value> {
+    let done = |yes: bool, otherwise: &str| if yes { "done".to_owned() } else { otherwise.to_owned() };
+    let (chosen, how) = if provider == "antigravity" {
+        ("Compte Google choisi", "Clique sur « Voir la fenêtre de connexion », choisis « Sign in with Google », puis ton compte dans le navigateur.")
+    } else {
+        ("Compte choisi dans le navigateur", "Une page s'ouvre dans ton navigateur : choisis ton compte et accepte.")
+    };
+    vec![
+        json!({"label": "Fenêtre de connexion ouverte", "state": done(open || connected, "stopped"),
+               "hint": "La fenêtre s'est fermée avant la fin : réessaie."}),
+        json!({"label": chosen, "state": done(connected, "manual"), "hint": how}),
+        json!({"label": "Compte connecté", "state": done(connected, "waiting"),
+               "hint": "L'Ai-telier le voit tout seul, en quelques secondes."}),
+    ]
+}
+
 /// Whether what the Ai-telier can check of the link is all there.
 pub fn studio_ready(rojo: bool, studio: bool) -> bool {
     rojo && studio
@@ -129,6 +147,21 @@ mod tests {
         assert_eq!(states(true, true), ["done", "done", "manual"], "the plugin's click is never guessed");
         assert!(studio_steps(true, true).iter().all(|s| !s["hint"].as_str().unwrap().is_empty()));
         assert!(!studio_ready(true, false) && !studio_ready(false, true) && studio_ready(true, true));
+    }
+
+    #[test]
+    fn the_sign_in_steps_follow_the_panel_and_the_account() {
+        let states = |provider, open, connected| sign_in_steps(provider, open, connected).iter()
+            .map(|s| s["state"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(states("claude", true, false), ["done", "manual", "waiting"]);
+        assert_eq!(states("claude", false, false), ["stopped", "manual", "waiting"], "closed before the end");
+        assert_eq!(states("claude", false, true), ["done", "done", "done"], "Claude's panel closes once signed in");
+        assert_eq!(states("antigravity", true, true), ["done", "done", "done"]);
+        assert!(sign_in_steps("antigravity", true, false)[1]["hint"].as_str().unwrap().contains("Sign in with Google"));
+        assert!(sign_in_steps("claude", true, false)[1]["hint"].as_str().unwrap().contains("navigateur"));
+        for provider in ["claude", "antigravity"] {
+            assert!(sign_in_steps(provider, true, false).iter().all(|s| !s["hint"].as_str().unwrap().is_empty()));
+        }
     }
 
     #[test]

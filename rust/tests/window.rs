@@ -438,8 +438,13 @@ fn signing_in_and_out_from_the_settings() {
     wait_until(&mut window, "the login", || marker.exists());
     assert_eq!(world.atelier.terminals()[0].spec.kind, "login");
     wait_until(&mut window, "its end", || !world.atelier.terminals()[0].alive());
-    world.atelier.refresh_logins();
-    frames(&mut window);
+    // The card follows it, and says when the account is in.
+    wait_for(&mut window, "signed in", |w| w.query_by_label("Second Claude est connecté").is_some());
+    window.get_by_label("Compte : someone@example.test");
+    window.get_by_label("Compte connecté : fait");
+    window.get_by_label("3/3");
+    click(&mut window, "C'est fait");
+    assert!(window.query_by_label_contains("Connexion du compte").is_none(), "closed");
     assert!(window.query_by_label_contains("Connecté : someone@example.test").is_some());
 
     // Asked first, and a no changes nothing.
@@ -1507,5 +1512,93 @@ fn launching_rojo_from_projects_shows_the_card_and_leads_back() {
     click(&mut window, "Relier à Studio");
     click(&mut window, "Continuer sans attendre");
     assert!(window.query_by_label_contains("Mise en route").is_none());
+    world.atelier.shutdown();
+}
+
+#[test]
+fn signing_in_from_the_connexions_tab_follows_the_steps_and_steps_aside() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let waits = PathBuf::from(format!("{}.signed-in.wait", world.cli_log.display()));
+    fs::write(&waits, "x").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the accounts", |w| w.query_by_label("Se connecter à Claude Code").is_some());
+    click(&mut window, "Se connecter à Claude Code");
+
+    // The panel is open; the page is the player's; the Ai-telier waits for the account.
+    window.get_by_label("Connexion à Claude Code…");
+    window.get_by_label("Fenêtre de connexion ouverte : fait");
+    window.get_by_label("Compte choisi dans le navigateur : à toi");
+    window.get_by_label("Compte connecté : en attente");
+    window.get_by_label("1/3");
+    window.get_by_label_contains("ne le voit jamais");
+    window.get_by_label("Continuer sans attendre");
+    assert!(window.query_by_label("C'est fait").is_none());
+    assert_eq!(world.atelier.terminals()[0].spec.kind, "login");
+
+    // Out of the way of the panel, in a bubble, and back.
+    click(&mut window, "Voir la fenêtre de connexion");
+    assert!(window.query_by_label_contains("Connexion du compte").is_none(), "the panel is free");
+    window.get_by_label("Connexion à Claude Code en attente");
+    click(&mut window, "Revenir à la carte");
+    window.get_by_label("Connexion à Claude Code…");
+    click(&mut window, "Voir la fenêtre de connexion");
+
+    // Signed in on the page: the card comes back by itself to say so.
+    fs::remove_file(&waits).unwrap();
+    wait_for(&mut window, "signed in", |w| w.query_by_label("Claude Code est connecté").is_some());
+    assert!(window.query_by_label("Connexion à Claude Code en attente").is_none(), "no more bubble");
+    window.get_by_label("Compte : someone@example.test");
+    window.get_by_label("3/3");
+    click(&mut window, "C'est fait");
+    assert!(window.query_by_label_contains("Connexion du compte").is_none(), "closed");
+    wait_for(&mut window, "the tab says it", |w| w.query_by_label_contains("Connecté : someone@example.test").is_some());
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_sign_in_closed_before_the_end_can_be_tried_again() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let fails = PathBuf::from(format!("{}.signed-in.fail", world.cli_log.display()));
+    fs::write(&fails, "x").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the accounts", |w| w.query_by_label("Se connecter à Claude Code").is_some());
+    click(&mut window, "Se connecter à Claude Code");
+    wait_for(&mut window, "the stop", |w| w.query_by_label("Fenêtre de connexion ouverte : arrêté").is_some());
+    window.get_by_label_contains("réessaie");
+    window.get_by_label("0/3");
+    assert!(window.query_by_label("Voir la fenêtre de connexion").is_none(), "nothing left to see");
+    assert!(window.query_by_label("Continuer sans attendre").is_none());
+
+    fs::remove_file(&fails).unwrap();
+    click(&mut window, "Réessayer");
+    wait_for(&mut window, "signed in", |w| w.query_by_label("Claude Code est connecté").is_some());
+    assert_eq!(world.atelier.terminals().iter().filter(|t| t.spec.kind == "login").count(), 2, "a second panel");
+    click(&mut window, "C'est fait");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_sign_in_card_closes_with_escape_and_never_hides_a_question() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let waits = PathBuf::from(format!("{}.signed-in.wait", world.cli_log.display()));
+    fs::write(&waits, "x").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "the accounts", |w| w.query_by_label("Se connecter à Claude Code").is_some());
+    click(&mut window, "Se connecter à Claude Code");
+    window.get_by_label("Connexion à Claude Code…");
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Connexion du compte").is_none(), "closed");
+    assert!(window.query_by_label("Connexion à Claude Code en attente").is_none(), "no bubble either");
+    fs::remove_file(&waits).unwrap();
     world.atelier.shutdown();
 }
