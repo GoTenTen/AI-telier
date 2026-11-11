@@ -1557,7 +1557,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             dot(ui, colour);
-            ui.label(RichText::new(said).small().color(theme::WEAK));
+            // The buttons first, from the right: the words take the room left, cut if need be.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Fermer").clicked() {
                     self.blender_view.texture = None;
@@ -1583,6 +1583,9 @@ impl App {
                 if matches!(status.as_str(), "closed" | "window") && ui.small_button("Voir ici").clicked() {
                     self.show_blender();
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(said).small().color(theme::WEAK)).truncate()).on_hover_text(said);
+                });
             });
         });
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
