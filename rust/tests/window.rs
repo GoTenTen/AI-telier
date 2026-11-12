@@ -573,6 +573,21 @@ fn an_added_account_says_what_it_is_and_can_be_removed_from_the_settings() {
     assert!(!account.home.unwrap().exists());
 }
 
+/// The accounts read in the background move a button when they arrive: waits for it to stay put.
+fn settle(window: &mut Harness<'_, App>, label: &str) {
+    let mut place = window.get_by_label(label).rect();
+    let mut still = Instant::now();
+    while still.elapsed() < Duration::from_millis(1500) {
+        window.step();
+        let now = window.get_by_label(label).rect();
+        if now != place {
+            place = now;
+            still = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound, u8)>>>) -> (Arc<Atelier>, Harness<'static, App>) {
     let paths = Paths::under(&world.top.join("home"));
     let mut stored = world.atelier.config();
@@ -611,6 +626,7 @@ fn antigravity_updates_from_its_account_card() {
     frames(&mut window);
     click(&mut window, "Paramètres");
     assert!(window.query_by_label_contains("already on the latest").is_none(), "nothing said before it ran");
+    settle(&mut window, "Mettre à jour Antigravity");
     click(&mut window, "Mettre à jour Antigravity");
     wait_until(&mut window, "its answer", || atelier.agy_update_state()["ok"] == true);
     window.step();
@@ -638,18 +654,7 @@ fn the_button_plays_the_sounds_in_order() {
     for sound in ORDER {
         assert!(window.query_by_label_contains(sound.name()).is_some(), "{}", sound.name());
     }
-    // The accounts read in the background move the button when they arrive: wait for it to stay put.
-    let mut place = window.get_by_label("Écouter les sons").rect();
-    let mut still = Instant::now();
-    while still.elapsed() < Duration::from_millis(1500) {
-        window.step();
-        let now = window.get_by_label("Écouter les sons").rect();
-        if now != place {
-            place = now;
-            still = Instant::now();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    settle(&mut window, "Écouter les sons");
     click(&mut window, "Écouter les sons");
     wait_until(&mut window, "them all", || heard.lock().unwrap().len() == 4);
     assert_eq!(*heard.lock().unwrap(), vec![(Sound::Request, 100), (Sound::Blocked, 100), (Sound::Error, 100), (Sound::Done, 100)]);
