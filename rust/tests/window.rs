@@ -67,6 +67,11 @@ impl World {
     }
 
     fn made(roblox: bool, blender: &str) -> Self {
+        Self::made_slow(roblox, blender, Duration::ZERO)
+    }
+
+    /// Asking Rojo and Studio takes `slow` each time, as it can on a real PC.
+    fn made_slow(roblox: bool, blender: &str, slow: Duration) -> Self {
         let top = std::env::temp_dir().join(format!("atelier-window-{}", random_id()));
         let repo = top.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -94,8 +99,8 @@ impl World {
         let options = Options {
             opencode: Some(vec!["no-opencode-here".to_owned()]),
             helper: Some(Arc::new(|_: &str| Ok(String::new()))),
-            rojo_answers: Arc::new(|| false),
-            studio_open: { let studio = studio.clone(); Arc::new(move || studio.load(std::sync::atomic::Ordering::SeqCst)) },
+            rojo_answers: Arc::new(move || { std::thread::sleep(slow); false }),
+            studio_open: { let studio = studio.clone(); Arc::new(move || { std::thread::sleep(slow); studio.load(std::sync::atomic::Ordering::SeqCst) }) },
             exe: PathBuf::from(r"C:\fake\atelier.exe"),
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
@@ -1855,4 +1860,26 @@ fn without_blender_the_panel_cannot_open() {
     click(&mut window, "Connexions");
     wait_for(&mut window, "Blender's card", |w| w.query_by_label_contains("Blender n'est pas installé").is_some());
     assert!(window.query_by_label("Voir Blender ici").is_none());
+}
+
+#[test]
+fn switching_tabs_quickly_never_holds_the_window() {
+    let _guard = one_at_a_time();
+    let world = World::made_slow(true, "none", Duration::from_millis(800));
+    let mut window = world.window();
+    frames(&mut window);
+    let mut slowest = Duration::ZERO;
+    for _ in 0..3 {
+        for tab in ["Projets", "Connexions", "Modèle", "Paramètres", "Travail", "Projets"] {
+            window.get_by_label(tab).click();
+            for _ in 0..3 {
+                let started = Instant::now();
+                window.step();
+                slowest = slowest.max(started.elapsed());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(3100)); // the project is read again
+    }
+    assert!(slowest < Duration::from_millis(300), "a frame took {slowest:?}");
+    wait_for(&mut window, "the project read meanwhile", |w| w.query_by_label_contains("Branche : main").is_some());
 }

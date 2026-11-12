@@ -301,7 +301,9 @@ pub struct App {
     focused: Option<String>,
     reveal: Option<String>,
     tree: egui_tiles::Tree<Pane>,
-    project_view: Value,
+    /// The project as last read in the background: git and Rojo take a moment.
+    project_view: Arc<Mutex<Value>>,
+    project_reading: Arc<AtomicBool>,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
     playing: Arc<std::sync::Mutex<Option<Sound>>>,
@@ -861,7 +863,7 @@ impl App {
             _ => Dialog::None,
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
-               project_view: Value::Null, project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, done_tx, done_rx }
     }
@@ -1202,13 +1204,20 @@ impl App {
 
     fn projects_tab(&mut self, ui: &mut egui::Ui) {
         let current = self.current_project();
-        if !current.is_empty() && self.project_read.elapsed().as_secs() >= 3 {
+        // Read meanwhile, never while the window waits: asking Rojo can take a second.
+        if !current.is_empty() && self.project_read.elapsed().as_secs() >= 3 && !self.project_reading.swap(true, Ordering::SeqCst) {
             self.project_read = Instant::now();
-            if let Ok(view) = self.atelier.project_view(&current) {
-                self.project_view = view;
-            }
+            let (atelier, slot, reading, ctx, name) = (self.atelier.clone(), self.project_view.clone(), self.project_reading.clone(), ui.ctx().clone(), current.clone());
+            std::thread::spawn(move || {
+                if let Ok(view) = atelier.project_view(&name) {
+                    *slot.lock().unwrap() = view;
+                }
+                reading.store(false, Ordering::SeqCst);
+                ctx.request_repaint();
+            });
         }
-        let view = self.project_view.clone();
+        // Another project's, until this one's is read.
+        let view = Some(self.project_view.lock().unwrap().clone()).filter(|v| v["name"] == current.as_str()).unwrap_or(Value::Null);
         let test = self.state["project_list"].as_array().into_iter().flatten()
             .find(|p| p["name"] == current.as_str()).and_then(|p| p["test"].as_str()).unwrap_or("").to_owned();
         let ctx = ui.ctx().clone();
