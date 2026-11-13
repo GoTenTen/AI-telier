@@ -202,9 +202,15 @@ avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
    qu'on parlait, mais Whisper tournait sans arrêt sur la carte graphique.
    Retirée le 2026-11-10 (le texte arrive à la fin) ; le code est dans
    l'historique de git (`dictation_preview`, `transcribe_quickly`).
-5. Ménage des branches distantes déjà fusionnées ou abandonnées :
+5. Textes trop longs dans les boutons et les choix (demandé par le joueur le
+   2026-11-13) : le titre d'une session dans « Chef » (Super agents) dépasse
+   de sa carte. Couper au bout de la place qu'il y a, finir par « … », pour
+   un bouton bien fermé ; et après 1 à 2 s de souris dessus sans cliquer,
+   montrer le titre entier, en grand. Le faire partout, pas seulement là
+   (un seul outil partagé pour les boutons et les listes de choix).
+6. Ménage des branches distantes déjà fusionnées ou abandonnées :
    `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
    `claude/blender`, `claude/blender-view` (demander avant de supprimer).
-6. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+7. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.
