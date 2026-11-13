@@ -1,7 +1,7 @@
 # Handoff — où en est l'Ai-telier
 
 À lire en reprenant le travail sur un autre PC (ou dans une nouvelle session
-Claude Code). Mis à jour le 2026-11-11.
+Claude Code). Mis à jour le 2026-11-13.
 
 ## Reprendre sur un autre PC
 
@@ -39,12 +39,20 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (247 tests au 2026-11-11, plus 6 « vrais » essais
+- `cargo test` doit passer (248 tests au 2026-11-13, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
   changé un exemple, `cargo build --examples` (un `cargo test` filtré ne le
   recompile pas).
+- Ne jamais partager un dossier de compilation (`CARGO_TARGET_DIR`) entre deux
+  copies du dépôt : cargo croit alors à jour ce qui ne l'est pas, et les tests
+  tournent sur l'autre version du code. En cas de doute : `touch src/*.rs`.
+- Rien ne doit attendre git, Rojo, Studio ou le réseau pendant qu'une image de
+  la fenêtre se dessine : on lit dans un fil à part et on affiche le dernier
+  résultat (voir `read_links`, `projects_tab`). Le test
+  `switching_tabs_quickly_never_holds_the_window` rend Rojo et Studio lents
+  exprès et vérifie qu'aucune image ne dépasse 0,3 s.
 - `LaMenace` dans le code et les tests = le jeu Roblox du joueur, pas du
   code mort.
 
@@ -150,6 +158,12 @@ lui-même si l'app disparaît. Si Blender est fermé, le premier outil Blender
 d'une session ouvre le panneau tout seul. Le chef d'orchestre fait les
 objets, armes, décors et personnages en 3D dans Blender, sauf avis contraire
 (`e2f519d`). Essayé en vrai par le joueur : une épée construite sous ses yeux.
+
+**Onglets fluides** (`1194411`). Passer vite d'un onglet à l'autre figeait
+la fenêtre jusqu'à 1,7 s : l'onglet Projets demandait à git, à la liste des
+programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une
+seconde à ne pas répondre. C'est lu à part, maintenant. Confirmé fluide par le
+joueur.
 
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
