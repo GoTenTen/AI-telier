@@ -208,9 +208,14 @@ avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
    un bouton bien fermé ; et après 1 à 2 s de souris dessus sans cliquer,
    montrer le titre entier, en grand. Le faire partout, pas seulement là
    (un seul outil partagé pour les boutons et les listes de choix).
-6. Ménage des branches distantes déjà fusionnées ou abandonnées :
+6. Le micro dans « Nouvelle tâche » (demandé par le joueur le 2026-11-13) :
+   pouvoir dicter la consigne au lieu de la taper, comme dans les sessions.
+   Reprendre la même dictée (Whisper, texte posé dans la zone sans rien
+   lancer, pour pouvoir le relire) avec le même bouton micro. Sans doute
+   aussi dans « Nouvelle mission » et « Nouvel agent », qui ont la même zone.
+7. Ménage des branches distantes déjà fusionnées ou abandonnées :
    `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
    `claude/blender`, `claude/blender-view` (demander avant de supprimer).
-7. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+8. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.
