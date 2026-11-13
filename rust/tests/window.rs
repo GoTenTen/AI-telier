@@ -1931,3 +1931,82 @@ fn a_window_closed_before_linking_is_said() {
     click(&mut window, "C'est fait");
     close_blender(&world);
 }
+
+/// The text of the window's big text box.
+fn written(window: &Harness<'_, App>) -> String {
+    window.get_all_by_role(Role::MultilineTextInput).next().and_then(|n| n.value()).unwrap_or_default()
+}
+
+#[test]
+fn a_new_task_can_be_dictated() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "fais une épée\n[BLANK_AUDIO]\n");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Nouvelle tâche");
+    window.get_all_by_role(Role::MultilineTextInput).next().unwrap().focus();
+    frames(&mut window);
+    window.get_all_by_role(Role::MultilineTextInput).next().unwrap().type_text("Pour le jeu :");
+    frames(&mut window);
+    assert_eq!(written(&window), "Pour le jeu :");
+
+    click(&mut window, "Dicter");
+    assert_eq!(atelier.dictation_stage("dialog"), Some("listening"));
+    window.get_by_label("J'écoute… reclique quand tu as fini.");
+    click(&mut window, "Lancer");
+    assert!(atelier.state()["tasks"].as_array().unwrap().is_empty(), "nothing launched before the words are in");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage("dialog").is_none());
+    frames(&mut window);
+    assert_eq!(written(&window), "Pour le jeu : fais une épée", "added after what was typed, without the noise");
+    assert!(window.get_all_by_role(Role::MultilineTextInput).next().is_some(), "the window stays, for the player to read it");
+    assert!(atelier.terminals().is_empty(), "no session got the words");
+    atelier.shutdown();
+}
+
+#[test]
+fn a_new_agent_and_a_new_mission_can_be_dictated_too() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "corrige le saut");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Nouvel agent");
+    click(&mut window, "Dicter");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the agent's", || atelier.dictation_stage("dialog").is_none());
+    frames(&mut window);
+    assert_eq!(written(&window), "corrige le saut");
+    click(&mut window, "Annuler");
+
+    click(&mut window, "Nouvelle mission");
+    click(&mut window, "Dicter");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the mission's", || atelier.dictation_stage("dialog").is_none());
+    frames(&mut window);
+    assert_eq!(written(&window), "corrige le saut");
+    atelier.shutdown();
+}
+
+#[test]
+fn closing_the_window_stops_its_dictation() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fake_whisper(&world, "rien de tout ça");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    frames(&mut window);
+    click(&mut window, "Nouvelle tâche");
+    click(&mut window, "Dicter");
+    click(&mut window, "Annuler");
+    wait_until(&mut window, "stopped", || atelier.dictation_stage("dialog").is_none());
+    frames(&mut window);
+    click(&mut window, "Nouvelle tâche");
+    assert_eq!(written(&window), "", "what was said went nowhere");
+    // The microphone is free again, for a session or a window.
+    click(&mut window, "Dicter");
+    assert_eq!(atelier.dictation_stage("dialog"), Some("listening"));
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage("dialog").is_none());
+    atelier.shutdown();
+}

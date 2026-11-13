@@ -33,6 +33,8 @@ const REQUEST: Color32 = Color32::from_rgb(86, 190, 205);
 const TOOLS: egui::Vec2 = vec2(56.0, 26.0);
 /// The bubble with the voice, at the bottom of a session while the player speaks.
 const BUBBLE_HEIGHT: f32 = 30.0;
+/// What a window's text is dictated under: one window at a time is open.
+const DIALOG_DICTATION: &str = "dialog";
 
 /// The colour of each kind of news, the same everywhere it shows.
 fn sound_colour(sound: Sound) -> Color32 {
@@ -867,6 +869,9 @@ impl App {
                 let read = atelier.task_changes(&ident).map_err(|p| p.to_string());
                 Dialog::Changes { ident, whose: Whose::Task, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
                                   loaded: Arc::new(Mutex::new(Some(read))), chosen: 0 }
+            }
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("new-task") => {
+                Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
             _ => Dialog::None,
         };
@@ -2412,10 +2417,82 @@ impl App {
     /// What Whisper wrote is already on the session's input line: the keyboard goes
     /// there, for the player to read it, change it, and send it.
     fn take_dictated(&mut self) {
-        let Some((id, _)) = self.atelier.take_dictated() else { return };
+        let Some((id, said)) = self.atelier.take_dictated() else { return };
+        if id == DIALOG_DICTATION {
+            // After what is already written: the player may have typed, then spoken.
+            if let Dialog::NewTask { task: text, .. } | Dialog::NewAgent { task: text, .. } | Dialog::NewMission { mission: text, .. } = &mut self.dialog {
+                if !text.trim().is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+                text.push_str(&said);
+            }
+            return;
+        }
         if matches!(self.dialog, Dialog::None) {
             self.focused = Some(id);
         }
+    }
+
+    /// The microphone under a window's text, and what it is doing. True while it
+    /// listens or writes: the window waits for the text before it launches anything.
+    fn text_microphone(&mut self, ui: &mut egui::Ui) -> bool {
+        let stage = self.atelier.dictation_stage(DIALOG_DICTATION);
+        let blocked = if stage.is_none() { self.atelier.dictation_blocked() } else { None };
+        ui.horizontal(|ui| {
+            let (place, response) = ui.allocate_exact_size(vec2(TOOLS.y, TOOLS.y), Sense::click());
+            let label = match stage {
+                Some("listening") => "Terminer la dictée",
+                Some(_) => "Transcription…",
+                None if blocked.is_some() => "Micro indisponible",
+                None => "Dicter",
+            };
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            match stage {
+                Some("writing") => {
+                    ui.put(place, egui::Spinner::new().size(16.0));
+                    ui.ctx().request_repaint();
+                }
+                Some(_) => {
+                    ui.painter().circle_filled(place.center(), 12.0, BAD);
+                    ui.painter().rect_filled(egui::Rect::from_center_size(place.center(), vec2(8.0, 8.0)), 1.5, Color32::WHITE);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                None if blocked.is_some() => {
+                    paint_microphone(ui.painter(), place.center(), Color32::from_gray(110));
+                    ui.painter().line_segment([place.center() + vec2(-9.0, -9.0), place.center() + vec2(9.0, 9.0)], egui::Stroke::new(2.0, BAD));
+                }
+                None => {
+                    if response.hovered() {
+                        ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
+                    }
+                    paint_microphone(ui.painter(), place.center(), Color32::from_gray(220));
+                }
+            }
+            let hint = blocked.clone().unwrap_or_else(|| "Clique, parle, puis reclique : le texte s'ajoute à la consigne, à toi de le relire.".to_owned());
+            let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked();
+            if stage == Some("listening") {
+                // The voice of the last moments, as in a session's bubble.
+                let levels = self.atelier.dictation_levels(DIALOG_DICTATION);
+                let (bars, _) = ui.allocate_exact_size(vec2(levels.len() as f32 * 4.0, 18.0), Sense::hover());
+                for (at, level) in levels.iter().enumerate() {
+                    let height = 2.0 + 14.0 * level.clamp(0.0, 1.0);
+                    let x = bars.left() + at as f32 * 4.0 + 1.5;
+                    ui.painter().line_segment([egui::pos2(x, bars.center().y - height / 2.0), egui::pos2(x, bars.center().y + height / 2.0)],
+                                              egui::Stroke::new(2.0, theme::ACCENT));
+                }
+            }
+            let said = match stage {
+                Some("listening") => "J'écoute… reclique quand tu as fini.",
+                Some(_) => "J'écris ce que tu as dit…",
+                None => blocked.as_deref().map_or("Dicter la consigne", |_| "Micro indisponible"),
+            };
+            ui.label(RichText::new(said).small().color(if stage.is_some() { theme::TEXT } else { theme::WEAK }));
+            if clicked && stage != Some("writing") && blocked.is_none()
+                && let Err(problem) = self.atelier.toggle_text_dictation(DIALOG_DICTATION) {
+                self.notice = problem.to_string();
+            }
+        });
+        stage.is_some()
     }
 
     fn agent_panel(&mut self, ui: &mut egui::Ui, agent: &Arc<Agent>) {
@@ -2487,11 +2564,12 @@ impl App {
                     }
                     ui.add(egui::TextEdit::singleline(title).char_limit(60).hint_text("Titre (facultatif) : ce qu'on verra sur sa colonne").desired_width(f32::INFINITY));
                     ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"));
+                    let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Lancer").clicked() {
+                        if ui.add_enabled(!dictating, egui::Button::new("Lancer")).clicked() {
                             let (task, project, title) = (task.clone(), project.clone(), title.clone());
                             self.in_background(ctx, move |atelier| {
                                 atelier.spawn(&task, Some(&project), None, Some(&title)).map(|_| ()).map_err(|p| p.to_string())
@@ -2512,6 +2590,7 @@ impl App {
                         }
                     });
                     ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce qu'il faut faire. L'IA te posera ses questions dans son panneau."));
+                    let dictating = self.text_microphone(ui);
                     ui.label("Images (facultatif) : glisse-les dans la fenêtre, ou :");
                     ui.horizontal(|ui| {
                         if ui.button("Choisir…").clicked()
@@ -2543,7 +2622,7 @@ impl App {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Lancer").clicked() {
+                        if ui.add_enabled(!dictating, egui::Button::new("Lancer")).clicked() {
                             let (task, project, account) = (task.clone(), project.clone(), account.clone());
                             let raw: Vec<Vec<u8>> = images.iter().map(|i| i.1.clone()).collect();
                             self.in_background(ctx, move |atelier| {
@@ -2574,12 +2653,13 @@ impl App {
                     });
                     ui.weak("Il ne verra que cette branche, et ne pourra pas en changer.");
                     ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("La fiche de mission : le but, les fichiers, ce qu'il ne faut pas toucher."));
+                    let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {
                             keep = false;
                         }
                         // Not before its branch is known: it would start from one it was not given.
-                        if ui.add_enabled(reading.is_none(), egui::Button::new("Lancer")).clicked() {
+                        if ui.add_enabled(reading.is_none() && !dictating, egui::Button::new("Lancer")).clicked() {
                             let (mission, project, from) = (mission.clone(), project.clone(), from.clone());
                             self.in_background(ctx, move |atelier| {
                                 atelier.start_mission(&mission, Some(&project), Some(&from)).map(|_| ()).map_err(|p| p.to_string())
@@ -2816,6 +2896,9 @@ impl App {
             self.dialog = dialog;
         } else {
             self.notice.clear();
+            if self.atelier.dictation_stage(DIALOG_DICTATION) == Some("listening") {
+                let _ = self.atelier.toggle_text_dictation(DIALOG_DICTATION);
+            }
         }
     }
 
