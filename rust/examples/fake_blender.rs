@@ -77,7 +77,11 @@ fn serve(port: u16, mut answer: impl FnMut(&Value) -> Option<Value>) {
 }
 
 fn window(port: u16, opened: Option<String>) {
+    println!("Blender window on {}", opened.as_deref().unwrap_or("its first scene"));
     std::thread::sleep(Duration::from_millis(800)); // its window takes a moment
+    if std::env::var_os("FAKE_BLENDER_CLOSE").is_some() {
+        return; // closed by the player before its add-on linked
+    }
     let name = opened.as_deref().and_then(|f| std::path::Path::new(f).file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Scene".to_owned());
     serve(port, |command| match command["type"].as_str().unwrap_or("") {
         "quit" => None,

@@ -388,6 +388,8 @@ pub struct Atelier {
     blender_said: Mutex<String>,
     /// Blender without a window, started for the Blender panel: the Ai-telier's to stop.
     blender_hidden: Mutex<Option<std::process::Child>>,
+    /// Blender's window, as last opened by the Ai-telier: watched, never closed by it.
+    blender_window: Mutex<Option<std::process::Child>>,
     /// Whether the Blender panel is open, by the player or by a session's tool.
     blender_pane: AtomicBool,
     agy_models: Mutex<Vec<Value>>,
@@ -491,6 +493,7 @@ impl Atelier {
                 blender_busy: AtomicBool::new(false),
                 blender_said: Mutex::new(String::new()),
                 blender_hidden: Mutex::new(None),
+                blender_window: Mutex::new(None),
                 blender_pane: AtomicBool::new(false),
                 agy_models: Mutex::new(Vec::new()),
                 reading_logins: AtomicBool::new(false),
@@ -2171,6 +2174,8 @@ impl Atelier {
             "installed": exe.is_some(), "addon": addon, "open": open, "ready": open,
             "busy": self.blender_busy.load(Ordering::SeqCst), "said": *self.blender_said.lock().unwrap(),
             "hidden": hidden, "pane": self.blender_pane(),
+            // Opened by the Ai-telier, then closed before or after linking.
+            "window_closed": self.window_blender_alive() == Some(false) && !open,
             "steps": crate::blender::steps(exe.is_some(), addon, open),
         })
     }
@@ -2205,23 +2210,42 @@ impl Atelier {
         if self.hidden_blender_alive() {
             let _ = crate::blender::command(self.blender_port, "atelier_hand_over", json!({}), Duration::from_secs(30));
             self.stop_hidden_blender();
+            // The add-on gives up for good when it finds its port taken: wait until it is free.
+            let freed = std::time::Instant::now();
+            while crate::blender::answers(self.blender_port) && freed.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         if crate::blender::answers(self.blender_port) {
             return Ok(());
         }
-        // Its own window: nothing of it is the Ai-telier's to close.
+        // Its own window: nothing of it is the Ai-telier's to close. What it says
+        // goes to a log, to know why its add-on did not link, if it does not.
         let mut window = quiet(exe);
         let scene = self.blender_scene();
         if scene.is_file() {
             window.arg(&scene);
         }
-        window
+        let folder = self.paths.data.join("blender");
+        let _ = fs::create_dir_all(&folder);
+        let log = fs::File::create(folder.join("window.log")).ok();
+        let err = log.as_ref().and_then(|log| log.try_clone().ok());
+        let child = window
             .env("BLENDERMCP_NO_UPDATE_CHECK", "1")
             .env("BLENDER_PORT", self.blender_port.to_string())
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(log.map(Stdio::from).unwrap_or_else(Stdio::null))
+            .stderr(err.map(Stdio::from).unwrap_or_else(Stdio::null))
             .spawn()
-            .map(drop)
-            .map_err(|e| format!("Blender ne s'ouvre pas : {e}"))
+            .map_err(|e| format!("Blender ne s'ouvre pas : {e}"))?;
+        *self.blender_window.lock().unwrap() = Some(child);
+        Ok(())
+    }
+
+    /// Blender's window opened by the Ai-telier: None if it never was, else whether it still runs.
+    pub fn window_blender_alive(&self) -> Option<bool> {
+        let mut window = self.blender_window.lock().unwrap();
+        window.as_mut().map(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     /// The scene the Blender panel works on, kept between two openings.
@@ -2255,6 +2279,11 @@ impl Atelier {
             self.blender_pane.store(true, Ordering::SeqCst);
             self.wake();
         };
+        // Blender's window being opened: its add-on must find its port free.
+        if self.blender_busy.load(Ordering::SeqCst) || self.window_blender_alive() == Some(true) {
+            shown();
+            return Ok(true);
+        }
         if self.hidden_blender_alive() {
             shown();
             return Ok(false);

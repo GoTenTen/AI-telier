@@ -94,7 +94,7 @@ struct BlenderShared {
     /// A new picture, and its number, until the window takes it.
     picture: Option<(u64, egui::ColorImage)>,
     serial: u64,
-    /// "starting", "ready", "window", "closed" or "missing".
+    /// "starting", "ready", "opening" (Blender's window), "window", "closed" or "missing".
     status: String,
     problem: String,
 }
@@ -145,7 +145,15 @@ impl BlenderView {
                     }
                 } else {
                     drawn = None;
-                    if crate::blender::answers(port) { "window" } else if atelier.blender_path().is_none() { "missing" } else { "closed" }
+                    if crate::blender::answers(port) {
+                        "window"
+                    } else if atelier.window_blender_alive() == Some(true) {
+                        "opening"
+                    } else if atelier.blender_path().is_none() {
+                        "missing"
+                    } else {
+                        "closed"
+                    }
                 };
                 let changed = {
                     let mut s = shared.lock().unwrap();
@@ -1560,6 +1568,7 @@ impl App {
             "ready" if !problem.is_empty() => ("Blender ne montre pas la scène", BAD),
             "ready" => ("Claude y construit ce que tu lui demandes", OK),
             "window" => ("Ouvert dans sa propre fenêtre", OK),
+            "opening" => ("Ouverture de sa fenêtre…", WAIT),
             "missing" => ("Blender n'est pas installé", OFF),
             "closed" => ("Blender est fermé", OFF),
             _ => ("Démarrage de Blender…", WAIT),
@@ -1618,6 +1627,7 @@ impl App {
             "ready" if serial == 0 => "Dessin de la scène…".to_owned(),
             "ready" => String::new(),
             "window" => "Blender est ouvert dans sa fenêtre : c'est là que tu vois la scène. Ferme-le, puis « Voir ici » pour la retrouver dans l'Ai-telier.".to_owned(),
+            "opening" => "La scène s'ouvre dans la fenêtre de Blender…".to_owned(),
             "missing" => "Blender n'est pas installé sur ce PC.".to_owned(),
             "closed" => "Blender est fermé. « Voir ici » le rouvre, avec la scène telle qu'elle était.".to_owned(),
             _ => "Blender démarre, sans fenêtre…".to_owned(),
@@ -1667,7 +1677,10 @@ impl App {
         let links = self.links.lock().unwrap().clone();
         let blender = &links["blender"];
         let ready = blender["ready"] == true;
-        let said = blender["said"].as_str().unwrap_or("").to_owned();
+        let mut said = blender["said"].as_str().unwrap_or("").to_owned();
+        if said.is_empty() && blender["window_closed"] == true {
+            said = "La fenêtre de Blender a été fermée avant d'être reliée.".to_owned();
+        }
         let failed = !said.is_empty() && blender["busy"] != true;
         let mut steps = blender["steps"].as_array().cloned().unwrap_or_else(|| crate::blender::steps(true, false, false));
         let stuck = !ready && blender["busy"] != true && since.elapsed().as_secs() > 60;

@@ -1888,3 +1888,46 @@ fn switching_tabs_quickly_never_holds_the_window() {
     assert!(slowest < Duration::from_millis(300), "a frame took {slowest:?}");
     wait_for(&mut window, "the project read meanwhile", |w| w.query_by_label_contains("Branche : main").is_some());
 }
+
+#[test]
+fn nothing_takes_blenders_port_while_its_window_opens() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let mut window = world.window();
+    world.atelier.show_blender().unwrap();
+    newer_picture(&mut window, "the first picture", 0);
+    click(&mut window, "Ouvrir dans Blender");
+    // Meanwhile a session asks for Blender: the panel's must not start again and take the port.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1500) {
+        assert_eq!(world.atelier.show_blender().unwrap(), true, "the window's");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    wait_for(&mut window, "linked", |w| w.query_by_label("Blender est relié").is_some());
+    assert!(!world.atelier.hidden_blender_alive());
+    let log = fs::read_to_string(world.atelier.paths.data.join("blender").join("window.log")).unwrap();
+    assert!(log.contains("Blender window on") && log.contains("scene.blend"), "what it said is kept: {log}");
+    click(&mut window, "C'est fait");
+    close_blender(&world);
+}
+
+#[test]
+fn a_window_closed_before_linking_is_said() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    // SAFETY: these tests run one at a time (one_at_a_time).
+    unsafe { std::env::set_var("FAKE_BLENDER_CLOSE", "1") };
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Connexions");
+    wait_for(&mut window, "Blender's card", |w| w.query_by_label("Ouvrir Blender").is_some());
+    click(&mut window, "Ouvrir Blender");
+    wait_for(&mut window, "the window closed", |w| w.query_all_by_label_contains("La fenêtre de Blender a été fermée").next().is_some());
+    window.get_by_label("Réessayer");
+    window.get_by_label("2/3");
+    unsafe { std::env::remove_var("FAKE_BLENDER_CLOSE") };
+    click(&mut window, "Réessayer");
+    wait_for(&mut window, "linked", |w| w.query_by_label("Blender est relié").is_some());
+    click(&mut window, "C'est fait");
+    close_blender(&world);
+}
