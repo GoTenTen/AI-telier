@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (248 tests au 2026-11-13, plus 6 « vrais » essais
+- `cargo test` doit passer (250 tests au 2026-11-13, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -165,6 +165,14 @@ programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une
 seconde à ne pas répondre. C'est lu à part, maintenant. Confirmé fluide par le
 joueur.
 
+**Fenêtre de Blender toujours reliée** (`5b8fe37`). Pendant que la fenêtre de
+Blender s'ouvrait, une session pouvait relancer le Blender du panneau, qui
+prenait le port ; le module de la fenêtre abandonne alors pour de bon, et la
+carte attendait sans fin. Rien ne relance plus le Blender du panneau tant
+qu'une fenêtre ouverte par l'Ai-telier tourne. Ce que dit la fenêtre va dans
+`~/.atelier/app/blender/window.log`, et la carte dit quand elle a été fermée
+avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
@@ -177,8 +185,6 @@ joueur.
   `git ls-remote`, sans jamais ouvrir de fenêtre de mot de passe.
 - **Blender** : la fenêtre reliée et le panneau ont marché en vrai le
   2026-11-11. Restent à essayer :
-  - « Ouvrir dans Blender » depuis le panneau : la fenêtre doit s'ouvrir sur la
-    même scène ;
   - le sens de rotation au glisser, à régler selon le goût du joueur ;
   - un export FBX importé dans Roblox Studio.
 
