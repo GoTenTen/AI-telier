@@ -26,7 +26,7 @@ cargo build --release
   `Ai-telier.exe --probe sortie.png 6`, avec `ATELIER_HOME=<dossier de test>`
   pour ne pas toucher aux vraies données. `ATELIER_PROBE_TAB`,
   `ATELIER_PROBE_SHELLS` et `ATELIER_PROBE_OPEN` (`shell`, `changes`,
-  `linking`, `signing`, `blender`, `blender-view`) choisissent ce qui est
+  `linking`, `signing`, `blender`, `blender-view`, `new-task`) choisissent ce qui est
   ouvert. `blender-view` démarre le vrai Blender, sans fenêtre.
 - Blender 5.2.3 LTS est installé dans `%LOCALAPPDATA%\Programs\Blender`
   (téléchargé sur blender.org, empreinte SHA-256 vérifiée). Sur un autre PC,
@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (250 tests au 2026-11-13, plus 6 « vrais » essais
+- `cargo test` doit passer (253 tests au 2026-11-13, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -173,12 +173,19 @@ qu'une fenêtre ouverte par l'Ai-telier tourne. Ce que dit la fenêtre va dans
 `~/.atelier/app/blender/window.log`, et la carte dit quand elle a été fermée
 avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
 
+**Dicter une consigne** (`4fe3393`). Un micro sous la zone de texte de
+« Nouvelle tâche », « Nouvelle mission » et « Nouvel agent » : la même dictée
+que dans les sessions (Whisper une fois fini), le texte s'ajoute après ce qui
+est déjà écrit, sans rien lancer. « Lancer » attend la fin de la dictée ;
+fermer la fenêtre arrête le micro.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
   partir vers le chef (le hook n'a été testé que contre la documentation de
   Claude Code).
-- La dictée avec un vrai micro, et une vraie session Claude.
+- La dictée avec un vrai micro, et une vraie session Claude ; et dans la
+  fenêtre « Nouvelle tâche ».
 - **Fusionner** sur un vrai projet (fins de ligne CRLF, gros diff).
 - L'onglet **Connexions** et la carte « Connexion de … à Studio » avec un vrai
   Rojo et un vrai Studio (les tests utilisent des faux). GitHub est vérifié par
@@ -208,14 +215,9 @@ avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
    un bouton bien fermé ; et après 1 à 2 s de souris dessus sans cliquer,
    montrer le titre entier, en grand. Le faire partout, pas seulement là
    (un seul outil partagé pour les boutons et les listes de choix).
-6. Le micro dans « Nouvelle tâche » (demandé par le joueur le 2026-11-13) :
-   pouvoir dicter la consigne au lieu de la taper, comme dans les sessions.
-   Reprendre la même dictée (Whisper, texte posé dans la zone sans rien
-   lancer, pour pouvoir le relire) avec le même bouton micro. Sans doute
-   aussi dans « Nouvelle mission » et « Nouvel agent », qui ont la même zone.
-7. Ménage des branches distantes déjà fusionnées ou abandonnées :
+6. Ménage des branches distantes déjà fusionnées ou abandonnées :
    `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
    `claude/blender`, `claude/blender-view` (demander avant de supprimer).
-8. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+7. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.
