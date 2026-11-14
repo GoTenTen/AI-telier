@@ -16,6 +16,15 @@ const PLACES: [(Tab, &str, char, Option<&str>); 6] = [
     (Tab::Settings, "Paramètres", icon::SETTINGS, None),
 ];
 
+/// Where the quick search leads.
+#[derive(Clone)]
+pub(super) enum Found {
+    Page(Tab),
+    Project(String),
+    Task(Value),
+    Model(String, String),
+}
+
 /// How the library of models is read and shown.
 #[derive(Default)]
 pub(super) struct Library {
@@ -92,7 +101,7 @@ impl Library {
 }
 
 /// The colour of a name's badge: always the same for the same name.
-fn badge_colour(name: &str) -> Color32 {
+pub(super) fn badge_colour(name: &str) -> Color32 {
     const COLOURS: [(u8, u8, u8); 6] = [(59, 74, 138), (90, 59, 110), (47, 90, 82), (110, 72, 44), (44, 84, 112), (98, 52, 70)];
     let sum: u32 = name.chars().map(|c| c as u32).sum();
     let (r, g, b) = COLOURS[sum as usize % COLOURS.len()];
@@ -183,6 +192,24 @@ impl App {
         self.project_open = project;
         self.page_since = Instant::now();
         self.logins_read_at = None;
+        self.keep_page();
+    }
+
+    /// The page in the settings, to open there next time.
+    fn keep_page(&mut self) {
+        if self.probe.is_some() {
+            return;
+        }
+        let page = match self.tab {
+            Tab::Work => "work",
+            Tab::Projects => "projects",
+            Tab::Models => "models",
+            Tab::Links => "connections",
+            Tab::Model => "model",
+            Tab::Settings => "settings",
+        };
+        let _ = self.atelier.change_setting("page", page);
+        let _ = self.atelier.change_setting("page_project", self.project_open.as_deref().unwrap_or(""));
     }
 
     /// Back to the page before.
@@ -195,6 +222,7 @@ impl App {
             self.project_open = None;
             self.page_since = Instant::now();
         }
+        self.keep_page();
     }
 
     /// The keys that move around: back, a new task.
@@ -203,6 +231,12 @@ impl App {
             return;
         }
         let typing = ctx.memory(|m| m.focused().is_some());
+        // Ctrl+K: the quick search, unless a session has the keyboard (the key is its own there).
+        let in_session = self.tab == Tab::Work && self.focused.is_some();
+        if !in_session && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            self.dialog = Dialog::Search { text: String::new(), chosen: 0 };
+            return;
+        }
         let (back, escape, new_task) = ctx.input(|i| (
             i.pointer.button_pressed(egui::PointerButton::Extra1) || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
             i.key_pressed(egui::Key::Escape),
@@ -261,6 +295,133 @@ impl App {
                 self.go(Tab::Projects, Some(current.clone()));
             }
         });
+    }
+
+    /// The line that opens the quick search.
+    pub(super) fn search_line(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rechercher"));
+        let fill = if response.hovered() { theme::HOVER() } else if theme::is_light() { theme::CARD() } else { theme::DEEP() };
+        let painter = ui.painter();
+        painter.rect(rect, 7.0, fill, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        if let Some(font) = theme::icon_font(12.0) {
+            painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, font, theme::WEAK());
+        }
+        painter.text(egui::pos2(rect.left() + 28.0, rect.center().y), egui::Align2::LEFT_CENTER, "Rechercher…", egui::FontId::proportional(12.5), theme::WEAK());
+        painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, "Ctrl+K", egui::FontId::proportional(11.0), theme::WEAK());
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Un projet, une discussion, un modèle ou une page").clicked() {
+            self.dialog = Dialog::Search { text: String::new(), chosen: 0 };
+        }
+    }
+
+    /// The quick search: what matches the letters typed, the arrows to choose,
+    /// Enter to go. True once it has gone somewhere.
+    pub(super) fn search_dialog(&mut self, ui: &mut egui::Ui, text: &mut String, chosen: &mut usize) -> bool {
+        ui.set_width(520.0);
+        let field = ui.add(egui::TextEdit::singleline(text).hint_text("Un projet, une discussion, un modèle, une page…")
+            .desired_width(f32::INFINITY).font(egui::FontId::proportional(16.0)));
+        field.request_focus();
+        let found = self.found(text);
+        let (down, up, enter) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                                  i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
+        if field.changed() {
+            *chosen = 0;
+        }
+        if down && !found.is_empty() {
+            *chosen = (*chosen + 1) % found.len();
+        }
+        if up && !found.is_empty() {
+            *chosen = (*chosen + found.len() - 1) % found.len();
+        }
+        ui.add_space(6.0);
+        let mut gone = None;
+        if found.is_empty() {
+            ui.label(RichText::new("Rien ne correspond.").color(theme::WEAK()));
+        }
+        for (at, (kind, title, under, to)) in found.iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Aller à : {title}")));
+            if response.hovered() {
+                *chosen = at;
+            }
+            if at == *chosen {
+                ui.painter().rect_filled(rect, 7.0, theme::ACCENT().gamma_multiply(0.2));
+            }
+            let (title_shown, _) = elide(ui, title, &theme::bold(14.0), rect.width() - 110.0);
+            let (under_shown, _) = elide(ui, under, &egui::FontId::proportional(11.5), rect.width() - 110.0);
+            let painter = ui.painter();
+            painter.text(egui::pos2(rect.left() + 10.0, rect.top() + 13.0), egui::Align2::LEFT_CENTER, title_shown, theme::bold(14.0), theme::TEXT());
+            painter.text(egui::pos2(rect.left() + 10.0, rect.top() + 29.0), egui::Align2::LEFT_CENTER, under_shown, egui::FontId::proportional(11.5), theme::WEAK());
+            painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, *kind, egui::FontId::proportional(11.5), theme::WEAK());
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                gone = Some(to.clone());
+            }
+        }
+        if enter && gone.is_none() {
+            gone = found.get(*chosen).map(|f| f.3.clone());
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("↑ ↓ pour choisir · Entrée pour y aller · Échap pour fermer").small().color(theme::WEAK()));
+        match gone {
+            Some(to) => {
+                self.go_to(to);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What the quick search finds for the letters typed: pages, projects, discussions, models.
+    fn found(&self, text: &str) -> Vec<(&'static str, String, String, Found)> {
+        let plain = |t: &str| t.to_lowercase().replace(['é', 'è', 'ê', 'ë'], "e").replace(['à', 'â'], "a")
+            .replace(['î', 'ï'], "i").replace(['ô', 'ö'], "o").replace(['ù', 'û', 'ü'], "u").replace('ç', "c");
+        let wanted = plain(text.trim());
+        let fits = |title: &str, under: &str| wanted.is_empty() || plain(title).contains(&wanted) || plain(under).contains(&wanted);
+        let mut found = Vec::new();
+        for (tab, label, _, _) in PLACES {
+            if !wanted.is_empty() && fits(label, "") {
+                found.push(("Page", label.to_owned(), "Dans la barre".to_owned(), Found::Page(tab)));
+            }
+        }
+        for project in self.state["project_list"].as_array().into_iter().flatten() {
+            let name = project["name"].as_str().unwrap_or("");
+            let under = format!("{} · {}", project["category"].as_str().unwrap_or(""), project["path"].as_str().unwrap_or(""));
+            if fits(name, &under) {
+                found.push(("Projet", name.to_owned(), under, Found::Project(name.to_owned())));
+            }
+        }
+        let mut tasks: Vec<&Value> = self.state["tasks"].as_array().into_iter().flatten().collect();
+        tasks.sort_by(|a, b| b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0)));
+        for task in tasks {
+            let title = task["title"].as_str().unwrap_or("");
+            let under = format!("{} · {}", task["project"].as_str().unwrap_or(""), if task["running"] == true { "ouverte" } else { "en pause" });
+            if fits(title, task["task"].as_str().unwrap_or("")) {
+                found.push(("Discussion", title.to_owned(), under, Found::Task(task.clone())));
+            }
+        }
+        for model in self.library.models() {
+            let title = model["title"].as_str().unwrap_or("").to_owned();
+            if !wanted.is_empty() && fits(&title, model["name"].as_str().unwrap_or("")) {
+                let project = model["project"].as_str().unwrap_or("").to_owned();
+                found.push(("Modèle 3D", title, project.clone(), Found::Model(project, model["name"].as_str().unwrap_or("").to_owned())));
+            }
+        }
+        found.truncate(9);
+        found
+    }
+
+    fn go_to(&mut self, to: Found) {
+        match to {
+            Found::Page(tab) => self.go(tab, None),
+            Found::Project(name) => self.go(Tab::Projects, Some(name)),
+            Found::Task(task) => self.open_task(&task),
+            Found::Model(project, name) => {
+                self.library.all = project != self.current_project();
+                self.library.search.clear();
+                self.library.chosen = Some((project, name));
+                self.go(Tab::Models, None);
+            }
+        }
     }
 
     /// The places of the side bar, one under the other.

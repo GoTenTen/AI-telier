@@ -2292,3 +2292,85 @@ fn a_free_session_starts_from_the_bar_in_one_click() {
     assert!(window.query_by_label("Commencer : Session libre").is_none() && window.query_by_label("Tous · 1").is_none(), "shown at once");
     world.atelier.shutdown();
 }
+
+#[test]
+fn the_bar_shows_what_is_open_and_leads_to_what_is_paused() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let first = world.atelier.start_task("Fix the jump", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.start_task("Make the shop", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.close_task(first["id"].as_str().unwrap()).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_all_by_label("Make the shop").next().is_some(), "open: in the bar");
+    assert!(window.query_by_label("Fix the jump").is_none(), "paused: not in the bar");
+    click(&mut window, "1 discussion en pause ›");
+    assert!(window.query_by_label("Discussion : Fix the jump").is_some(), "in its project's page");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn ctrl_k_finds_a_discussion_a_project_or_a_page() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let first = world.atelier.start_task("Make the weapon shop", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.close_task(first["id"].as_str().unwrap()).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    frames(&mut window);
+    assert!(window.query_by_label("Aller à : Demo").is_some(), "the projects at once");
+    window.get_by_role(Role::TextInput).type_text("weapon");
+    frames(&mut window);
+    assert!(window.query_by_label("Aller à : Demo").is_none(), "only what fits");
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the discussion again", || world.atelier.state()["tasks"][0]["running"] == true);
+    assert!(window.query_by_label_contains("Aller à").is_none(), "closed once gone");
+
+    // A page by its name, with the arrows; Escape closes without going anywhere.
+    click(&mut window, "Rechercher");
+    window.get_by_role(Role::TextInput).type_text("para");
+    frames(&mut window);
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    assert!(window.query_by_label("Apparence").is_some(), "the settings page");
+    click(&mut window, "Rechercher");
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Aller à").is_none());
+    assert!(window.query_by_label("Apparence").is_some(), "still there");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_session_s_tab_says_its_project_and_short_title() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.start_task("Make the weapon shop", Some("Demo"), Vec::new(), None).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_all_by_label_contains("Make the weapon shop").count() >= 2, "the title: in the bar and on the tab");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_window_opens_where_it_was_left() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    {
+        let mut window = world.window();
+        frames(&mut window);
+        click(&mut window, "Mes projets");
+        click(&mut window, "Ouvrir le projet Demo");
+    }
+    assert_eq!(world.atelier.config()["settings"]["page"], "projects");
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("Nouvelle tâche ici").is_some(), "on Demo's page again");
+    click(&mut window, "Modèles 3D");
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(window.query_by_label("Tout · 0").is_some(), "on the models page");
+}

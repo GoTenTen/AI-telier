@@ -223,7 +223,39 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
-        self.title(pane).into()
+        let title = self.title(pane);
+        let project = match pane {
+            Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).and_then(|t| t.spec.task.clone())
+                .and_then(|task| self.app.state["tasks"].as_array()?.iter().find(|x| x["id"] == task.as_str())?["project"].as_str().map(str::to_owned)),
+            Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id).map(|a| a.setup.project.clone()),
+            Pane::Blender => None,
+        };
+        let mut job = egui::text::LayoutJob::default();
+        if let Some(project) = project.filter(|p| !p.is_empty()) {
+            job.append("■ ", 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: pages::badge_colour(&project).gamma_multiply(1.6), valign: Align::Center, ..Default::default() });
+        }
+        let (shown, _) = elide_plain(&title, 34);
+        job.append(&shown, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT(), valign: Align::Center, ..Default::default() });
+        job.into()
+    }
+
+    /// A session's tab closes its session (a task's waits, paused); Blender's closes its panel.
+    fn is_tab_closable(&self, tiles: &egui_tiles::Tiles<Pane>, tile_id: egui_tiles::TileId) -> bool {
+        matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(Pane::Terminal(_) | Pane::Blender)))
+    }
+
+    fn on_tab_close(&mut self, tiles: &mut egui_tiles::Tiles<Pane>, tile_id: egui_tiles::TileId) -> bool {
+        match tiles.get(tile_id) {
+            Some(egui_tiles::Tile::Pane(Pane::Terminal(id))) => self.app.atelier.close_terminal(id),
+            Some(egui_tiles::Tile::Pane(Pane::Blender)) => {
+                self.app.blender_view.texture = None;
+                let atelier = self.app.atelier.clone();
+                std::thread::spawn(move || atelier.hide_blender());
+            }
+            _ => {}
+        }
+        // Taken away with what it showed, at the next frame.
+        false
     }
 
     /// As square as can be: 4 sessions make 2 by 2.
@@ -300,6 +332,8 @@ enum Dialog {
     NewAgent { project: String, title: String, task: String },
     /// A category made for a project.
     NewCategory { project: String, name: String },
+    /// A few letters to go anywhere: a page, a project, a discussion, a model.
+    Search { text: String, chosen: usize },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
     /// Its branches are read in the background: `reading` until they come.
     NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String, reading: Option<Branches> },
@@ -746,6 +780,14 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
+/// A text cut at `count` characters with "…", and whether it was.
+fn elide_plain(text: &str, count: usize) -> (String, bool) {
+    if text.chars().count() <= count {
+        return (text.to_owned(), false);
+    }
+    (text.chars().take(count - 1).collect::<String>().trim_end().to_owned() + "…", true)
+}
+
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -923,7 +965,9 @@ impl App {
     pub fn new(atelier: Arc<Atelier>, probe: Option<Probe>) -> Self {
         let (done_tx, done_rx) = channel();
         let state = atelier.state();
-        let tab = match probe.as_ref().and_then(|p| p.tab.as_deref()) {
+        // A probe shows the page it is told; else the one left last time.
+        let kept = state["settings"]["page"].as_str().map(str::to_owned);
+        let tab = match probe.as_ref().map_or(kept.as_deref(), |p| p.tab.as_deref()) {
             Some("projects") => Tab::Projects,
             Some("models") => Tab::Models,
             Some("project") => Tab::Projects,
@@ -961,12 +1005,19 @@ impl App {
                 Dialog::Changes { ident, whose: Whose::Task, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
                                   loaded: Arc::new(Mutex::new(Some(read))), chosen: 0 }
             }
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("search") => {
+                Dialog::Search { text: std::env::var("ATELIER_PROBE_SEARCH").unwrap_or_default(), chosen: 0 }
+            }
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("new-task") => {
                 Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
             _ => Dialog::None,
         };
-        let project_open = (std::env::var("ATELIER_PROBE_TAB").as_deref() == Ok("project")).then(|| state["project"].as_str().unwrap_or("").to_owned());
+        let project_open = if probe.is_some() {
+            (std::env::var("ATELIER_PROBE_TAB").as_deref() == Ok("project")).then(|| state["project"].as_str().unwrap_or("").to_owned())
+        } else {
+            state["settings"]["page_project"].as_str().filter(|p| !p.is_empty() && tab == Tab::Projects).map(str::to_owned)
+        };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(),
@@ -1071,6 +1122,8 @@ impl App {
         self.logins_read_at = logins_read_at;
         ui.add_space(2.0);
         self.project_switch(ui);
+        ui.add_space(6.0);
+        self.search_line(ui);
         ui.add_space(10.0);
         let width = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1254,7 +1307,9 @@ impl App {
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
-        for task in self.state["tasks"].as_array().cloned().unwrap_or_default() {
+        let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
+        let paused = tasks.iter().filter(|t| t["running"] != true).count();
+        for task in tasks.into_iter().filter(|t| t["running"] == true) {
             empty = false;
             let (colour, tag) = task_state(&task, by_id(&task["terminal"]));
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
@@ -1281,7 +1336,14 @@ impl App {
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
             }
         }
-        if empty {
+        if paused > 0 {
+            let words = if paused == 1 { "1 discussion en pause".to_owned() } else { format!("{paused} discussions en pause") };
+            let link = ui.add(egui::Label::new(RichText::new(format!("{words} ›")).small().color(theme::WEAK())).sense(Sense::click()));
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Elles sont dans la page de leur projet").clicked() {
+                let current = self.current_project();
+                self.go(Tab::Projects, (!current.is_empty()).then_some(current));
+            }
+        } else if empty {
             ui.weak("Rien pour l'instant.");
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -2685,7 +2747,11 @@ impl App {
         let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
         let projects = self.project_options();
         let accounts = self.account_options();
-        egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+        let searching = matches!(dialog, Dialog::Search { .. });
+        let modal = egui::Modal::new(egui::Id::new("dialog"));
+        // The search sits high, as one expects it.
+        let modal = if searching { modal.area(egui::Modal::default_area(egui::Id::new("dialog-area")).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0))) } else { modal };
+        let shown = modal.show(ctx, |ui| {
             let wide = matches!(dialog, Dialog::Changes { .. });
             ui.set_width(if wide { (ctx.content_rect().width() - 140.0).clamp(620.0, 1300.0) } else { 620.0 });
             match &mut dialog {
@@ -2921,6 +2987,11 @@ impl App {
                         }
                     });
                 }
+                Dialog::Search { text, chosen } => {
+                    if self.search_dialog(ui, text, chosen) {
+                        keep = false;
+                    }
+                }
                 Dialog::NewCategory { project, name } => {
                     ui.heading("Nouvelle catégorie");
                     ui.weak(format!("Pour ranger « {project} » et les projets du même genre : Jeux, Sites, Outils, Musique…"));
@@ -3046,6 +3117,9 @@ impl App {
                 ui.colored_label(BAD, &self.notice);
             }
         });
+        if searching && shown.should_close() {
+            keep = false;
+        }
         if keep {
             self.dialog = dialog;
         } else {
