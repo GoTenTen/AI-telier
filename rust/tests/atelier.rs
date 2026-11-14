@@ -1778,3 +1778,41 @@ fn a_tasks_agent_is_left_for_its_task_to_merge() {
     assert!(world.atelier.agent(ident).is_ok());
     assert!(!world.repo.join("made.txt").exists());
 }
+
+#[test]
+fn the_chief_tidies_up_the_sessions_it_started() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let chief = world.mcp(None);
+    let started = chief.run_tool("start_subagent", &json!({"task": "Write the shop", "project": "Demo"}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    let branch = started["branch"].as_str().unwrap().to_owned();
+    world.wait_cli_runs(1);
+    let task = |world: &World| world.atelier.state()["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id.as_str()).cloned();
+    assert!(task(&world).unwrap()["terminal"].is_string(), "its session is open");
+
+    // Closed: its session goes, the task stays, paused, to resume.
+    let closed = chief.run_tool("close_task", &json!({"id": id}));
+    assert_eq!(closed["closed"], true, "{closed}");
+    assert!(task(&world).unwrap()["terminal"].is_null());
+    assert!(world.atelier.terminals().is_empty());
+
+    // Removed: refused while its copy has work not committed.
+    let saved: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+    let folder = PathBuf::from(saved.as_array().unwrap().iter().find(|t| t["id"] == id.as_str()).unwrap()["folder"].as_str().unwrap());
+    fs::write(folder.join("shop.lua"), "return {}").unwrap();
+    let refused = chief.run_tool("remove_task", &json!({"id": id}));
+    assert!(refused["error"].as_str().unwrap().contains("not committed"), "{refused}");
+    assert!(task(&world).is_some() && folder.is_dir(), "nothing lost");
+
+    // Committed, it goes: its copy too, its branch and commit stay.
+    git(&["add", "-A"], &folder).unwrap();
+    git(&["commit", "-q", "-m", "Add the shop"], &folder).unwrap();
+    let removed = chief.run_tool("remove_task", &json!({"id": id}));
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert!(task(&world).is_none(), "off the list");
+    assert!(!folder.exists(), "its copy is gone");
+    assert!(branches(&world.repo).contains(&branch), "its branch stays");
+    assert_eq!(git(&["log", "-1", "--format=%s", &branch], &world.repo).unwrap().trim(), "Add the shop");
+    assert!(chief.run_tool("remove_task", &json!({"id": id}))["error"].is_string(), "only once");
+}

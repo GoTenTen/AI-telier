@@ -1924,6 +1924,38 @@ impl Atelier {
     }
 
     pub fn discard_task(&self, ident: &str) -> Answer<()> {
+        self.drop_task(ident, false)
+    }
+
+    /// Closes a task's session (a mission's, a sub agent's): it shows paused, and
+    /// its copy, branch and conversation stay, to resume it later.
+    pub fn close_task(&self, ident: &str) -> Answer {
+        let task = self.tasks.lock().unwrap().iter().find(|t| t["id"] == ident).cloned().ok_or(Problem::NotFound)?;
+        if let Some(terminal) = task["terminal"].as_str() {
+            self.close_terminal(terminal);
+        }
+        self.wake();
+        Ok(json!({"id": ident, "closed": true, "note": "its session is closed; its copy, branch and conversation stay: the user can resume it from the Ai-telier"}))
+    }
+
+    /// Takes a task off the Ai-telier for good: its session, its copy, its local
+    /// agents. Its branch stays, with its commits. Refused while its copy holds
+    /// changes not committed, which would be lost.
+    pub fn remove_task(&self, ident: &str) -> Answer {
+        let task = self.tasks.lock().unwrap().iter().find(|t| t["id"] == ident).cloned().ok_or(Problem::NotFound)?;
+        let folder = Path::new(task["folder"].as_str().unwrap_or(""));
+        if folder.is_dir() {
+            let changes = git(&["status", "--porcelain"], folder).map_err(Problem::Bad)?;
+            if !changes.trim().is_empty() {
+                return bad(format!("its copy has {} file(s) changed and not committed: commit them on its branch first (tell_mission), or leave it", changes.lines().count()));
+            }
+        }
+        self.drop_task(ident, true)?;
+        self.wake();
+        Ok(json!({"id": ident, "removed": true, "branch": task["branch"], "note": "its session and copy are gone; its branch stays, with its commits"}))
+    }
+
+    fn drop_task(&self, ident: &str, keep_branch: bool) -> Answer<()> {
         let task = {
             let mut tasks = self.tasks.lock().unwrap();
             let at = tasks.iter().position(|t| t["id"] == ident).ok_or(Problem::NotFound)?;
@@ -1947,7 +1979,8 @@ impl Atelier {
         let _ = fs::remove_file(self.paths.data.join("prompts").join(format!("{ident}.md")));
         let repo = self.project_path(task["project"].as_str().unwrap_or(""));
         remove_copy(&repo, Path::new(task["folder"].as_str().unwrap_or("")));
-        if let Some(branch) = task["branch"].as_str() {
+        if let Some(branch) = task["branch"].as_str()
+            && !keep_branch {
             let _ = git(&["branch", "-D", branch], &repo);
         }
         let _ = fs::remove_dir_all(self.images_folder(ident));
@@ -2471,6 +2504,8 @@ impl Atelier {
             ("GET", ["api", "agent", id, "status"]) => self.agent_status(id),
             ("GET", ["api", "agent", id, "diff"]) => self.agent_diff(id).map(|diff| json!({"diff": diff})),
             ("GET", ["api", "task", id, "diff"]) => self.task_diff(id).map(|diff| json!({"diff": diff})),
+            ("POST", ["api", "task", id, "close"]) => self.close_task(id),
+            ("POST", ["api", "task", id, "remove"]) => self.remove_task(id),
             ("POST", ["api", "tasks"]) => self.start_task(&text("task").unwrap_or_default(), text("project").as_deref(), Vec::new(), None),
             ("POST", ["api", "agents"]) => self
                 .spawn(&text("task").unwrap_or_default(), text("project").as_deref(), text("parent").as_deref(), text("title").as_deref())

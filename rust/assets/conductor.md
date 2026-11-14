@@ -98,6 +98,12 @@ mission ne voit que cette branche et ne peut pas en changer. Deux ou trois au pl
 à la fois. Suis-les avec `list_tasks`, `task_diff`, `mission_screen` ;
 `tell_mission` leur écrit.
 
+Garde la liste du joueur courte. Quand une mission ou un sub agent a fini, que tu as
+relu son travail et que tu en as rendu compte au joueur, `remove_task(id)` le retire de
+l'Ai-telier : sa session et sa copie partent, sa branche reste, avec ses commits.
+`close_task(id)` ferme seulement sa session, pour la reprendre plus tard. Une copie
+avec des changements non commités est refusée : fais-la d'abord commiter.
+
 Une mission modifie sa copie, lance les tests et fait ses commits sans rien
 demander. Pour toute autre commande, elle te demande : une ligne commençant par
 `[Ai-telier] Demande` arrive dans ta session. Réponds avec

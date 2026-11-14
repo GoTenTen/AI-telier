@@ -173,6 +173,19 @@ qu'une fenêtre ouverte par l'Ai-telier tourne. Ce que dit la fenêtre va dans
 `~/.atelier/app/blender/window.log`, et la carte dit quand elle a été fermée
 avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
 
+**Titres longs coupés proprement** (branche `claude/tidy-sessions`). Un titre
+trop long sortait de sa carte (liste « En cours », choix du « Chef »). Il est
+coupé à la place qu'il a, avec « … », dans les listes, les listes de choix et les
+boutons larges ; la souris posée dessus 1,2 s sans bouger le montre en entier, en
+grand (`elide`, `whole_on_rest` dans `ui.rs`).
+
+**Le chef range la liste** (même branche). La liste des sessions s'allongeait sans
+fin. Le chef a `close_task` (ferme la session d'une mission ou d'un sub agent :
+elle reste en pause, à reprendre) et `remove_task` (la retire pour de bon : sa
+session et sa copie partent, sa branche reste avec ses commits ; refusé tant que
+la copie a des changements non commités). Ses consignes lui disent de le faire
+une fois le travail relu et rapporté au joueur.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
@@ -202,20 +215,14 @@ avant d'être reliée. « Ouvrir dans Blender » confirmé par le joueur.
    qu'on parlait, mais Whisper tournait sans arrêt sur la carte graphique.
    Retirée le 2026-11-10 (le texte arrive à la fin) ; le code est dans
    l'historique de git (`dictation_preview`, `transcribe_quickly`).
-5. Textes trop longs dans les boutons et les choix (demandé par le joueur le
-   2026-11-13) : le titre d'une session dans « Chef » (Super agents) dépasse
-   de sa carte. Couper au bout de la place qu'il y a, finir par « … », pour
-   un bouton bien fermé ; et après 1 à 2 s de souris dessus sans cliquer,
-   montrer le titre entier, en grand. Le faire partout, pas seulement là
-   (un seul outil partagé pour les boutons et les listes de choix).
-6. Le micro dans « Nouvelle tâche » (demandé par le joueur le 2026-11-13) :
+5. Le micro dans « Nouvelle tâche » (demandé par le joueur le 2026-11-13) :
    pouvoir dicter la consigne au lieu de la taper, comme dans les sessions.
    Reprendre la même dictée (Whisper, texte posé dans la zone sans rien
    lancer, pour pouvoir le relire) avec le même bouton micro. Sans doute
    aussi dans « Nouvelle mission » et « Nouvel agent », qui ont la même zone.
-7. Ménage des branches distantes déjà fusionnées ou abandonnées :
+6. Ménage des branches distantes déjà fusionnées ou abandonnées :
    `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
    `claude/blender`, `claude/blender-view` (demander avant de supprimer).
-8. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
+7. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
    `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
    à entretenir.

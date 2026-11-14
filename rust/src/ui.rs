@@ -631,6 +631,42 @@ enum Look {
 }
 
 /// A button with an icon before its words. Without `width`, as wide as its words.
+/// How long the pointer rests on a text cut short before it shows whole, in seconds.
+const REST: f32 = 1.2;
+
+/// A text cut with "…" to fit `room`, and whether it had to be.
+fn elide(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> (String, bool) {
+    let width = |shown: &str| ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), theme::TEXT).size().x;
+    if width(text) <= room {
+        return (text.to_owned(), false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut low, mut high) = (0, chars.len());
+    // The most characters that fit with the "…".
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        let shown: String = chars[..middle].iter().collect::<String>().trim_end().to_owned() + "…";
+        if width(&shown) <= room { low = middle } else { high = middle - 1 }
+    }
+    (chars[..low].iter().collect::<String>().trim_end().to_owned() + "…", true)
+}
+
+/// The whole of a text cut short, in big, once the pointer has rested on it a moment.
+fn whole_on_rest(response: &egui::Response, text: &str) {
+    if !response.hovered() {
+        return;
+    }
+    let rested = response.ctx.input(|i| i.pointer.time_since_last_movement());
+    if rested >= REST {
+        response.show_tooltip_ui(|ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new(text).size(17.0).color(theme::TEXT));
+        });
+    } else {
+        response.ctx.request_repaint_after(std::time::Duration::from_secs_f32(REST - rested + 0.05));
+    }
+}
+
 fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, width: Option<f32>) -> egui::Response {
     let icon_font = icon.and(theme::icon_font(15.0));
     let lead = if icon_font.is_some() { 24.0 } else { 0.0 };
@@ -640,6 +676,11 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    // In a button of a set width, words too long are cut, and shown whole when the pointer rests.
+    let (shown, cut) = elide(ui, label, &font, (size.x - lead - 24.0).max(10.0));
+    if cut {
+        whole_on_rest(&response, label);
+    }
     if ui.is_rect_visible(rect) {
         let (hovered, held) = (response.hovered() && enabled, response.is_pointer_button_down_on() && enabled);
         let (fill, ink) = match look {
@@ -658,7 +699,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         if let (Some(icon), Some(icon_font)) = (icon, icon_font) {
             painter.text(egui::pos2(start + 8.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, icon_font, ink);
         }
-        painter.text(egui::pos2(start + lead, rect.center().y), egui::Align2::LEFT_CENTER, label, font, ink);
+        painter.text(egui::pos2(start + lead, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, ink);
     }
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
@@ -814,13 +855,21 @@ fn labelled<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
 fn pick(ui: &mut egui::Ui, id: &str, value: &str, options: &[(String, String)]) -> Option<String> {
     let shown = options.iter().find(|o| o.0 == value).map(|o| o.1.clone()).unwrap_or_else(|| value.to_owned());
     let mut chosen = None;
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width((ui.available_width() - 4.0).clamp(60.0, 190.0)).show_ui(ui, |ui| {
+    let width = (ui.available_width() - 4.0).clamp(60.0, 190.0);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    // The arrow and the margins take about 30 points.
+    let (cut, was_cut) = elide(ui, &shown, &font, width - 30.0);
+    let picked = egui::ComboBox::from_id_salt(id).selected_text(cut).width(width).truncate().show_ui(ui, |ui| {
+        ui.set_max_width(420.0);
         for (key, label) in options {
-            if ui.selectable_label(key == value, label).clicked() {
+            if ui.add(egui::Button::selectable(key == value, label).truncate()).on_hover_text(label).clicked() {
                 chosen = Some(key.clone());
             }
         }
     });
+    if was_cut {
+        whole_on_rest(&picked.response, &shown);
+    }
     chosen
 }
 
@@ -1183,8 +1232,19 @@ impl App {
     fn row(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> bool {
         let response = ui.horizontal(|ui| {
             dot(ui, colour);
-            ui.add(egui::Label::new(name).truncate().sense(Sense::click())).clicked()
-                | ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click())).clicked()
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tagged = ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click())).clicked();
+                let named = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let (shown, cut) = elide(ui, name, &font, ui.available_width());
+                    let label = ui.add(egui::Label::new(shown).selectable(false).sense(Sense::click()));
+                    if cut {
+                        whole_on_rest(&label, name);
+                    }
+                    label.clicked()
+                }).inner;
+                tagged | named
+            }).inner
         });
         response.inner
     }

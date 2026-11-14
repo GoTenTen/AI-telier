@@ -1931,3 +1931,30 @@ fn a_window_closed_before_linking_is_said() {
     click(&mut window, "C'est fait");
     close_blender(&world);
 }
+
+#[test]
+fn long_titles_are_cut_in_the_side_panel_and_shown_whole_on_rest() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let long = "Dans une autre discussion, dans la branche des décors, refaire tout le village";
+    world.atelier.start_task(long, Some("Demo"), Vec::new(), None).unwrap();
+    let title = world.atelier.state()["tasks"][0]["title"].as_str().unwrap().to_owned();
+    let mut window = world.window();
+    let in_side = |w: &Harness<'_, App>| w.query_all_by_label_contains("Dans une autre").filter(|n| n.rect().left() < 300.0).map(|n| n.rect()).collect::<Vec<_>>();
+    wait_for(&mut window, "the task in the list", |w| !in_side(w).is_empty());
+    // Cut to its room, with "…", inside the side panel: no node there carries the whole title.
+    let place = in_side(&window)[0];
+    assert!(place.right() <= 300.0, "inside the panel: {place:?}");
+    let whole_before = window.query_all_by_label(&title).count();
+    assert!(window.query_all_by_label(&title).all(|n| n.rect().left() >= 300.0), "the whole title only outside the panel");
+
+    // Resting on it shows it whole.
+    window.event(egui::Event::PointerMoved(place.center()));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1600) {
+        window.step();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    frames(&mut window);
+    assert!(window.query_all_by_label(&title).count() > whole_before, "shown whole: {title}");
+}

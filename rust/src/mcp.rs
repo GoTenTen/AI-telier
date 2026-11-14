@@ -18,7 +18,7 @@ pub const AGENT_TOOLS: [&str; 7] =
     ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
 /// What a chief has, besides the local agents.
-pub const CHIEF_TOOLS: [&str; 9] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request"];
+pub const CHIEF_TOOLS: [&str; 11] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task"];
 /// Blender's, for every session: the add-on in the open Blender answers them directly.
 pub const BLENDER_TOOLS: [&str; 4] = ["blender_scene", "blender_object", "blender_run", "blender_look"];
 /// The Blender tools that only look, used without being asked. A script (blender_run)
@@ -63,6 +63,12 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "list_tasks", "description": "Every task: id, task, branch, running or paused, commits and uncommitted changes.",
                "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "task_diff", "description": "A task's commits and changes since it started.", "inputSchema": id_only()}),
+        json!({"name": "close_task",
+               "description": "Close the session of a task, super agent or Claude sub agent that is done or no longer needed: its panel closes, and it shows paused in the Ai-telier. Its copy, branch and conversation stay; the user can resume it.",
+               "inputSchema": id_only()}),
+        json!({"name": "remove_task",
+               "description": "Take a task, super agent or Claude sub agent off the Ai-telier for good, so the list stays short: its session, its working copy and its local agents go. Its branch stays, with its commits. Refused while its copy has changes not committed. Use it once its work is reviewed and reported to the user (or merged), or thrown away.",
+               "inputSchema": id_only()}),
         json!({"name": "wait_agent",
                "description": "Wait for an agent to stop, whatever the reason: returns the moment it is done, failed or stopped, with its status, summary and last log lines. If it is still working after `minutes`, it says so: call again. Use this to wait for an agent; never wait for a commit on its branch, which a failed agent never makes.",
                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"},
@@ -247,6 +253,8 @@ impl Mcp {
                 state.get("tasks").cloned().unwrap_or(state)
             }
             "task_diff" => self.call(&format!("/api/task/{id}/diff"), None),
+            "close_task" => self.call(&format!("/api/task/{id}/close"), Some(json!({}))),
+            "remove_task" => self.call(&format!("/api/task/{id}/remove"), Some(json!({}))),
             "wait_agent" => self.wait_agent(id, args.get("minutes"), WAIT_POLL, &now,
                                             &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
             "list_agents" => {
