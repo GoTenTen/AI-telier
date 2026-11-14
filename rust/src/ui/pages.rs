@@ -1,0 +1,607 @@
+//! The side bar's places, and the pages that take the middle of the window:
+//! the projects, sorted in categories, and the library of 3D models.
+
+use std::collections::HashMap;
+
+use super::*;
+
+/// The places of the side bar, in order: the page, its name, its icon, and the
+/// small heading over it, if one starts there.
+const PLACES: [(Tab, &str, char, Option<&str>); 6] = [
+    (Tab::Work, "Travail", icon::TASK, None),
+    (Tab::Projects, "Mes projets", icon::FOLDER, None),
+    (Tab::Models, "Modèles 3D", icon::CUBE, Some("CRÉER")),
+    (Tab::Links, "Connexions", icon::LINK, Some("OUTILS")),
+    (Tab::Model, "Modèle local", icon::ROBOT, None),
+    (Tab::Settings, "Paramètres", icon::SETTINGS, None),
+];
+
+/// How the library of models is read and shown.
+#[derive(Default)]
+pub(super) struct Library {
+    /// Every project's models, as last read in the background, and their pictures.
+    shared: Arc<Mutex<Shelf>>,
+    reading: Arc<AtomicBool>,
+    read_at: Option<Instant>,
+    /// All projects' models, or the chosen project's.
+    pub all: bool,
+    pub search: String,
+    pub by_name: bool,
+    /// The model shown on the right: its project and name.
+    pub chosen: Option<(String, String)>,
+    pictures: HashMap<String, (f64, egui::TextureHandle)>,
+}
+
+#[derive(Default)]
+struct Shelf {
+    models: Vec<Value>,
+    /// The pictures read from their files: path → (updated, width, height, pixels).
+    pictures: HashMap<String, (f64, u32, u32, Vec<u8>)>,
+}
+
+impl Library {
+    /// Reads every project's models again, at most every 3 seconds, out of the frame.
+    fn read(&mut self, atelier: &Arc<Atelier>, ctx: &egui::Context) {
+        if self.read_at.is_some_and(|at| at.elapsed().as_secs() < 3) || self.reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.read_at = Some(Instant::now());
+        let (atelier, shared, reading, ctx) = (atelier.clone(), self.shared.clone(), self.reading.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let models = atelier.models(None).map(|v| v["models"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+            let known: HashMap<String, f64> = shared.lock().unwrap().pictures.iter().map(|(k, v)| (k.clone(), v.0)).collect();
+            let mut fresh = Vec::new();
+            for model in &models {
+                let (Some(path), updated) = (model["preview"].as_str(), model["updated"].as_f64().unwrap_or(0.0)) else { continue };
+                if known.get(path) == Some(&updated) {
+                    continue;
+                }
+                if let Some((width, height, pixels)) = std::fs::read(path).ok().and_then(|bytes| crate::blender::rgba(&bytes).ok()) {
+                    fresh.push((path.to_owned(), (updated, width, height, pixels)));
+                }
+            }
+            {
+                let mut shelf = shared.lock().unwrap();
+                shelf.models = models;
+                shelf.pictures.extend(fresh);
+            }
+            reading.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+    }
+
+    fn models(&self) -> Vec<Value> {
+        self.shared.lock().unwrap().models.clone()
+    }
+
+    /// A model's picture, ready to draw once read.
+    fn picture(&mut self, ctx: &egui::Context, model: &Value) -> Option<egui::TextureHandle> {
+        let path = model["preview"].as_str()?;
+        let updated = model["updated"].as_f64().unwrap_or(0.0);
+        if let Some((at, texture)) = self.pictures.get(path)
+            && *at == updated {
+            return Some(texture.clone());
+        }
+        let shelf = self.shared.lock().unwrap();
+        let (at, width, height, pixels) = shelf.pictures.get(path)?;
+        let image = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], pixels);
+        let texture = ctx.load_texture(format!("model:{path}"), image, egui::TextureOptions::LINEAR);
+        self.pictures.insert(path.to_owned(), (*at, texture.clone()));
+        Some(texture)
+    }
+}
+
+/// The colour of a name's badge: always the same for the same name.
+fn badge_colour(name: &str) -> Color32 {
+    const COLOURS: [(u8, u8, u8); 6] = [(59, 74, 138), (90, 59, 110), (47, 90, 82), (110, 72, 44), (44, 84, 112), (98, 52, 70)];
+    let sum: u32 = name.chars().map(|c| c as u32).sum();
+    let (r, g, b) = COLOURS[sum as usize % COLOURS.len()];
+    Color32::from_rgb(r, g, b)
+}
+
+/// A square with a name's first letter.
+fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
+    painter.rect_filled(rect, 6.0, badge_colour(name));
+    let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(rect.height() * 0.55), Color32::WHITE);
+}
+
+/// A page's title and what it is for, painted: the side bar has the same words.
+fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 46.0), Sense::hover());
+    ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(22.0), theme::TEXT);
+    ui.painter().text(rect.left_top() + vec2(0.0, 30.0), egui::Align2::LEFT_TOP, words, egui::FontId::proportional(12.5), theme::WEAK);
+}
+
+/// A small rounded choice, lit when chosen.
+fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size().x + 22.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
+    let fill = if chosen { theme::ACCENT.gamma_multiply(0.28) } else if response.hovered() { theme::HOVER } else { theme::IDLE };
+    ui.painter().rect_filled(rect, 13.0, fill);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { Color32::WHITE } else { theme::TEXT });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small grey box of information.
+fn fact(ui: &mut egui::Ui, text: &str) {
+    // Measured first: a row of them goes to the line as a whole box, never past the edge.
+    let font = egui::FontId::proportional(11.5);
+    let (shown, _) = elide(ui, text, &font, ui.max_rect().width() - 12.0);
+    let galley = ui.painter().layout_no_wrap(shown, font, theme::WEAK);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(12.0, 6.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    ui.painter().rect_filled(rect, 5.0, theme::IDLE);
+    ui.painter().galley(rect.min + vec2(6.0, 3.0), galley, theme::WEAK);
+}
+
+/// "14 nov.", or the hour for today.
+fn day_of(seconds: f64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let ago = (now - seconds).max(0.0);
+    if ago < 60.0 {
+        return "à l'instant".to_owned();
+    }
+    if ago < 3600.0 {
+        return format!("il y a {} min", (ago / 60.0) as u64);
+    }
+    if ago < 86400.0 {
+        return format!("il y a {} h", (ago / 3600.0) as u64);
+    }
+    format!("il y a {} j", (ago / 86400.0) as u64)
+}
+
+/// Opens a folder in the Explorer, for the player.
+fn open_folder(path: &str) {
+    let _ = std::process::Command::new("explorer").arg(path.replace('/', "\\")).spawn();
+}
+
+impl App {
+    /// The project in use, and a list to choose another.
+    pub(super) fn project_switch(&mut self, ui: &mut egui::Ui) {
+        let current = self.current_project();
+        let projects = self.state["project_list"].as_array().cloned().unwrap_or_default();
+        let category = projects.iter().find(|p| p["name"] == current.as_str()).and_then(|p| p["category"].as_str()).unwrap_or("").to_owned();
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+        let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Projet : {label}")));
+        let painter = ui.painter();
+        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER } else { theme::IDLE }, egui::Stroke::NONE, egui::StrokeKind::Inside);
+        let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
+        badge(painter, square, if current.is_empty() { "?" } else { &current });
+        let room = rect.width() - 74.0;
+        let (name, _) = elide(ui, &label, &theme::bold(14.0), room);
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, name, theme::bold(14.0), theme::TEXT);
+        let under = if category.is_empty() { "Choisir un projet".to_owned() } else { category };
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK);
+        painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, "▾", egui::FontId::proportional(13.0), theme::WEAK);
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        egui::Popup::menu(&response).width(rect.width()).show(|ui| {
+            let categories: Vec<String> = self.state["categories"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+            for category in &categories {
+                let inside: Vec<&Value> = projects.iter().filter(|p| p["category"] == category.as_str()).collect();
+                if inside.is_empty() {
+                    continue;
+                }
+                ui.label(RichText::new(category).small().color(theme::WEAK));
+                for project in inside {
+                    let name = project["name"].as_str().unwrap_or("");
+                    if ui.add(egui::Button::selectable(name == current, name).truncate()).clicked() && name != current {
+                        self.setting("project", name);
+                        self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                    }
+                }
+            }
+            ui.separator();
+            if ui.button("Tous mes projets…").clicked() {
+                self.tab = Tab::Projects;
+            }
+        });
+    }
+
+    /// The places of the side bar, one under the other.
+    pub(super) fn nav(&mut self, ui: &mut egui::Ui) {
+        let waiting = self.waiting.len();
+        let sessions = self.state["terminals"].as_array().map_or(0, |t| t.iter().filter(|t| t["kind"] != "login").count())
+            + self.state["agents"].as_array().map_or(0, |a| a.iter().filter(|a| a["status"] == "running" || a["status"] == "queued").count());
+        let current = self.current_project();
+        let models = self.library.models().iter().filter(|m| m["project"] == current.as_str()).count();
+        for (tab, label, glyph, heading) in PLACES {
+            if let Some(heading) = heading {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                ui.painter().text(egui::pos2(rect.left() + 10.0, rect.bottom() - 3.0), egui::Align2::LEFT_BOTTOM, heading, egui::FontId::proportional(10.5), theme::WEAK.gamma_multiply(0.8));
+            }
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            let chosen = self.tab == tab;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
+            let painter = ui.painter();
+            if chosen {
+                painter.rect_filled(rect, 7.0, theme::ACCENT.gamma_multiply(0.22));
+            } else if response.hovered() {
+                painter.rect_filled(rect, 7.0, theme::IDLE);
+            }
+            let ink = if chosen { Color32::WHITE } else if response.hovered() { theme::TEXT } else { theme::TEXT.gamma_multiply(0.85) };
+            if let Some(font) = theme::icon_font(15.0) {
+                painter.text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, font, if chosen { theme::ACCENT } else { theme::WEAK });
+            }
+            painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), ink);
+            let (count, colour) = match tab {
+                Tab::Work if waiting > 0 => (format!("{waiting} attend{}", if waiting > 1 { "ent" } else { "" }), WAIT),
+                Tab::Work if sessions > 0 => (sessions.to_string(), theme::WEAK),
+                Tab::Models if models > 0 => (models.to_string(), theme::WEAK),
+                _ => (String::new(), theme::WEAK),
+            };
+            painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(11.5), colour);
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.tab = tab;
+                self.logins_read_at = None;
+            }
+        }
+    }
+
+    /// A page of the side bar in the middle of the window, in a column of cards.
+    pub(super) fn column_page(&mut self, ui: &mut egui::Ui) {
+        let (title, words) = match self.tab {
+            Tab::Links => ("Connexions", "Roblox Studio, GitHub, Blender et tes comptes, pour le projet choisi."),
+            Tab::Model => ("Modèle local", "Le modèle qui tourne sur ta carte graphique, pour les agents locaux gratuits."),
+            _ => ("Paramètres", "Les sons, les super agents et le reste."),
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let width = ui.available_width().min(620.0);
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - width) / 2.0).max(10.0));
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    page_head(ui, title, words);
+                    ui.add_space(6.0);
+                    match self.tab {
+                        Tab::Links => self.links_tab(ui),
+                        Tab::Model => self.model_tab(ui),
+                        _ => self.settings_tab(ui),
+                    }
+                });
+            });
+        });
+    }
+
+    /// Every project, as cards sorted by category; the chosen one in detail under them.
+    pub(super) fn projects_page(&mut self, ui: &mut egui::Ui) {
+        self.library.read(&self.atelier, ui.ctx());
+        self.read_project_views(ui.ctx());
+        let current = self.current_project();
+        let projects = self.state["project_list"].as_array().cloned().unwrap_or_default();
+        let categories: Vec<String> = self.state["categories"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+        let models = self.library.models();
+        let views = self.project_views.lock().unwrap().clone();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 8 }).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        page_head(ui, "Mes projets", "Le projet actif est celui du haut de la barre : les tâches, les agents et Blender travaillent sur lui.");
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if icon_button(ui, Some(icon::FOLDER_ADD), "Ajouter un dossier", Look::Main, None).clicked() {
+                                self.dialog = Dialog::AddProject { path: String::new(), name: String::new(), named: false, test: String::new(), roblox: false };
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    // The categories that hold something, to see only them.
+                    ui.horizontal_wrapped(|ui| {
+                        if chip(ui, &format!("Tous · {}", projects.len()), self.project_filter.is_empty()).clicked() {
+                            self.project_filter.clear();
+                        }
+                        for category in &categories {
+                            let count = projects.iter().filter(|p| p["category"] == category.as_str()).count();
+                            if count == 0 && self.project_filter != *category {
+                                continue;
+                            }
+                            if chip(ui, &format!("{category} · {count}"), self.project_filter == *category).clicked() {
+                                self.project_filter = category.clone();
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                    let shown: Vec<&Value> = projects.iter().filter(|p| self.project_filter.is_empty() || p["category"] == self.project_filter.as_str()).collect();
+                    if projects.is_empty() {
+                        ui.label(RichText::new("Aucun projet pour l'instant : ajoute le dossier d'un jeu, d'un site ou d'un outil.").color(theme::WEAK));
+                    }
+                    let gap = 12.0;
+                    let columns = ((ui.available_width() + gap) / (290.0 + gap)).floor().max(1.0) as usize;
+                    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+                    for row in shown.chunks(columns) {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for project in row {
+                                let name = project["name"].as_str().unwrap_or("").to_owned();
+                                let view = views.get(&name).cloned().unwrap_or(Value::Null);
+                                let count = models.iter().filter(|m| m["project"] == name.as_str()).count();
+                                ui.allocate_ui_with_layout(vec2(width, 10.0), Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(width);
+                                    self.project_card(ui, project, &view, count, &categories, name == current);
+                                });
+                            }
+                        });
+                        ui.add_space(gap);
+                    }
+                    if !current.is_empty() {
+                        ui.add_space(6.0);
+                        ui.allocate_ui_with_layout(vec2(ui.available_width().min(560.0), 10.0), Layout::top_down(Align::Min), |ui| self.projects_tab(ui));
+                    }
+                });
+            });
+        });
+    }
+
+    /// Reads every project's branch and changes, out of the frame, every 5 seconds.
+    fn read_project_views(&mut self, ctx: &egui::Context) {
+        if self.project_views_read.is_some_and(|at| at.elapsed().as_secs() < 5) || self.project_views_reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.project_views_read = Some(Instant::now());
+        let names: Vec<String> = self.state["project_list"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect();
+        let (atelier, views, reading, ctx) = (self.atelier.clone(), self.project_views.clone(), self.project_views_reading.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            for name in names {
+                if let Ok(view) = atelier.project_view(&name) {
+                    views.lock().unwrap().insert(name, view);
+                }
+            }
+            reading.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+    }
+
+    fn project_card(&mut self, ui: &mut egui::Ui, project: &Value, view: &Value, models: usize, categories: &[String], active: bool) {
+        let name = project["name"].as_str().unwrap_or("").to_owned();
+        let path = project["path"].as_str().unwrap_or("").to_owned();
+        let category = project["category"].as_str().unwrap_or("").to_owned();
+        let stroke = if active { theme::ACCENT.gamma_multiply(0.8) } else { theme::EDGE };
+        egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (square, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                badge(ui.painter(), square, &name);
+                let font = theme::bold(14.5);
+                let (shown, cut) = elide(ui, &name, &font, (ui.available_width() - 130.0).max(40.0));
+                let label = ui.add(egui::Label::new(RichText::new(shown).font(font).color(theme::TEXT)).selectable(false));
+                if cut {
+                    whole_on_rest(&label, &name);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut options: Vec<(String, String)> = categories.iter().map(|c| (c.clone(), c.clone())).collect();
+                    options.push(("+".to_owned(), "Nouvelle catégorie…".to_owned()));
+                    ui.allocate_ui_with_layout(vec2(118.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                        if let Some(chosen) = pick(ui, &format!("category-{name}"), &category, &options) {
+                            if chosen == "+" {
+                                self.dialog = Dialog::NewCategory { project: name.clone(), name: String::new() };
+                            } else if let Err(problem) = self.atelier.set_project_category(&name, &chosen) {
+                                self.notice = problem.to_string();
+                            }
+                        }
+                    });
+                });
+            });
+            let font = egui::FontId::proportional(11.5);
+            let (shown, _) = elide(ui, &path, &font, ui.available_width());
+            ui.label(RichText::new(shown).font(font).color(theme::WEAK)).on_hover_text(&path);
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                match view["branch"].as_str() {
+                    Some("") => fact(ui, "pas sous git"),
+                    Some(branch) => {
+                        let changes = view["changes"].as_i64().unwrap_or(0);
+                        fact(ui, &if changes > 0 { format!("{branch} · {changes} modif.") } else { format!("{branch} · propre") });
+                    }
+                    None => fact(ui, "…"),
+                }
+                let tests = view["tests"]["state"].as_str().unwrap_or("");
+                if !tests.is_empty() {
+                    fact(ui, match tests { "passed" => "Tests ok", "failed" => "Tests en échec", _ => "Tests en cours" });
+                }
+                let sessions = self.state["tasks"].as_array().map_or(0, |t| t.iter().filter(|t| t["project"] == name.as_str() && t["running"] == true).count());
+                fact(ui, &match sessions { 0 => "aucune session".to_owned(), 1 => "1 session".to_owned(), n => format!("{n} sessions") });
+                fact(ui, &match models { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if active {
+                    ui.add_enabled(false, egui::Button::new("Actif"));
+                } else if ui.button("Rendre actif").clicked() {
+                    self.setting("project", &name);
+                    self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                }
+                if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                    open_folder(&path);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Retirer").on_hover_text("Le retire de l'Ai-telier ; son dossier n'est pas touché").clicked() {
+                        let target = name.clone();
+                        self.dialog = Dialog::Confirm {
+                            text: format!("Retirer « {name} » de l'Ai-telier ? Son dossier n'est pas touché."),
+                            yes: Box::new(move |atelier| atelier.remove_project(&target).map_err(|p| p.to_string())),
+                        };
+                    }
+                });
+            });
+        });
+    }
+
+    /// Every model Claude made: of the project in use or of all, as pictures; the
+    /// chosen one bigger on the right.
+    pub(super) fn models_page(&mut self, ui: &mut egui::Ui) {
+        self.library.read(&self.atelier, ui.ctx());
+        let current = self.current_project();
+        let every = self.library.models();
+        let here = every.iter().filter(|m| m["project"] == current.as_str()).count();
+        let search = self.library.search.trim().to_lowercase();
+        let mut shown: Vec<Value> = every.iter().filter(|m| self.library.all || m["project"] == current.as_str())
+            .filter(|m| search.is_empty() || m["title"].as_str().unwrap_or("").to_lowercase().contains(&search) || m["name"].as_str().unwrap_or("").contains(&search))
+            .cloned().collect();
+        if self.library.by_name {
+            shown.sort_by_key(|m| m["title"].as_str().unwrap_or("").to_lowercase());
+        }
+        let chosen = self.library.chosen.clone()
+            .and_then(|(project, name)| shown.iter().find(|m| m["project"] == project.as_str() && m["name"] == name.as_str()).cloned())
+            .or_else(|| shown.first().cloned());
+        egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 8 }).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    page_head(ui, "Modèles 3D", "Ce que Claude a modélisé dans Blender, rangé dans art/3d de chaque projet, avec son FBX pour Roblox Studio.");
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if icon_button(ui, Some(icon::CUBE), "Panneau Blender", Look::Plain, None).on_hover_text("Ouvre la scène de Blender à côté des sessions").clicked() {
+                            self.show_blender();
+                            self.tab = Tab::Work;
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let label = if current.is_empty() { "Ce projet".to_owned() } else { current.clone() };
+                    if chip(ui, &format!("{label} · {here}"), !self.library.all).clicked() {
+                        self.library.all = false;
+                    }
+                    if chip(ui, &format!("Tout · {}", every.len()), self.library.all).clicked() {
+                        self.library.all = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let order = if self.library.by_name { "Par nom" } else { "Récents" };
+                        if chip(ui, order, false).on_hover_text("Changer l'ordre").clicked() {
+                            self.library.by_name = !self.library.by_name;
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("Chercher un modèle").desired_width(180.0));
+                    });
+                });
+                ui.add_space(10.0);
+                if shown.is_empty() {
+                    let words = if every.is_empty() {
+                        "Aucun modèle pour l'instant. Demande à Claude un objet, une arme ou un décor en 3D : il le rangera ici."
+                    } else {
+                        "Aucun modèle ici : choisis « Tout », ou cherche autre chose."
+                    };
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| ui.label(RichText::new(words).color(theme::WEAK)));
+                    return;
+                }
+                let detail = 280.0;
+                let gap = 12.0;
+                let area = ui.available_rect_before_wrap();
+                let grid = (area.width() - detail - gap).max(180.0);
+                let left = egui::Rect::from_min_size(area.min, vec2(grid, area.height()));
+                let right = egui::Rect::from_min_size(area.min + vec2(grid + gap, 0.0), vec2(detail, area.height()));
+                ui.allocate_rect(area, Sense::hover());
+                {
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+                    {
+                        egui::ScrollArea::vertical().id_salt("models").auto_shrink([false, false]).show(ui, |ui| {
+                            let size = 150.0;
+                            let columns = ((grid + gap) / (size + gap)).floor().max(1.0) as usize;
+                            for row in shown.chunks(columns) {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = gap;
+                                    for model in row {
+                                        let lit = chosen.as_ref().is_some_and(|c| c["project"] == model["project"] && c["name"] == model["name"]);
+                                        if self.model_tile(ui, model, size, lit).clicked() {
+                                            self.library.chosen = Some((model["project"].as_str().unwrap_or("").to_owned(), model["name"].as_str().unwrap_or("").to_owned()));
+                                        }
+                                    }
+                                });
+                                ui.add_space(gap);
+                            }
+                        });
+                    }
+                }
+                if let Some(model) = &chosen {
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::top_down(Align::Min)));
+                    self.model_detail(ui, model);
+                }
+            });
+        });
+    }
+
+    fn model_tile(&mut self, ui: &mut egui::Ui, model: &Value, size: f32, lit: bool) -> egui::Response {
+        let title = model["title"].as_str().unwrap_or("").to_owned();
+        let (rect, response) = ui.allocate_exact_size(vec2(size, size + 44.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, format!("Modèle : {title}")));
+        let picture = self.library.picture(ui.ctx(), model);
+        let painter = ui.painter();
+        let hovered = response.hovered();
+        painter.rect(rect, 10.0, if hovered { theme::HOVER } else { theme::CARD },
+                     egui::Stroke::new(if lit { 1.5 } else { 1.0 }, if lit { theme::ACCENT } else { theme::EDGE }), egui::StrokeKind::Inside);
+        let frame = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(size - 12.0, size - 12.0));
+        painter.rect_filled(frame, 7.0, theme::IDLE);
+        match picture {
+            Some(texture) => {
+                painter.image(texture.id(), frame.shrink(4.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => if let Some(font) = theme::icon_font(30.0) {
+                painter.text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK);
+            },
+        }
+        let font = theme::bold(13.0);
+        let (shown, cut) = elide(ui, &title, &font, size - 16.0);
+        let painter = ui.painter();
+        painter.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 30.0), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT);
+        let under = format!("{} · {}", model["project"].as_str().unwrap_or(""), day_of(model["updated"].as_f64().unwrap_or(0.0)));
+        let (under, _) = elide(ui, &under, &egui::FontId::proportional(11.0), size - 16.0);
+        ui.painter().text(egui::pos2(rect.left() + 8.0, rect.bottom() - 13.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.0), theme::WEAK);
+        if cut {
+            whole_on_rest(&response, &title);
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    fn model_detail(&mut self, ui: &mut egui::Ui, model: &Value) {
+        let title = model["title"].as_str().unwrap_or("").to_owned();
+        let (project, name) = (model["project"].as_str().unwrap_or("").to_owned(), model["name"].as_str().unwrap_or("").to_owned());
+        egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let side = ui.available_width();
+            let (frame, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            ui.painter().rect_filled(frame, 8.0, theme::IDLE);
+            match self.library.picture(ui.ctx(), model) {
+                Some(texture) => {
+                    ui.painter().image(texture.id(), frame.shrink(6.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                None => if let Some(font) = theme::icon_font(54.0) {
+                    ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK);
+                },
+            }
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&title).font(theme::bold(16.0)).color(theme::TEXT)).wrap());
+            ui.label(RichText::new(format!("{project} · art/3d/{name}")).size(11.5).color(theme::WEAK));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                if let Some(triangles) = model["triangles"].as_u64() {
+                    fact(ui, &format!("{triangles} triangles"));
+                }
+                if let Some(materials) = model["materials"].as_u64() {
+                    fact(ui, &match materials { 0 => "sans matériau".to_owned(), 1 => "1 matériau".to_owned(), n => format!("{n} matériaux") });
+                }
+                fact(ui, if model["fbx"].is_string() { "FBX prêt pour Studio" } else { "pas de FBX" });
+                fact(ui, &day_of(model["updated"].as_f64().unwrap_or(0.0)));
+            });
+            ui.add_space(6.0);
+            let width = ui.available_width();
+            if icon_button(ui, Some(icon::CUBE), "Voir en 3D", Look::Main, Some(width)).on_hover_text("L'ouvre dans le panneau Blender, à la place de sa scène, pour le tourner ou le changer").clicked() {
+                let (project, name) = (project.clone(), name.clone());
+                self.in_background(ui.ctx(), move |atelier| atelier.open_model(&project, &name).map(|_| ()).map_err(|p| p.to_string()));
+                self.tab = Tab::Work;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                    open_folder(model["folder"].as_str().unwrap_or(""));
+                }
+                if let Some(fbx) = model["fbx"].as_str()
+                    && ui.button("Copier le chemin du FBX").on_hover_text("Pour l'importer dans Roblox Studio : Importer 3D, puis coller le chemin").clicked() {
+                    ui.ctx().copy_text(fbx.to_owned());
+                }
+            });
+        });
+    }
+}

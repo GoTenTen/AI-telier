@@ -51,6 +51,7 @@ pub mod icon {
     pub const CLOUD: char = '\u{E753}';
     pub const LINK: char = '\u{E71B}';
     pub const CUBE: char = '\u{F158}';
+    pub const SETTINGS: char = '\u{E713}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);

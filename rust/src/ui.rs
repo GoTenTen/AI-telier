@@ -17,6 +17,9 @@ use crate::terminal::Terminal;
 use crate::theme::{self, icon};
 use crate::view;
 
+mod pages;
+use pages::Library;
+
 const PANE_MIN: f32 = 160.0;
 const SIDE: f32 = 300.0;
 /// The side panel folded away.
@@ -183,7 +186,10 @@ struct Panes<'a> {
 impl Panes<'_> {
     fn title(&self, pane: &Pane) -> String {
         match pane {
-            Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| t.spec.title.clone()),
+            Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| {
+                let task = t.spec.task.as_deref().and_then(|task| self.app.state["tasks"].as_array()?.iter().find(|x| x["id"] == task)?["title"].as_str());
+                task.map(str::to_owned).unwrap_or_else(|| t.spec.title.clone())
+            }),
             Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id)
                 .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
             Pane::Blender => Some("Blender".to_owned()),
@@ -249,6 +255,7 @@ pub struct Probe {
 enum Tab {
     Work,
     Projects,
+    Models,
     Links,
     Model,
     Settings,
@@ -272,6 +279,8 @@ struct Signing {
     read_at: Instant,
     /// When its panel was first seen ended: Claude's closes by itself once signed in.
     ended: Option<Instant>,
+    /// The page it was started from, to go back to once done.
+    back: Tab,
 }
 
 /// A project's open branch and all its branches, once git has listed them.
@@ -287,6 +296,8 @@ enum Whose {
 enum Dialog {
     None,
     NewAgent { project: String, title: String, task: String },
+    /// A category made for a project.
+    NewCategory { project: String, name: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
     /// Its branches are read in the background: `reading` until they come.
     NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String, reading: Option<Branches> },
@@ -314,6 +325,13 @@ pub struct App {
     /// The project as last read in the background: git and Rojo take a moment.
     project_view: Arc<Mutex<Value>>,
     project_reading: Arc<AtomicBool>,
+    /// Every project's branch and changes, for their cards, read in the background.
+    project_views: Arc<Mutex<std::collections::HashMap<String, Value>>>,
+    project_views_reading: Arc<AtomicBool>,
+    project_views_read: Option<Instant>,
+    /// The category the projects page shows, or all.
+    project_filter: String,
+    library: Library,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
     playing: Arc<std::sync::Mutex<Option<Sound>>>,
@@ -885,6 +903,7 @@ impl App {
         let state = atelier.state();
         let tab = match probe.as_ref().and_then(|p| p.tab.as_deref()) {
             Some("projects") => Tab::Projects,
+            Some("models") => Tab::Models,
             Some("connections") => Tab::Links,
             Some("model") => Tab::Model,
             Some("settings") => Tab::Settings,
@@ -909,7 +928,7 @@ impl App {
         // The card of an account signing in, the same way.
         let signing = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("signing"))
             .then(|| Signing { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), terminal: String::new(),
-                               hidden: false, read_at: Instant::now(), ended: None });
+                               hidden: false, read_at: Instant::now(), ended: None, back: Tab::Links });
         let blending = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("blender")).then(Instant::now);
         // The first task's changes, read at once: the picture is taken later.
         let dialog = match &state["tasks"][0] {
@@ -925,7 +944,8 @@ impl App {
             _ => Dialog::None,
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
-               project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
+               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, done_tx, done_rx }
     }
@@ -995,7 +1015,7 @@ impl App {
 
     fn side(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("side-footer").show(ui, |ui| self.footer(ui));
-        let mut logins_read_at = self.logins_read_at;
+        let logins_read_at = self.logins_read_at;
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT));
@@ -1006,71 +1026,29 @@ impl App {
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
         });
-        let current = self.current_project();
-        let path = self.state["project_list"].as_array().into_iter().flatten()
-            .find(|p| p["name"] == current.as_str()).and_then(|p| p["path"].as_str()).unwrap_or("Ajoute un dossier dans Projets").to_owned();
-        let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
-        let width = ui.available_width();
-        if icon_button(ui, Some(icon::FOLDER), &label, Look::Plain, Some(width)).on_hover_text("Changer de projet").clicked() {
-            self.tab = Tab::Projects;
-        }
-        ui.add(egui::Label::new(RichText::new(path).small().weak()).truncate());
-        ui.add_space(4.0);
-        // The tabs, as one bar cut in four equal parts.
-        let waiting = self.waiting.len();
-        let work = if waiting > 0 { format!("Travail ({waiting})") } else { "Travail".to_owned() };
-        let tabs = [(Tab::Work, work), (Tab::Projects, "Projets".to_owned()), (Tab::Links, "Connexions".to_owned()), (Tab::Model, "Modèle".to_owned()), (Tab::Settings, "Paramètres".to_owned())];
-        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-        ui.painter().rect_filled(track, 8.0, theme::DEEP);
-        // Each tab as wide as its word, and the room left shared out: five words fit.
-        let inner = track.width() - 6.0;
-        let mut size = 13.0;
-        let measure = |size: f32| tabs.iter().map(|(_, label)| ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(size), theme::TEXT).size().x).collect::<Vec<f32>>();
-        let mut words = measure(size);
-        while size > 10.0 && words.iter().sum::<f32>() + 8.0 * tabs.len() as f32 > inner {
-            size -= 0.5;
-            words = measure(size);
-        }
-        let spare = ((inner - words.iter().sum::<f32>()) / tabs.len() as f32).max(0.0);
-        let mut left = track.left() + 3.0;
-        for (at, (tab, label)) in tabs.into_iter().enumerate() {
-            let rect = egui::Rect::from_min_size(egui::pos2(left, track.top() + 3.0), vec2(words[at] + spare, track.height() - 6.0));
-            left = rect.right();
-            let response = ui.interact(rect, egui::Id::new(("tab", at)), Sense::click());
-            let chosen = self.tab == tab;
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, &label));
-            if chosen {
-                ui.painter().rect_filled(rect, 6.0, theme::HELD);
-            } else if response.hovered() {
-                ui.painter().rect_filled(rect, 6.0, theme::IDLE);
-            }
-            let ink = if chosen { Color32::WHITE } else if response.hovered() { theme::TEXT } else { theme::WEAK };
-            let colour = if waiting > 0 && tab == Tab::Work { WAIT } else { ink };
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(size), colour);
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.tab = tab;
-                logins_read_at = None;
-            }
-        }
         self.logins_read_at = logins_read_at;
+        ui.add_space(2.0);
+        self.project_switch(ui);
+        ui.add_space(8.0);
+        self.nav(ui);
         ui.add_space(10.0);
+        // What runs and how to start more, whatever the page in the middle.
         let width = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Nothing in it may widen the panel: what is too long is cut.
             ui.set_max_width(width);
-            match self.tab {
-                Tab::Work => self.work_tab(ui),
-                Tab::Projects => self.projects_tab(ui),
-                Tab::Links => self.links_tab(ui),
-                Tab::Model => self.model_tab(ui),
-                Tab::Settings => self.settings_tab(ui),
-            }
+            self.work_tab(ui);
         });
     }
 
     fn work_tab(&mut self, ui: &mut egui::Ui) {
         let settings = self.state["settings"].clone();
         let ctx = ui.ctx().clone();
+        // What runs first: it is what the player looks at most.
+        let running = ["tasks", "terminals", "agents"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
+        if running {
+            card(ui, |ui| self.sessions(ui, &ctx));
+        }
         card(ui, |ui| {
             title(ui, "Sessions d'IA", "Claude Code ou Antigravity, dans un panneau : sur une tâche, dans sa propre copie du projet et sa branche, ou en session libre, comme chef d'orchestre.");
             let accounts = self.account_options();
@@ -1169,7 +1147,7 @@ impl App {
                 self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
             }
         });
-        card(ui, |ui| self.sessions(ui, &ctx));
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1225,6 +1203,7 @@ impl App {
             let name = format!("{}{}", if agent["parent"].is_null() { "" } else { "↳ " }, agent["title"].as_str().unwrap_or(""));
             let tag = format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)));
             if self.row(ui, status_colour(status), &name, &tag) {
+                self.tab = Tab::Work;
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
             }
         }
@@ -1259,6 +1238,7 @@ impl App {
     }
 
     fn reveal_terminal(&mut self, id: &str) {
+        self.tab = Tab::Work;
         self.focused = Some(id.to_owned());
         self.reveal = Some(format!("t-{id}"));
         for terminal in self.atelier.terminals() {
@@ -1296,10 +1276,10 @@ impl App {
         let ctx = ui.ctx().clone();
         if !current.is_empty() {
             card(ui, |ui| {
-                title(ui, &current, "");
+                title(ui, &format!("En détail : {current}"), "");
                 ui.add(egui::Label::new(RichText::new(view["path"].as_str().unwrap_or("")).small().weak()).truncate());
                 let changes = view["changes"].as_i64().unwrap_or(0);
-                let branch = view["branch"].as_str().unwrap_or("…");
+                let branch = match view["branch"].as_str() { Some("") => "pas sous git", Some(branch) => branch, None => "…" };
                 ui.label(if changes > 0 { format!("Branche : {branch} · {changes} modif.") } else { format!("Branche : {branch}") });
                 let tests = &view["tests"];
                 ui.horizontal(|ui| {
@@ -1354,30 +1334,6 @@ impl App {
                 }
             });
         }
-        card(ui, |ui| {
-            title(ui, "Tous les projets", "");
-            for project in self.state["project_list"].as_array().cloned().unwrap_or_default() {
-                let name = project["name"].as_str().unwrap_or("").to_owned();
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(name == current, &name).clicked() && name != current {
-                        self.setting("project", &name);
-                        self.project_read = Instant::now() - std::time::Duration::from_secs(60);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Retirer").clicked() {
-                            let target = name.clone();
-                            self.dialog = Dialog::Confirm {
-                                text: format!("Retirer « {name} » de l'Ai-telier ? Son dossier n'est pas touché."),
-                                yes: Box::new(move |atelier| atelier.remove_project(&target).map_err(|p| p.to_string())),
-                            };
-                        }
-                    });
-                });
-            }
-            if wide_with(ui, icon::FOLDER_ADD, "Ajouter un dossier", Look::Plain) {
-                self.dialog = Dialog::AddProject { path: String::new(), name: String::new(), named: false, test: String::new(), roblox: false };
-            }
-        });
         ctx.request_repaint_after(std::time::Duration::from_secs(3));
     }
 
@@ -1607,7 +1563,10 @@ impl App {
     /// Opens the Blender panel, with Blender started without a window for it.
     fn show_blender(&mut self) {
         match self.atelier.show_blender() {
-            Ok(_) => self.links_read_at = None,
+            Ok(_) => {
+                self.links_read_at = None;
+                self.tab = Tab::Work;
+            }
             Err(problem) => self.notice = problem.to_string(),
         }
     }
@@ -1802,9 +1761,10 @@ impl App {
         let Some(account) = self.atelier.accounts().into_iter().find(|a| a.id == ident) else { return };
         match self.atelier.open_login(ident) {
             Ok(terminal) => {
+                let back = self.signing.as_ref().map_or(self.tab, |s| s.back);
                 self.reveal_terminal(&terminal.id);
                 self.signing = Some(Signing { id: account.id, name: account.name, provider: account.provider, terminal: terminal.id.clone(),
-                                              hidden: false, read_at: Instant::now(), ended: None });
+                                              hidden: false, read_at: Instant::now(), ended: None, back });
             }
             Err(problem) => self.notice = problem.to_string(),
         }
@@ -1896,6 +1856,7 @@ impl App {
         } else if close || modal.should_close() {
             self.signing = None;
             self.links_read_at = None;
+            self.tab = signing.back;
         }
     }
 
@@ -2051,7 +2012,12 @@ impl App {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("Consommation").small().strong()).default_open(true).show(ui, |ui| self.meters(ui));
+        let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
+        let heading = match most {
+            Some(most) => format!("Consommation · Claude {most:.0} %"),
+            None => "Consommation".to_owned(),
+        };
+        egui::CollapsingHeader::new(RichText::new(heading).small().strong()).id_salt("consumption").default_open(false).show(ui, |ui| self.meters(ui));
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, None).clicked() {
@@ -2847,6 +2813,26 @@ impl App {
                         }
                     });
                 }
+                Dialog::NewCategory { project, name } => {
+                    ui.heading("Nouvelle catégorie");
+                    ui.weak(format!("Pour ranger « {project} » et les projets du même genre : Jeux, Sites, Outils, Musique…"));
+                    let field = ui.add(egui::TextEdit::singleline(name).char_limit(40).hint_text("Nom de la catégorie").desired_width(f32::INFINITY));
+                    if name.is_empty() {
+                        field.request_focus();
+                    }
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Créer")).clicked() || (enter && !name.trim().is_empty()) {
+                            match self.atelier.set_project_category(project, name) {
+                                Ok(_) => keep = false,
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
+                        }
+                    });
+                }
                 Dialog::Text { title, text } => {
                     ui.heading(title.as_str());
                     egui::ScrollArea::both().max_height(520.0).stick_to_bottom(title.contains("Tests")).show(ui, |ui| {
@@ -3212,7 +3198,12 @@ impl App {
                 self.rail(ui);
             }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| self.panels(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| match self.tab {
+            Tab::Work => self.panels(ui),
+            Tab::Projects => self.projects_page(ui),
+            Tab::Models => self.models_page(ui),
+            _ => self.column_page(ui),
+        });
         if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
             self.notice_bubble(&ctx);
         }

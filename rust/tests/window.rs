@@ -115,7 +115,7 @@ impl World {
 
     fn window(&self) -> Harness<'static, App> {
         let app = App::new(self.atelier.clone(), None);
-        Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+        Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_ui_state(
             |ui, app: &mut App| {
                 app.tick(ui.ctx());
                 app.draw(ui);
@@ -140,6 +140,12 @@ fn frames(window: &mut Harness<'_, App>) {
     for _ in 0..4 {
         window.step();
     }
+}
+
+/// Unfolds what the plans and this PC use, folded into one line at the bottom of the bar.
+fn open_consumption(window: &mut Harness<'_, App>) {
+    window.get_by_label_contains("Consommation").click();
+    frames(window);
 }
 
 fn click(window: &mut Harness<'_, App>, label: &str) {
@@ -179,10 +185,9 @@ fn it_opens_with_nothing_running() {
     let mut window = world.window();
     frames(&mut window);
     assert!(window.query_by_label_contains("Rien d'ouvert").is_some());
-    assert!(window.query_by_label("Demo").is_some(), "the current project");
+    assert!(window.query_by_label("Projet : Demo").is_some(), "the current project");
     assert_eq!(world.atelier.backend.kind(), "off", "the model waits to be asked");
-    window.get_all_by_label("Modèle").next().unwrap().click(); // the tab comes first, then the field
-    frames(&mut window);
+    click(&mut window, "Modèle local");
     assert!(window.query_by_label("Lancer le modèle").is_some());
     assert!(window.query_by_label("Vitesse : 0.0 tok/s").is_some(), "not -0.0");
 }
@@ -328,7 +333,7 @@ fn removing_a_project_asks_first_and_leaves_its_folder() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Projets");
+    click(&mut window, "Mes projets");
     click(&mut window, "Retirer");
     assert!(window.query_by_label_contains("Son dossier n'est pas touché").is_some());
     click(&mut window, "Annuler");
@@ -347,7 +352,7 @@ fn a_folder_without_git_is_only_prepared_after_asking() {
     fs::create_dir_all(&plain).unwrap();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Projets");
+    click(&mut window, "Mes projets");
     click(&mut window, "Ajouter un dossier");
     let inputs = window.get_all_by_role(Role::TextInput).collect::<Vec<_>>();
     inputs[0].focus();
@@ -400,7 +405,7 @@ fn a_mission_starts_from_its_dialog() {
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
-    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_ui_state(
         |ui, app: &mut App| {
             app.tick(ui.ctx());
             app.draw(ui);
@@ -444,6 +449,7 @@ fn the_processor_shows_at_the_bottom_left() {
     world.atelier.read_processor();
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
+    open_consumption(&mut window);
     let label = window.get_by_label_contains("Processeur");
     let rect = label.rect();
     assert!(rect.min.x < 280.0 && rect.min.y > 700.0, "at the bottom of the side panel: {rect:?}");
@@ -531,7 +537,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     fs::write(format!("{}.agy", world.cli_log.display()), "x").unwrap();
     atelier.refresh_logins();
     let app = App::new(atelier.clone(), None);
-    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_ui_state(
         |ui, app: &mut App| {
             app.tick(ui.ctx());
             app.draw(ui);
@@ -539,6 +545,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         app,
     );
     frames(&mut window);
+    open_consumption(&mut window);
     assert!(window.query_by_label("Antigravity").is_some(), "its own title");
     for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
         let top = window.get_by_label(name).rect().center().y;
@@ -1088,7 +1095,7 @@ fn the_trust_is_ticked_project_by_project() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Projets");
+    click(&mut window, "Mes projets");
     assert_ne!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true, "off by default");
     click(&mut window, "Super agents : faire confiance à leur copie");
     assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true);
@@ -1451,25 +1458,26 @@ fn wait_until_ended(agent: &atelier::opencode::Agent) {
 }
 
 #[test]
-fn the_tabs_fit_side_by_side_in_the_menu() {
+fn the_places_are_listed_down_the_side_bar() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let names = ["Travail", "Projets", "Connexions", "Modèle", "Paramètres"];
-    // The tab of each name: on the row of the first one (a card has a "Modèle" too).
-    let row = window.get_by_label("Travail").rect().center().y;
-    let rects: Vec<egui::Rect> = names.iter().map(|name| {
-        window.get_all_by_label(name).map(|node| node.rect()).find(|rect| (rect.center().y - row).abs() < 0.5).unwrap_or_else(|| panic!("no tab {name}"))
-    }).collect();
+    let names = ["Travail", "Mes projets", "Modèles 3D", "Connexions", "Modèle local", "Paramètres"];
+    let rects: Vec<egui::Rect> = names.iter().map(|name| window.get_by_label(name).rect()).collect();
     for pair in rects.windows(2) {
-        assert!(pair[0].right() <= pair[1].left() + 0.5, "in order, apart: {rects:?}");
-        assert!((pair[0].center().y - pair[1].center().y).abs() < 0.5, "one row: {rects:?}");
+        assert!(pair[0].bottom() <= pair[1].top() + 0.5, "one under the other, in order: {rects:?}");
+        assert!((pair[0].left() - pair[1].left()).abs() < 0.5, "lined up: {rects:?}");
     }
-    assert!(rects[4].right() < 300.0, "inside the menu: {rects:?}");
     for (name, rect) in names.iter().zip(&rects) {
-        assert!(rect.width() > 40.0, "{name} has room: {rect:?}");
+        assert!(rect.right() < 300.0 && rect.width() > 200.0 && rect.height() >= 28.0, "{name} has room in the bar: {rect:?}");
     }
+    // Each opens its page in the middle; the sessions' controls stay in the bar.
+    click(&mut window, "Paramètres");
+    assert!(window.query_by_label("Nouvelle tâche").is_some(), "still there");
+    assert!(window.query_by_label("Commencer : Session libre").is_none(), "the page took the middle");
+    click(&mut window, "Travail");
+    assert!(window.query_by_label("Commencer : Session libre").is_some(), "the sessions are back");
     world.atelier.shutdown();
 }
 
@@ -1536,7 +1544,7 @@ fn launching_rojo_from_projects_shows_the_card_and_leads_back() {
     let world = World::roblox();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Projets");
+    click(&mut window, "Mes projets");
     wait_for(&mut window, "Rojo's line", |w| w.query_by_label("Lancer").is_some());
     click(&mut window, "Lancer");
     window.get_by_label_contains("Connexion de Demo à Studio");
@@ -1759,8 +1767,11 @@ fn the_blender_panel_shows_the_scene_and_follows_it() {
     let first = newer_picture(&mut window, "the first picture", 0);
     assert!(world.atelier.hidden_blender_alive());
     window.get_by_label("Claude y construit ce que tu lui demandes");
+    assert!(window.query_by_label("Commencer : Session libre").is_none(), "the sessions' page, to see it");
+    click(&mut window, "Connexions");
     wait_for(&mut window, "the card says where it is", |w| w.query_by_label_contains("Ouvert dans l'Ai-telier, sans fenêtre").is_some());
     assert!(window.query_by_label("Voir Blender ici").is_none(), "already on show");
+    click(&mut window, "Travail");
     let place = window.state().pane_places().into_iter().find(|(p, _)| *p == atelier::ui::Pane::Blender).expect("on show").1;
 
     // A change made by Claude is seen at once, and saved.
@@ -1783,6 +1794,7 @@ fn the_blender_panel_shows_the_scene_and_follows_it() {
     wait_until(&mut window, "Blender stopped", || !world.atelier.hidden_blender_alive() && !atelier::blender::answers(world.atelier.blender_port));
 
     // Opened again, it finds its scene as it was.
+    click(&mut window, "Connexions");
     wait_for(&mut window, "Blender's card", |w| w.query_by_label("Voir Blender ici").is_some());
     click(&mut window, "Voir Blender ici");
     newer_picture(&mut window, "the picture again", 0);
@@ -1881,7 +1893,7 @@ fn switching_tabs_quickly_never_holds_the_window() {
     frames(&mut window);
     let mut slowest = Duration::ZERO;
     for _ in 0..3 {
-        for tab in ["Projets", "Connexions", "Modèle", "Paramètres", "Travail", "Projets"] {
+        for tab in ["Mes projets", "Modèles 3D", "Connexions", "Modèle local", "Paramètres", "Travail", "Mes projets"] {
             window.get_by_label(tab).click();
             for _ in 0..3 {
                 let started = Instant::now();
@@ -2042,4 +2054,122 @@ fn closing_the_window_stops_its_dictation() {
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the end", || atelier.dictation_stage("dialog").is_none());
     atelier.shutdown();
+}
+
+/// A second project, Site, in a folder of its own; Demo stays the one in use.
+fn second_project(world: &World) -> PathBuf {
+    let folder = world.top.join("site");
+    fs::create_dir_all(&folder).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@t"]] {
+        git(&args, &folder).unwrap();
+    }
+    fs::write(folder.join("index.html"), "hi").unwrap();
+    git(&["add", "-A"], &folder).unwrap();
+    git(&["commit", "-q", "-m", "start"], &folder).unwrap();
+    world.atelier.add_project("Site", &folder.to_string_lossy(), "", false, false).unwrap();
+    world.atelier.change_setting("project", "Demo").unwrap();
+    folder
+}
+
+#[test]
+fn the_projects_page_sorts_the_projects_in_categories() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    second_project(&world);
+    world.atelier.set_project_category("Site", "Sites").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    wait_for(&mut window, "the cards", |w| w.query_by_label("Tous · 2").is_some());
+    assert!(window.query_by_label("Sites · 1").is_some() && window.query_by_label("Autres · 1").is_some());
+    assert!(window.query_by_label("Jeux · 0").is_none(), "only the categories that hold something");
+    wait_for(&mut window, "each card's branch", |w| w.get_all_by_label("main · propre").count() == 2);
+    assert_eq!(window.get_all_by_label("aucun modèle").count(), 2);
+    assert!(window.query_by_label("Actif").is_some(), "Demo is in use");
+    assert_eq!(window.get_all_by_label("Rendre actif").count(), 1);
+
+    // One category at a time.
+    click(&mut window, "Sites · 1");
+    assert_eq!(window.get_all_by_label("Retirer").count(), 1, "Site's card only");
+    assert!(window.query_by_label("Actif").is_none());
+    click(&mut window, "Tous · 2");
+    assert_eq!(window.get_all_by_label("Retirer").count(), 2);
+
+    // Another made the one in use, from its card.
+    click(&mut window, "Rendre actif");
+    assert_eq!(world.atelier.active_project().as_deref(), Some("Site"));
+    wait_for(&mut window, "the bar follows", |w| w.query_by_label("Projet : Site").is_some());
+
+    // A category changed elsewhere shows at once.
+    world.atelier.set_project_category("Demo", "Prototypes").unwrap();
+    wait_for(&mut window, "the new category", |w| w.query_by_label("Prototypes · 1").is_some());
+}
+
+#[test]
+fn the_project_is_changed_from_the_top_of_the_bar() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    second_project(&world);
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Projet : Demo");
+    wait_for(&mut window, "the list", |w| w.query_by_label("Tous mes projets…").is_some());
+    click(&mut window, "Site");
+    assert_eq!(world.atelier.active_project().as_deref(), Some("Site"));
+    wait_for(&mut window, "the bar follows", |w| w.query_by_label("Projet : Site").is_some());
+    click(&mut window, "Projet : Site");
+    click(&mut window, "Tous mes projets…");
+    wait_for(&mut window, "the projects page", |w| w.query_by_label("Tous · 2").is_some());
+}
+
+/// A model as Blender saves it, with a small picture.
+fn saved_model(project: &std::path::Path, name: &str, title: &str, updated: f64) {
+    let folder = project.join("art").join("3d").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("{name}.blend")), "blend").unwrap();
+    fs::write(folder.join(format!("{name}.fbx")), "fbx").unwrap();
+    fs::write(folder.join("meta.json"), json!({"title": title, "updated": updated, "triangles": 12, "materials": 2}).to_string()).unwrap();
+    let file = fs::File::create(folder.join("preview.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 8, 8);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&[200u8; 8 * 8 * 4]).unwrap();
+}
+
+#[test]
+fn the_models_page_shows_the_project_s_models_or_all() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let site = second_project(&world);
+    saved_model(&world.repo, "epee_longue", "Épée longue", 2000.0);
+    saved_model(&world.repo, "banc", "Banc public", 1000.0);
+    saved_model(&site, "logo", "Logo en 3D", 3000.0);
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Modèles 3D");
+    wait_for(&mut window, "the models", |w| w.query_by_label("Modèle : Épée longue").is_some());
+    assert!(window.query_by_label("Demo · 2").is_some() && window.query_by_label("Tout · 3").is_some());
+    assert!(window.query_by_label("Modèle : Logo en 3D").is_none(), "another project's");
+    let sword = window.get_by_label("Modèle : Épée longue").rect();
+    let bench = window.get_by_label("Modèle : Banc public").rect();
+    assert!(sword.left() < bench.left(), "the newest first");
+    assert!(window.query_by_label("12 triangles").is_some() && window.query_by_label("2 matériaux").is_some(), "the first one in detail");
+    assert!(window.query_by_label("FBX prêt pour Studio").is_some());
+
+    click(&mut window, "Tout · 3");
+    assert!(window.query_by_label("Modèle : Logo en 3D").is_some());
+    window.get_by_role(Role::TextInput).focus();
+    frames(&mut window);
+    window.get_by_role(Role::TextInput).type_text("banc");
+    frames(&mut window);
+    assert!(window.query_by_label("Modèle : Banc public").is_some());
+    assert!(window.query_by_label("Modèle : Épée longue").is_none() && window.query_by_label("Modèle : Logo en 3D").is_none(), "only what is looked for");
+
+    // Seen in 3D: in the Blender panel, next to the sessions.
+    click(&mut window, "Modèle : Banc public");
+    click(&mut window, "Voir en 3D");
+    wait_until(&mut window, "the panel", || world.atelier.blender_pane());
+    assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), "blend", "the panel's scene is the model");
+    assert!(window.query_by_label("Commencer : Session libre").is_none());
+    world.atelier.hide_blender();
 }
