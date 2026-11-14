@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (261 tests au 2026-11-14, plus 6 « vrais » essais
+- `cargo test` doit passer (255 tests au 2026-11-14, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
