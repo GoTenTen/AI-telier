@@ -18,7 +18,7 @@ pub const AGENT_TOOLS: [&str; 7] =
     ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
 /// What a chief has, besides the local agents.
-pub const CHIEF_TOOLS: [&str; 11] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task"];
+pub const CHIEF_TOOLS: [&str; 13] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task", "merge_task", "push_branch"];
 /// Blender's, for every session: the add-on in the open Blender answers them directly.
 pub const BLENDER_TOOLS: [&str; 4] = ["blender_scene", "blender_object", "blender_run", "blender_look"];
 /// The Blender tools that only look, used without being asked. A script (blender_run)
@@ -66,6 +66,13 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "close_task",
                "description": "Close the session of a task, super agent or Claude sub agent that is done or no longer needed: its panel closes, and it shows paused in the Ai-telier. Its copy, branch and conversation stay; the user can resume it.",
                "inputSchema": id_only()}),
+        json!({"name": "merge_task",
+               "description": "Only when the user asks you to: merge a task's, super agent's or Claude sub agent's branch into the branch it started from, in the project's folder (which must be on that branch), as the window's « Fusionner » does. Changes not committed in its copy are committed first. A conflict changes nothing. Then the task, its copy and its branch are gone. It does not push.",
+               "inputSchema": id_only()}),
+        json!({"name": "push_branch",
+               "description": "Only when the user asks you to: push a branch of a project to its GitHub (origin). Without branch, the one open in the project's folder. If GitHub wants the user to sign in again, the answer says so: tell the user.",
+               "inputSchema": {"type": "object", "properties": {"branch": {"type": "string"},
+                   "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
         json!({"name": "remove_task",
                "description": "Take a task, super agent or Claude sub agent off the Ai-telier for good, so the list stays short: its session, its working copy and its local agents go. Its branch stays, with its commits. Refused while its copy has changes not committed. Use it once its work is reviewed and reported to the user (or merged), or thrown away.",
                "inputSchema": id_only()}),
@@ -255,6 +262,8 @@ impl Mcp {
             "task_diff" => self.call(&format!("/api/task/{id}/diff"), None),
             "close_task" => self.call(&format!("/api/task/{id}/close"), Some(json!({}))),
             "remove_task" => self.call(&format!("/api/task/{id}/remove"), Some(json!({}))),
+            "merge_task" => self.call(&format!("/api/task/{id}/merge"), Some(json!({}))),
+            "push_branch" => self.call("/api/push", Some(json!({"project": args["project"], "branch": args["branch"]}))),
             "wait_agent" => self.wait_agent(id, args.get("minutes"), WAIT_POLL, &now,
                                             &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
             "list_agents" => {

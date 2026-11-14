@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (255 tests au 2026-11-14, plus 6 « vrais » essais
+- `cargo test` doit passer (256 tests au 2026-11-14, plus 6 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -185,6 +185,13 @@ elle reste en pause, à reprendre) et `remove_task` (la retire pour de bon : sa
 session et sa copie partent, sa branche reste avec ses commits ; refusé tant que
 la copie a des changements non commités). Ses consignes lui disent de le faire
 une fois le travail relu et rapporté au joueur.
+
+**Le chef fusionne et envoie, à la demande** (branche `claude/tidy-sessions`). Ses
+consignes disaient seulement que push et fusion sont refusés (c'était pour les
+demandes des super agents). Il a maintenant `merge_task(id)` (comme le bouton
+« Fusionner ») et `push_branch(project, branch)` (vers `origin`, sans jamais
+ouvrir de fenêtre de mot de passe). Seulement quand le joueur le lui demande ; ces
+deux outils demandent l'accord du joueur à chaque fois dans Claude Code.
 
 **Dicter une consigne** (`4fe3393`). Un micro sous la zone de texte de
 « Nouvelle tâche », « Nouvelle mission » et « Nouvel agent » : la même dictée

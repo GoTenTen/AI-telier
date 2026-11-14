@@ -405,7 +405,7 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     let brief = first[first.iter().position(|a| *a == "--append-system-prompt").unwrap() + 1];
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
-    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 2 + atelier::mcp::BLENDER_LOOKING.len(), "these tools only: {allowed}");
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len(), "these tools only: {allowed}");
     assert!(allowed.contains("mcp__atelier__blender_look") && !allowed.contains("blender_run"), "a script in Blender is the player's to allow: {allowed}");
     assert!(!allowed.contains("start_mission") && !allowed.contains("start_subagent"), "the player allows those: {allowed}");
     assert!(allowed.contains("mcp__atelier__wait_agent"));
@@ -1815,4 +1815,46 @@ fn the_chief_tidies_up_the_sessions_it_started() {
     assert!(branches(&world.repo).contains(&branch), "its branch stays");
     assert_eq!(git(&["log", "-1", "--format=%s", &branch], &world.repo).unwrap().trim(), "Add the shop");
     assert!(chief.run_tool("remove_task", &json!({"id": id}))["error"].is_string(), "only once");
+}
+
+#[test]
+fn the_chief_merges_and_pushes_when_asked() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    // A GitHub of its own, on the disk.
+    let remote = world.top.join("remote.git");
+    git(&["init", "-q", "--bare", &remote.to_string_lossy()], &world.top).unwrap();
+    git(&["remote", "add", "origin", &remote.to_string_lossy()], &world.repo).unwrap();
+    let open = git(&["branch", "--show-current"], &world.repo).unwrap().trim().to_owned();
+
+    let chief = world.mcp(None);
+    let started = chief.run_tool("start_subagent", &json!({"task": "Write the shop", "project": "Demo"}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    world.wait_cli_runs(1);
+    let saved: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+    let folder = PathBuf::from(saved.as_array().unwrap().iter().find(|t| t["id"] == id.as_str()).unwrap()["folder"].as_str().unwrap());
+    fs::write(folder.join("shop.lua"), "return {}").unwrap();
+
+    // Asked to the player each time: not among what the chief uses unasked.
+    let chief_terminal = world.atelier.open_free_session("claude").unwrap();
+    let runs = world.wait_cli_runs(2);
+    let allowed = runs.iter().map(|r| r["argv"].to_string()).find(|a| a.contains("--allowedTools") && !a.contains("Write the shop")).unwrap();
+    assert!(!allowed.contains("merge_task") && !allowed.contains("push_branch"), "{allowed}");
+    assert!(allowed.contains("remove_task"), "{allowed}");
+    world.atelier.close_terminal(&chief_terminal.id);
+
+    // Merged into the branch it started from, even what was not committed.
+    let merged = chief.run_tool("merge_task", &json!({"id": id}));
+    assert_eq!(merged["merged"], true, "{merged}");
+    assert_eq!(merged["into"], open.as_str());
+    assert!(world.repo.join("shop.lua").is_file(), "in the project's folder");
+    assert!(world.atelier.state()["tasks"].as_array().unwrap().is_empty());
+
+    // Pushed: the branch open in the folder, by default.
+    let pushed = chief.run_tool("push_branch", &json!({"project": "Demo"}));
+    assert_eq!(pushed["pushed"], true, "{pushed}");
+    let there = git(&["log", "-1", "--format=%H", &open], &remote).unwrap();
+    assert_eq!(there.trim(), git(&["rev-parse", "HEAD"], &world.repo).unwrap().trim(), "GitHub has it");
+    let nowhere = chief.run_tool("push_branch", &json!({"project": "Demo", "branch": "no-such-branch"}));
+    assert!(nowhere["error"].as_str().unwrap().contains("nothing was sent"), "{nowhere}");
 }

@@ -1137,7 +1137,7 @@ impl Atelier {
 
     /// The tools a chief uses without being asked each time. Starting a mission or a sub agent stays the player's to allow.
     fn chief_allowed() -> String {
-        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent", "merge_task", "push_branch"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// What a Claude mission uses without being asked: its own tools and the local agents.
@@ -1940,6 +1940,47 @@ impl Atelier {
         self.drop_task(ident, false)
     }
 
+    /// The chief's merge, when the player asks for it: a task's work into the
+    /// branch it started from, as the window's « Fusionner » does.
+    pub fn merge_task_for_chief(&self, ident: &str) -> Answer {
+        let task = self.task(ident)?;
+        self.merge_task(ident)?;
+        self.wake();
+        Ok(json!({"merged": true, "branch": task["branch"], "into": task["base_branch"], "project": task["project"],
+                  "note": "the work is in that branch of the project's folder, not pushed; the task, its copy and its branch are gone"}))
+    }
+
+    /// Sends a branch of a project to its GitHub (`origin`): the one open in its
+    /// folder unless named. Never asks for a password in a window: if it needs one,
+    /// it says so.
+    pub fn push_branch(&self, project: Option<&str>, branch: Option<&str>) -> Answer {
+        let name = project.map(str::to_owned).or_else(|| self.active_project()).unwrap_or_default();
+        if !self.has_project(&name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        let repo = self.project_path(&name);
+        let branch = match branch.filter(|b| !b.trim().is_empty()) {
+            Some(branch) => branch.trim().to_owned(),
+            None => git_value(&["branch", "--show-current"], &repo),
+        };
+        if branch.is_empty() {
+            return bad("the project's folder is on no branch: name the branch to push");
+        }
+        let done = quiet("git")
+            .args(["-c", "credential.interactive=false", "push", "origin", &branch])
+            .current_dir(&repo)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Problem::Bad(e.to_string()))?;
+        let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)).trim().to_owned();
+        if !done.status.success() {
+            return bad(format!("the push of « {branch} » failed, nothing was sent: {said}"));
+        }
+        Ok(json!({"pushed": true, "project": name, "branch": branch, "said": said}))
+    }
+
     /// Closes a task's session (a mission's, a sub agent's): it shows paused, and
     /// its copy, branch and conversation stay, to resume it later.
     pub fn close_task(&self, ident: &str) -> Answer {
@@ -2519,6 +2560,8 @@ impl Atelier {
             ("GET", ["api", "task", id, "diff"]) => self.task_diff(id).map(|diff| json!({"diff": diff})),
             ("POST", ["api", "task", id, "close"]) => self.close_task(id),
             ("POST", ["api", "task", id, "remove"]) => self.remove_task(id),
+            ("POST", ["api", "task", id, "merge"]) => self.merge_task_for_chief(id),
+            ("POST", ["api", "push"]) => self.push_branch(text("project").as_deref(), text("branch").as_deref()),
             ("POST", ["api", "tasks"]) => self.start_task(&text("task").unwrap_or_default(), text("project").as_deref(), Vec::new(), None),
             ("POST", ["api", "agents"]) => self
                 .spawn(&text("task").unwrap_or_default(), text("project").as_deref(), text("parent").as_deref(), text("title").as_deref())
