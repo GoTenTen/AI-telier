@@ -34,6 +34,7 @@ fn opening_the_app_updates_antigravity_once_with_its_own_updater_off() {
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone: Arc::new(|_, _| Ok(())),
         blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+        titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(paths, options);
     assert!(atelier.agy_update_state().is_null(), "nothing before the app opens");

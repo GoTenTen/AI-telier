@@ -36,6 +36,21 @@ pub const CLAUDE_EFFORTS: [(&str, &str); 6] = [("", "par défaut"), ("low", "bas
 pub const AGENT_EFFORTS: [(&str, &str, u32); 3] = [("low", "bas", 10), ("medium", "moyen", 30), ("high", "haut", 60)];
 
 const TITLE_LIMIT: usize = 60;
+/// What the short title of a task is asked with.
+const TITLE_ASK: &str = "Write a short title for this task, as a label on a button: 2 to 6 words, in the language of the task, \
+no quotes, no final period, no emoji. Answer with the title only.";
+
+/// The title in what the model said: its first line, without quotes or a final
+/// period, cut if too long. None if it said nothing usable.
+pub fn short_title(said: &str) -> Option<String> {
+    let line = said.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_start_matches(['#', '*', ' ']).trim_start_matches("Title:").trim_start_matches("Titre :").trim();
+    let line = line.trim_matches(|c: char| matches!(c, '"' | '\'' | '«' | '»' | '*' | '`' | ' ')).trim_end_matches('.').trim();
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.chars().count() > 48 { format!("{}…", head(line, 47).trim_end()) } else { line.to_owned() })
+}
 const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 pub const IMAGE_COUNT: usize = 10;
 const USAGE_EVERY: f64 = 300.0;
@@ -355,6 +370,9 @@ pub struct Atelier {
     pub projects: Projects,
     opencode: Vec<String>,
     helper: Helper,
+    titler: Helper,
+    /// Itself, for the work it hands to a thread.
+    me: std::sync::Weak<Atelier>,
     agents: Mutex<Vec<Arc<Agent>>>,
     slots: Slots,
     terminals: Mutex<Vec<Arc<Terminal>>>,
@@ -413,6 +431,9 @@ pub struct Options {
     pub microphone: crate::voice::Microphone,
     /// Where Blender's add-on listens: the tests have their own.
     pub blender_port: u16,
+    /// Writes a task's short title from its text. By default Claude Haiku, on the
+    /// player's plan; the tests hand over their own.
+    pub titler: Option<Helper>,
 }
 
 /// One dictation at a time, into the session it started in, or into a window's text.
@@ -443,6 +464,7 @@ impl Default for Options {
             clipboard: Arc::new(crate::view::read_clipboard),
             microphone: Arc::new(|stop, heard| crate::voice::record(stop, heard)),
             blender_port: crate::blender::PORT,
+            titler: None,
         }
     }
 }
@@ -467,12 +489,21 @@ impl Atelier {
                     None => Err("the Ai-telier has stopped".to_owned()),
                 })
             });
+            let titler: Helper = options.titler.unwrap_or_else(|| {
+                let me = me.clone();
+                Arc::new(move |question: &str| match me.upgrade() {
+                    Some(atelier) => atelier.ask_claude_with(question, "haiku", Duration::from_secs(90)),
+                    None => Err("the Ai-telier has stopped".to_owned()),
+                })
+            });
             Self {
                 projects: Projects::new(&paths.data, options.rojo_answers, options.studio_open),
                 paths,
                 backend,
                 opencode,
                 helper,
+                titler,
+                me: me.clone(),
                 agents: Mutex::new(Vec::new()),
                 slots: Slots { free: Mutex::new(parallel), freed: Condvar::new() },
                 terminals: Mutex::new(Vec::new()),
@@ -651,13 +682,18 @@ impl Atelier {
     /// One question from a stuck agent, answered by Claude Code without
     /// tools: everything it needs is in the question.
     pub fn ask_claude(&self, question: &str) -> Result<String, String> {
+        let model = self.config()["helper_model"].as_str().filter(|m| !m.is_empty()).unwrap_or("opus").to_owned();
+        self.ask_claude_with(question, &model, Duration::from_secs(300))
+    }
+
+    /// One question to Claude Code with a model, without tools, waiting at most `wait`.
+    pub fn ask_claude_with(&self, question: &str, model: &str, wait: Duration) -> Result<String, String> {
         let config = self.config();
         let claude = config["claude"].as_str().unwrap_or("");
         if !Path::new(claude).is_file() {
             return Err("Claude Code is not installed".to_owned());
         }
         fs::create_dir_all(&self.paths.help).map_err(|e| e.to_string())?; // away from any CLAUDE.md
-        let model = config["helper_model"].as_str().filter(|m| !m.is_empty()).unwrap_or("opus");
         let mut child = quiet(claude)
             .args(["-p", "--model", model])
             .current_dir(&self.paths.help)
@@ -676,11 +712,11 @@ impl Atelier {
         std::thread::spawn(move || {
             let _ = done_tx.send(child.wait_with_output());
         });
-        let done = match done_rx.recv_timeout(Duration::from_secs(300)) {
+        let done = match done_rx.recv_timeout(wait) {
             Ok(done) => done.map_err(|e| e.to_string())?,
             Err(_) => {
                 let _ = quiet("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
-                return Err("no answer in 5 minutes".to_owned());
+                return Err(format!("no answer in {} s", wait.as_secs()));
             }
         };
         let answer = String::from_utf8_lossy(&done.stdout).into_owned();
@@ -1844,7 +1880,24 @@ impl Atelier {
         self.tasks.lock().unwrap().push(entry.clone());
         self.save_tasks();
         self.task_session(&entry, false)?;
+        if let Some(me) = self.me.upgrade() {
+            let (ident, task) = (ident.clone(), task.to_owned());
+            std::thread::spawn(move || me.name_task(&ident, &task));
+        }
         self.task_view(&ident)
+    }
+
+    /// Gives a task a short title, written from its text: its first words stay if
+    /// nothing better comes.
+    fn name_task(&self, ident: &str, task: &str) {
+        let question = format!("{TITLE_ASK}\n\n<task>\n{}\n</task>", head(task, 4000));
+        let Some(title) = (self.titler)(&question).ok().and_then(|said| short_title(&said)) else { return };
+        let mut tasks = self.tasks.lock().unwrap();
+        let Some(entry) = tasks.iter_mut().find(|t| t["id"] == ident) else { return };
+        entry["title"] = json!(title);
+        drop(tasks);
+        self.save_tasks();
+        self.wake();
     }
 
     fn task(&self, ident: &str) -> Answer<Value> {
@@ -2195,6 +2248,128 @@ impl Atelier {
         Ok(())
     }
 
+    /// The project a session means: the one named, else its task's, else the chosen one.
+    fn project_for(&self, body: &Value) -> String {
+        if let Some(project) = body["project"].as_str().filter(|p| !p.is_empty()) {
+            return project.to_owned();
+        }
+        let of_task = body["task"].as_str().and_then(|id| self.task(id).ok()).and_then(|t| t["project"].as_str().map(str::to_owned));
+        of_task.or_else(|| self.active_project()).unwrap_or_default()
+    }
+
+    /// The categories the player can put a project in: the usual ones, then theirs.
+    pub fn categories(&self) -> Vec<String> {
+        let mut all: Vec<String> = CATEGORIES.iter().map(|c| c.to_string()).collect();
+        let config = self.config();
+        let theirs = config["settings"]["categories"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);
+        let used = config["projects"].as_object().into_iter().flatten().filter_map(|(_, p)| p["category"].as_str().map(str::to_owned));
+        for category in theirs.chain(used) {
+            if !all.contains(&category) {
+                all.push(category);
+            }
+        }
+        all
+    }
+
+    /// Puts a project in a category, made if new.
+    pub fn set_project_category(&self, name: &str, category: &str) -> Answer {
+        let category = category.trim();
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        if !valid_name(category) {
+            return bad("une catégorie de 1 à 40 lettres, chiffres, espaces, - ou _");
+        }
+        {
+            let mut config = self.config.lock().unwrap();
+            config["projects"][name]["category"] = json!(category);
+            if !CATEGORIES.contains(&category) {
+                let mut theirs: Vec<Value> = config["settings"]["categories"].as_array().cloned().unwrap_or_default();
+                if !theirs.iter().any(|c| c == category) {
+                    theirs.push(json!(category));
+                    config["settings"]["categories"] = json!(theirs);
+                }
+            }
+        }
+        self.save_config();
+        self.wake();
+        Ok(json!({"project": name, "category": category}))
+    }
+
+    // --- The 3D models -------------------------------------------------------
+
+    /// Where a project's 3D models are kept, one folder each.
+    pub fn models_folder(&self, project: &str) -> PathBuf {
+        self.project_path(project).join("art").join("3d")
+    }
+
+    /// The 3D models saved in a project, or in all of them: newest first.
+    pub fn models(&self, project: Option<&str>) -> Answer {
+        let projects: Vec<String> = match project.filter(|p| !p.is_empty()) {
+            Some(project) if !self.has_project(project) => return bad(format!("unknown project: {project}")),
+            Some(project) => vec![project.to_owned()],
+            None => self.config()["projects"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default(),
+        };
+        let mut models: Vec<Value> = projects.iter().flat_map(|project| models_in(project, &self.models_folder(project))).collect();
+        models.sort_by(|a, b| b["updated"].as_f64().unwrap_or(0.0).total_cmp(&a["updated"].as_f64().unwrap_or(0.0)));
+        Ok(json!({"models": models}))
+    }
+
+    /// Saves what the Blender scene holds as a model of a project: its .blend, an
+    /// FBX for Roblox Studio, a picture and what it is made of, in
+    /// art/3d/<name>/ of the project. Saved again under the same name, it is updated.
+    pub fn save_model(&self, name: &str, title: Option<&str>, project: Option<&str>) -> Answer {
+        let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
+            return bad("unknown project: none");
+        };
+        if !self.has_project(&project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let slug = model_slug(name);
+        if slug.is_empty() {
+            return bad("a model needs a name, such as « epee longue »");
+        }
+        let title = title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).unwrap_or_else(|| name.trim().to_owned());
+        let folder = self.models_folder(&project).join(&slug);
+        let wait = Duration::from_secs(120);
+        crate::blender::command(self.blender_port, "execute_code",
+                                json!({"code": crate::blender::save_code(&folder, &slug, &title, &project)}), wait)?;
+        let picture = folder.join("preview.png");
+        let shown = json!({"filepath": picture.to_string_lossy(), "width": 512, "height": 512, "yaw": -35, "pitch": 20, "zoom": 1});
+        if crate::blender::command(self.blender_port, "atelier_view", shown, wait).is_err() {
+            // Blender's own window: its add-on knows only its 3D view's picture.
+            let _ = crate::blender::command(self.blender_port, "get_viewport_screenshot",
+                                            json!({"max_size": 512, "filepath": picture.to_string_lossy(), "format": "png"}), wait);
+        }
+        self.wake();
+        models_in(&project, &self.models_folder(&project)).into_iter().find(|m| m["name"] == slug.as_str())
+            .ok_or_else(|| Problem::Bad(format!("Blender did not write the model in {}", folder.display())))
+    }
+
+    /// Opens a saved model in the Blender panel, in place of its scene.
+    pub fn open_model(&self, project: &str, name: &str) -> Answer {
+        if !self.has_project(project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let blend = self.models_folder(project).join(name).join(format!("{name}.blend"));
+        if model_slug(name) != name || !blend.is_file() {
+            return bad(format!("no model {name} in {project}"));
+        }
+        if self.window_blender_alive() == Some(true) || (crate::blender::answers(self.blender_port) && !self.hidden_blender_alive()) {
+            return bad(format!("Blender est ouvert dans sa fenêtre : ouvre-le là, avec Fichier > Ouvrir : {}", blend.display()));
+        }
+        if self.hidden_blender_alive() {
+            crate::blender::command(self.blender_port, "atelier_open", json!({"filepath": blend.to_string_lossy()}), Duration::from_secs(60))?;
+            self.show_blender()?;
+        } else {
+            let scene = self.blender_scene();
+            fs::create_dir_all(scene.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+            fs::copy(&blend, &scene).map_err(|e| e.to_string())?;
+            self.show_blender()?;
+        }
+        Ok(json!({"opened": name, "project": project}))
+    }
+
     pub fn project_view(&self, name: &str) -> Answer {
         if !self.has_project(name) {
             return bad(format!("unknown project: {name}"));
@@ -2475,10 +2650,10 @@ impl Atelier {
         let config = self.config();
         let project_list: Vec<Value> = config["projects"].as_object().into_iter().flatten().map(|(name, settings)| {
             json!({"name": name, "path": settings["path"], "roblox": !command_of(settings.get("serve")).is_empty(),
-                   "test": command_of(settings.get("test")).join(" ")})
+                   "test": command_of(settings.get("test")).join(" "), "category": category_of(settings)})
         }).collect();
         json!({"model": self.backend.view(), "agents": agents, "tasks": tasks,
-               "project": self.active_project(), "project_list": project_list,
+               "project": self.active_project(), "project_list": project_list, "categories": self.categories(),
                "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
                "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
@@ -2583,6 +2758,13 @@ impl Atelier {
             ("GET", ["api", "request", id]) => self.request_status(id),
             ("POST", ["api", "request", id]) => self.answer_request(id, body["approve"] == true, &text("reason").unwrap_or_default()),
             ("POST", ["api", "blender", "show"]) => self.show_blender().map(|window| json!({"ok": true, "window": window})),
+            ("POST", ["api", "blender", "models"]) => {
+                let project = if body["all"] == true { None } else { Some(self.project_for(&body)) };
+                self.models(project.as_deref())
+            }
+            ("POST", ["api", "blender", "save"]) => self.save_model(&text("name").unwrap_or_default(), text("title").as_deref(), Some(&self.project_for(&body))),
+            ("POST", ["api", "blender", "open"]) => self.open_model(&self.project_for(&body), &text("name").unwrap_or_default()),
+            ("POST", ["api", "project", name, "category"]) => self.set_project_category(name, &text("category").unwrap_or_default()),
             ("POST", ["api", "show"]) => {
                 self.show.store(true, Ordering::SeqCst);
                 self.wake();
@@ -2663,6 +2845,74 @@ fn remove_copy(repo: &Path, folder: &Path) {
     }
     let _ = fs::remove_dir_all(folder);
     let _ = git(&["worktree", "prune"], repo);
+}
+
+/// The categories every player has.
+pub const CATEGORIES: [&str; 4] = ["Jeux", "Outils", "Sites", "Autres"];
+
+/// A project's category: the one chosen, else « Jeux » for a Roblox game.
+pub fn category_of(settings: &Value) -> String {
+    if let Some(category) = settings["category"].as_str().filter(|c| !c.is_empty()) {
+        return category.to_owned();
+    }
+    let path = Path::new(settings["path"].as_str().unwrap_or(""));
+    let roblox = !command_of(settings.get("serve")).is_empty() || path.join("default.project.json").is_file();
+    if roblox { "Jeux" } else { "Autres" }.to_owned()
+}
+
+/// A model's folder and file name: lowercase letters, digits and _, without accents.
+pub fn model_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        let plain = match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ÿ' => 'y',
+            other => other,
+        };
+        if plain.is_ascii_alphanumeric() {
+            slug.push(plain);
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    let slug = slug.trim_end_matches('_');
+    head(slug, 48).trim_end_matches('_').to_owned()
+}
+
+/// The models in a project's models folder, each as its meta.json says, with its files.
+fn models_in(project: &str, folder: &Path) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    entries.flatten().filter(|e| e.path().is_dir()).filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let place = entry.path();
+        let blend = place.join(format!("{name}.blend"));
+        if !blend.is_file() {
+            return None;
+        }
+        let meta: Value = fs::read_to_string(place.join("meta.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let modified = fs::metadata(&blend).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let file = |path: PathBuf| if path.is_file() { json!(path.to_string_lossy()) } else { Value::Null };
+        Some(json!({
+            "name": name,
+            "title": meta["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&name),
+            "project": project,
+            "folder": place.to_string_lossy(),
+            "blend": blend.to_string_lossy(),
+            "fbx": file(place.join(format!("{name}.fbx"))),
+            "preview": file(place.join("preview.png")),
+            "updated": meta["updated"].as_f64().unwrap_or(modified),
+            "created": meta["created"].as_f64().unwrap_or(modified),
+            "triangles": meta["triangles"],
+            "materials": meta["materials"],
+        }))
+    }).collect()
 }
 
 fn valid_name(name: &str) -> bool {

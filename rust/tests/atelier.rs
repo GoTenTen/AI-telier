@@ -96,6 +96,8 @@ impl World {
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
             blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+            titler: Some(std::sync::Arc::new(|asked: &str| if asked.contains("SHORT-TITLE") { Ok("« Mobilier de rue. »
+".to_owned()) } else { Err("no titles in tests".to_owned()) })),
         };
         let atelier = Atelier::new(paths, options);
         atelier.backend.pretend("llama.cpp", "http://127.0.0.1:8080");
@@ -1857,4 +1859,122 @@ fn the_chief_merges_and_pushes_when_asked() {
     assert_eq!(there.trim(), git(&["rev-parse", "HEAD"], &world.repo).unwrap().trim(), "GitHub has it");
     let nowhere = chief.run_tool("push_branch", &json!({"project": "Demo", "branch": "no-such-branch"}));
     assert!(nowhere["error"].as_str().unwrap().contains("nothing was sent"), "{nowhere}");
+}
+
+#[test]
+fn a_short_title_is_what_the_model_said_cleaned() {
+    use atelier::atelier::short_title;
+    assert_eq!(short_title("« Mobilier de rue. »\n").as_deref(), Some("Mobilier de rue"));
+    assert_eq!(short_title("\n  \"Fix the jump\"  \nbecause…").as_deref(), Some("Fix the jump"), "the first line only");
+    assert_eq!(short_title("Titre : Corriger le saut.").as_deref(), Some("Corriger le saut"));
+    assert_eq!(short_title("**Boutique d'armes**").as_deref(), Some("Boutique d'armes"));
+    assert_eq!(short_title("  \n \"\" "), None, "nothing usable");
+    let long = short_title(&"mot ".repeat(30)).unwrap();
+    assert!(long.chars().count() <= 48 && long.ends_with('…'), "{long}");
+}
+
+#[test]
+fn a_task_gets_a_short_title_written_from_its_text() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let long = "SHORT-TITLE Dans une autre discussion, dans la branche Street Props, on a commencé le mobilier de rue : finis les bancs et les lampadaires";
+    let task = world.atelier.start_task(long, Some("Demo"), Vec::new(), None).unwrap();
+    let id = task["id"].as_str().unwrap().to_owned();
+    assert!(task["title"].as_str().unwrap().starts_with("SHORT-TITLE Dans une autre"), "its first words at once: {}", task["title"]);
+    let title_of = |world: &World, id: &str| world.atelier.state()["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["title"].clone();
+    wait_until("the short title", || title_of(&world, &id) == "Mobilier de rue");
+    let saved = fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap();
+    assert!(saved.contains("\"Mobilier de rue\""), "kept for the next start: {saved}");
+    assert_eq!(task["task"], long, "the task itself is whole");
+
+    // Nothing better said: the first words stay.
+    let other = world.atelier.start_task("Second task, nothing to title", Some("Demo"), Vec::new(), None).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(title_of(&world, other["id"].as_str().unwrap()), "Second task, nothing to title");
+}
+
+#[test]
+fn projects_are_put_in_categories() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let category = |world: &World| world.atelier.state()["project_list"][0]["category"].clone();
+    assert_eq!(category(&world), "Autres", "a folder of anything");
+    fs::write(world.repo.join("default.project.json"), "{}").unwrap();
+    assert_eq!(category(&world), "Jeux", "a Roblox game, by itself");
+    assert_eq!(world.atelier.state()["categories"], json!(["Jeux", "Outils", "Sites", "Autres"]));
+
+    let (status, said) = world.call("/api/project/Demo/category", Some(json!({"category": "Outils"})));
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(category(&world), "Outils", "the player's choice wins");
+    world.atelier.set_project_category("Demo", " Prototypes ").unwrap();
+    assert_eq!(category(&world), "Prototypes");
+    assert_eq!(world.atelier.state()["categories"], json!(["Jeux", "Outils", "Sites", "Autres", "Prototypes"]), "a new one is kept");
+    world.atelier.set_project_category("Demo", "Jeux").unwrap();
+    assert!(world.atelier.categories().contains(&"Prototypes".to_owned()), "kept, even empty");
+    assert!(world.atelier.set_project_category("Demo", "").is_err());
+    assert!(world.atelier.set_project_category("Demo", "../bad").is_err());
+    assert!(world.atelier.set_project_category("Nope", "Jeux").is_err());
+    let config: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["projects"]["Demo"]["category"], "Jeux", "saved");
+}
+
+#[test]
+fn a_models_name_makes_a_plain_folder_name() {
+    use atelier::atelier::model_slug;
+    assert_eq!(model_slug("Épée longue"), "epee_longue");
+    assert_eq!(model_slug("  Banc public (v2) "), "banc_public_v2");
+    assert_eq!(model_slug("../../Windows"), "windows");
+    assert_eq!(model_slug("¿?"), "");
+    assert!(model_slug(&"a".repeat(80)).len() <= 48);
+}
+
+#[test]
+fn models_are_saved_in_the_project_listed_and_opened() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"blender": example("fake_blender").to_string_lossy()}));
+    assert_eq!(world.atelier.models(None).unwrap()["models"], json!([]), "none yet");
+    assert!(world.atelier.save_model("Épée", None, None).is_err(), "no Blender open: it says so");
+    world.atelier.show_blender().unwrap();
+    wait_until("Blender to answer", || atelier::blender::answers(world.atelier.blender_port));
+
+    let sword = world.atelier.save_model("Épée longue", None, None).unwrap();
+    let folder = world.repo.join("art").join("3d").join("epee_longue");
+    assert_eq!(sword["name"], "epee_longue");
+    assert_eq!(sword["title"], "Épée longue", "the name as said, to read");
+    assert_eq!(sword["project"], "Demo");
+    for file in ["epee_longue.blend", "epee_longue.fbx", "meta.json", "preview.png"] {
+        assert!(folder.join(file).is_file(), "{file} in {}", folder.display());
+    }
+    assert_eq!(sword["preview"], json!(folder.join("preview.png").to_string_lossy()));
+    assert_eq!(sword["triangles"], 12);
+
+    // Through a session's tool, in its task's project; the same name again: updated.
+    let task = world.atelier.start_task("Model a bench", Some("Demo"), Vec::new(), None).unwrap();
+    let session = world.mcp(task["id"].as_str());
+    let bench = session.run_tool("blender_save_model", &json!({"name": "banc", "title": "Banc public"}));
+    assert_eq!(bench["title"], "Banc public", "{bench}");
+    let again = world.atelier.save_model("epee longue", Some("Épée longue v2"), Some("Demo")).unwrap();
+    assert_eq!(again["name"], "epee_longue");
+    let listed = session.run_tool("blender_models", &json!({}));
+    let names: Vec<&str> = listed["models"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["epee_longue", "banc"], "newest first, once each: {listed}");
+    assert_eq!(listed["models"][0]["title"], "Épée longue v2");
+    assert_eq!(session.run_tool("blender_models", &json!({"all": true}))["models"].as_array().unwrap().len(), 2);
+    assert!(world.atelier.models(Some("Nope")).is_err());
+
+    // Opened: the panel's scene becomes a copy of it.
+    let kept = fs::read_to_string(folder.join("epee_longue.blend")).unwrap();
+    world.atelier.save_model("Lampe", None, None).unwrap();
+    world.atelier.open_model("Demo", "epee_longue").unwrap();
+    assert!(world.atelier.blender_pane(), "shown in its panel");
+    assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), kept);
+    assert!(world.atelier.open_model("Demo", "nothing").is_err());
+    assert!(world.atelier.open_model("Demo", "../epee_longue").is_err(), "only a model's own folder");
+    world.atelier.hide_blender();
+
+    // Blender closed: opened all the same, from its file.
+    world.atelier.open_model("Demo", "banc").unwrap();
+    wait_until("Blender to answer", || atelier::blender::answers(world.atelier.blender_port));
+    assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), fs::read_to_string(world.repo.join("art/3d/banc/banc.blend")).unwrap());
+    world.atelier.hide_blender();
 }

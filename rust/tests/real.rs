@@ -363,3 +363,42 @@ fn the_real_blender_shows_its_scene_without_a_window() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&top);
 }
+
+#[test]
+#[ignore = "the real Blender, without a window"]
+fn the_real_blender_saves_a_model_and_opens_it_again() {
+    let exe = atelier::blender::find().expect("Blender is installed on this PC");
+    let top = std::env::temp_dir().join(format!("atelier-real-model-{}", random_id()));
+    let scene = top.join("scene.blend");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = atelier::blender::start_hidden(&exe, &top.join("atelier_view.py"), &scene, port, std::process::id()).unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) && atelier::blender::changes(port).is_err() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let wait = Duration::from_secs(120);
+    atelier::blender::command(port, "execute_code", json!({"code": "import bpy\nbpy.data.objects['Cube'].scale = (0.2, 0.2, 2)"}), wait).unwrap();
+    let folder = top.join("art").join("3d").join("epee");
+    let ran = atelier::blender::command(port, "execute_code", json!({"code": atelier::blender::save_code(&folder, "epee", "Épée « test »", "Demo")}), wait).unwrap();
+    println!("{ran}");
+    let meta: Value = serde_json::from_str(&fs::read_to_string(folder.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["title"], "Épée « test »");
+    assert_eq!(meta["project"], "Demo");
+    assert_eq!(meta["triangles"], 12, "a cube: {meta}");
+    assert_eq!(meta["objects"], 1);
+    assert!(folder.join("epee.blend").is_file() && folder.join("epee.fbx").is_file(), "{ran}");
+    let picture = folder.join("preview.png");
+    atelier::blender::command(port, "atelier_view", json!({"filepath": picture.to_string_lossy(), "width": 128, "height": 128}), wait).unwrap();
+    assert!(picture.is_file());
+
+    // Changed after, then the saved one opened again: the scene is the saved one.
+    atelier::blender::command(port, "execute_code", json!({"code": "import bpy\nbpy.data.objects['Cube'].scale = (1, 1, 1)"}), wait).unwrap();
+    atelier::blender::command(port, "atelier_open", json!({"filepath": folder.join("epee.blend").to_string_lossy()}), wait).unwrap();
+    let cube = atelier::blender::command(port, "get_object_info", json!({"name": "Cube"}), wait).unwrap();
+    assert!((cube["scale"][2].as_f64().unwrap() - 2.0).abs() < 1e-6, "{cube}");
+    let more = atelier::blender::command(port, "execute_code", json!({"code": "import bpy\nprint(bpy.data.filepath)"}), wait).unwrap();
+    assert!(more["result"].as_str().unwrap().contains("scene.blend"), "it goes on in the panel's scene, not the model: {more}");
+    let _ = atelier::blender::command(port, "quit", json!({}), Duration::from_secs(10));
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&top);
+}

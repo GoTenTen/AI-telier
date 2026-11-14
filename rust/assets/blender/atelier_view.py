@@ -170,6 +170,16 @@ def new_scene(params):
     return {"changes": changes}
 
 
+def open_model(params):
+    """A saved model in place of the scene: the scene becomes a copy of it."""
+    path = params.get("filepath", "")
+    if not os.path.isfile(path):
+        raise ValueError(f"No such file: {path}")
+    bpy.ops.wm.open_mainfile(filepath=path)
+    changed()
+    return {"changes": changes, "filepath": bpy.data.filepath}
+
+
 def hand_over(params):
     save()
     return {"filepath": bpy.data.filepath}
@@ -184,6 +194,7 @@ COMMANDS = {
     "atelier_changes": lambda params: {"changes": changes},
     "atelier_new": new_scene,
     "atelier_hand_over": hand_over,
+    "atelier_open": open_model,
 }
 
 

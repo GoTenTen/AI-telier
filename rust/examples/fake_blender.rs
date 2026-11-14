@@ -114,7 +114,25 @@ fn hidden(port: u16, opened: Option<String>) {
             "execute_code" | "atelier_new" => {
                 changes += 1;
                 save(changes);
+                // The Ai-telier's model saving: its files, as Blender would write them.
+                let code = params["code"].as_str().unwrap_or("");
+                let start = "folder, name, title, project = ";
+                if let Some(line) = code.lines().find(|l| l.starts_with(start))
+                    && let Ok(Value::Array(said)) = serde_json::from_str::<Value>(&format!("[{}]", &line[start.len()..])) {
+                    let text = |at: usize| said[at].as_str().unwrap_or("").to_owned();
+                    let folder = std::path::PathBuf::from(text(0));
+                    let _ = std::fs::create_dir_all(&folder);
+                    let _ = std::fs::write(folder.join(format!("{}.blend", text(1))), changes.to_string());
+                    let _ = std::fs::write(folder.join(format!("{}.fbx", text(1))), "fbx");
+                    let meta = json!({"title": text(2), "project": text(3), "updated": changes as f64, "created": 1.0, "triangles": 12, "materials": 1});
+                    let _ = std::fs::write(folder.join("meta.json"), meta.to_string());
+                }
                 json!({"executed": true, "result": "ran\n", "changes": changes})
+            }
+            "atelier_open" => {
+                changes = std::fs::read_to_string(params["filepath"].as_str().unwrap_or("")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                save(changes);
+                json!({"changes": changes})
             }
             "atelier_view" | "get_viewport_screenshot" => {
                 let width = params["width"].as_u64().or(params["max_size"].as_u64()).unwrap_or(64) as u32;

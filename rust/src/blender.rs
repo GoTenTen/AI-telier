@@ -163,6 +163,49 @@ pub fn command(port: u16, kind: &str, params: Value, wait: Duration) -> Result<V
     }
 }
 
+/// A Python string, as JSON writes it: Python reads it the same.
+fn python_text(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+/// The script that saves the open scene as a model in `folder`: a copy of the
+/// .blend (the scene stays where it is), an FBX for Roblox Studio, and meta.json
+/// with its title, its project and what it is made of. It prints meta.json.
+pub fn save_code(folder: &std::path::Path, name: &str, title: &str, project: &str) -> String {
+    format!(r#"import bpy, json, os, time
+folder, name, title, project = {folder}, {name}, {title}, {project}
+os.makedirs(folder, exist_ok=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(folder, name + ".blend"), copy=True, check_existing=False)
+fbx = os.path.join(folder, name + ".fbx")
+try:
+    bpy.ops.export_scene.fbx(filepath=fbx, use_selection=False, object_types={{"MESH", "ARMATURE", "EMPTY"}},
+                             apply_scale_options="FBX_SCALE_UNITS", bake_space_transform=True)
+except Exception as error:
+    print("no FBX:", error)
+depsgraph = bpy.context.evaluated_depsgraph_get()
+triangles, shapes = 0, 0
+for obj in bpy.context.scene.objects:
+    if obj.type == "MESH" and obj.visible_get():
+        shapes += 1
+        mesh = obj.evaluated_get(depsgraph).to_mesh()
+        mesh.calc_loop_triangles()
+        triangles += len(mesh.loop_triangles)
+        obj.evaluated_get(depsgraph).to_mesh_clear()
+materials = len({{slot.material.name for obj in bpy.context.scene.objects for slot in obj.material_slots if slot.material}})
+place = os.path.join(folder, "meta.json")
+meta = {{}}
+if os.path.exists(place):
+    with open(place, encoding="utf-8") as kept:
+        meta = json.load(kept)
+now = time.time()
+meta.setdefault("created", now)
+meta.update({{"title": title, "project": project, "updated": now, "triangles": triangles, "materials": materials, "objects": shapes}})
+with open(place, "w", encoding="utf-8") as out:
+    json.dump(meta, out, ensure_ascii=False, indent=1)
+print(json.dumps(meta, ensure_ascii=False))
+"#, folder = python_text(&folder.to_string_lossy()), name = python_text(name), title = python_text(title), project = python_text(project))
+}
+
 /// Where the panel looks at the scene from: around its middle, in degrees, and how near.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Eye {

@@ -107,6 +107,7 @@ impl World {
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
             blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+            titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
         };
         let atelier = Atelier::new(paths, options);
         Self { top, repo, atelier, cli_log, studio }
@@ -395,6 +396,7 @@ fn a_mission_starts_from_its_dialog() {
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
             blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+            titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -522,6 +524,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
             blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+            titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(paths, options);
     atelier.refresh_models();
@@ -604,6 +607,7 @@ fn listening_window(world: &World, heard: Arc<Mutex<Vec<(atelier::sounds::Sound,
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
         blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+        titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -702,6 +706,7 @@ fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (
         clipboard: Arc::new(move || copied.lock().unwrap().clone()),
         microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
         blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+        titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(paths, options);
     let app = App::new(atelier.clone(), None);
@@ -810,6 +815,7 @@ fn dictating_window(world: &World, microphone: atelier::voice::Microphone) -> (A
         clipboard: Arc::new(atelier::view::Copied::default),
         microphone,
         blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
+        titler: Some(std::sync::Arc::new(|_: &str| Err("no titles in tests".to_owned()))),
     };
     let atelier = Atelier::new(Paths::under(&world.top.join("home")), options);
     let app = App::new(atelier.clone(), None);

@@ -20,10 +20,11 @@ pub const AGENT_TOOLS: [&str; 7] =
 /// What a chief has, besides the local agents.
 pub const CHIEF_TOOLS: [&str; 13] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task", "merge_task", "push_branch"];
 /// Blender's, for every session: the add-on in the open Blender answers them directly.
-pub const BLENDER_TOOLS: [&str; 4] = ["blender_scene", "blender_object", "blender_run", "blender_look"];
-/// The Blender tools that only look, used without being asked. A script (blender_run)
-/// can do anything Python can: the player allows each one, in the session.
-pub const BLENDER_LOOKING: [&str; 3] = ["blender_scene", "blender_object", "blender_look"];
+pub const BLENDER_TOOLS: [&str; 7] = ["blender_scene", "blender_object", "blender_run", "blender_look", "blender_save_model", "blender_models", "blender_open_model"];
+/// The Blender tools used without being asked: they look, or keep a copy of the
+/// model in the project. A script (blender_run) can do anything Python can, and
+/// opening a model replaces the scene: the player allows each one, in the session.
+pub const BLENDER_LOOKING: [&str; 5] = ["blender_scene", "blender_object", "blender_look", "blender_save_model", "blender_models"];
 /// How long a script in Blender may take.
 const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
 const BLENDER_WAIT: Duration = Duration::from_secs(60);
@@ -117,6 +118,18 @@ fn all_tools() -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}),
         json!({"name": "blender_look", "description": "A picture of the Blender scene as it is now, to see what the model looks like. Look after each change that matters.",
                "inputSchema": {"type": "object", "properties": {"max_size": {"type": "integer", "description": "largest side in pixels, 800 by default"}}}}),
+        json!({"name": "blender_save_model",
+               "description": "Save the model in the Blender scene to the project's 3D library (art/3d/<name>/ in the project's folder): a .blend, an FBX for Roblox Studio, a picture, and its size. The user finds it in the Ai-telier's « Modèles 3D » page. Save it when a model is done or after each step that matters; saved again under the same name, it is updated. Start the next model in a new scene (bpy.ops.wm.read_homefile) so they don't mix.",
+               "inputSchema": {"type": "object", "properties": {
+                   "name": {"type": "string", "description": "short, it names the folder and files, e.g. « epee longue »"},
+                   "title": {"type": "string", "description": "what the user reads, in their language, e.g. « Épée longue »; default: the name"},
+                   "project": {"type": "string", "description": "default: your task's project, else the one chosen in the Ai-telier"}},
+                   "required": ["name"]}}),
+        json!({"name": "blender_models", "description": "The 3D models already saved: of a project, or of all of them (all: true), newest first, with their files.",
+               "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "all": {"type": "boolean"}}}}),
+        json!({"name": "blender_open_model", "description": "Open a saved model in the Ai-telier's Blender panel, to change it. It replaces the scene there: save the model being made first (blender_save_model).",
+               "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "its name, as blender_models lists it"},
+                   "project": {"type": "string"}}, "required": ["name"]}}),
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
         json!({"name": "mission_screen", "description": "What a super agent or a Claude sub agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
@@ -292,6 +305,12 @@ impl Mcp {
             "blender_object" => self.blender("get_object_info", json!({"name": args["name"]}), BLENDER_WAIT),
             "blender_run" => self.blender("execute_code", json!({"code": args["code"]}), BLENDER_RUN_WAIT),
             "blender_look" => self.blender_look(args),
+            "blender_save_model" => self.call("/api/blender/save", Some(json!({"name": args["name"], "title": args["title"], "project": args["project"], "task": self.task}))),
+            "blender_models" => {
+                let all = args["all"] == true;
+                self.call("/api/blender/models", Some(json!({"project": if all { Value::Null } else { args["project"].clone() }, "task": if all { None } else { self.task.clone() }, "all": all})))
+            }
+            "blender_open_model" => self.call("/api/blender/open", Some(json!({"name": args["name"], "project": args["project"], "task": self.task}))),
             "list_branches" => self.call("/api/branches", Some(json!({"project": args["project"]}))),
             "mission_screen" => self.call(&format!("/api/mission/{id}/screen"), None),
             "tell_mission" => self.call(&format!("/api/mission/{id}/message"), Some(json!({"message": args["message"]}))),

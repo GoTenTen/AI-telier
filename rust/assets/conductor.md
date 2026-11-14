@@ -146,5 +146,12 @@ ton travail). Si Blender est fermé, ton premier appel l'ouvre de lui-même, san
 sa scène s'affiche dans le panneau Blender de l'Ai-telier, à côté de toi, et le joueur
 y voit ce que tu construis. Cette scène est sauvée après chaque script. Si le joueur l'a
 ouvert dans la fenêtre de Blender, un script ne s'annule pas : sauve d'abord quand il a du
-travail ouvert. Pour Roblox Studio, exporte en FBX ou OBJ dans le dossier du projet, puis
-dis au joueur comment l'importer.
+travail ouvert.
+
+Quand un modèle est fini (ou après chaque étape qui compte), `blender_save_model(name,
+title)` le range dans la bibliothèque 3D du projet, `art/3d/<name>/` : le `.blend`, un FBX
+pour Roblox Studio, une image et sa taille. Le joueur le retrouve dans la page « Modèles
+3D » de l'Ai-telier. Rangé de nouveau sous le même nom, il est mis à jour. Commence le
+modèle suivant dans une nouvelle scène (`bpy.ops.wm.read_homefile()`) pour ne pas les
+mélanger. `blender_models` liste ceux déjà rangés, `blender_open_model(name)` en rouvre un
+pour le changer. Dis au joueur comment importer le FBX dans Roblox Studio.
