@@ -21,6 +21,8 @@ mod pages;
 use pages::Library;
 
 const PANE_MIN: f32 = 160.0;
+/// How long a page takes to show when it changes, in seconds.
+const PAGE_FADE: f32 = 0.14;
 const SIDE: f32 = 300.0;
 /// The side panel folded away.
 const RAIL: f32 = 44.0;
@@ -331,6 +333,11 @@ pub struct App {
     project_views_read: Option<Instant>,
     /// The category the projects page shows, or all.
     project_filter: String,
+    /// The project whose page is open, in the projects page.
+    project_open: Option<String>,
+    /// The pages seen before, to go back to; and when the page last changed.
+    history: Vec<(Tab, Option<String>)>,
+    page_since: Instant,
     library: Library,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
@@ -403,6 +410,21 @@ pub fn short_model(name: &str) -> String {
 /// The folder's own name, to offer as the project's.
 pub fn folder_name(path: &str) -> String {
     path.trim().trim_matches('"').trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
+}
+
+/// What a task is doing, in a colour and a few words, from its session's state.
+fn task_state(task: &Value, terminal: Option<&Value>) -> (Color32, String) {
+    match terminal {
+        Some(t) if t["asking"] == true => (sound_colour(Sound::Blocked), "t'attend".to_owned()),
+        Some(t) if t["waiting"] == true => (sound_colour(Sound::Done), "a fini".to_owned()),
+        Some(t) if t["working"] == true => (RUN, "travaille".to_owned()),
+        Some(_) => (OK, match task["commits"].as_i64().unwrap_or(0) {
+            0 => "ouverte".to_owned(),
+            1 => "1 commit".to_owned(),
+            n => format!("{n} commits"),
+        }),
+        None => (OFF, "en pause".to_owned()),
+    }
 }
 
 fn status_label(status: &str) -> &str {
@@ -904,6 +926,7 @@ impl App {
         let tab = match probe.as_ref().and_then(|p| p.tab.as_deref()) {
             Some("projects") => Tab::Projects,
             Some("models") => Tab::Models,
+            Some("project") => Tab::Projects,
             Some("connections") => Tab::Links,
             Some("model") => Tab::Model,
             Some("settings") => Tab::Settings,
@@ -943,9 +966,11 @@ impl App {
             }
             _ => Dialog::None,
         };
+        let project_open = (std::env::var("ATELIER_PROBE_TAB").as_deref() == Ok("project")).then(|| state["project"].as_str().unwrap_or("").to_owned());
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
-               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(),
+               project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, done_tx, done_rx }
     }
@@ -989,6 +1014,10 @@ impl App {
 
     fn new_mission(&mut self, ctx: &egui::Context) {
         let project = self.current_project();
+        self.new_mission_in(ctx, project);
+    }
+
+    fn new_mission_in(&mut self, ctx: &egui::Context, project: String) {
         let reading = Some(self.read_branches(ctx, &project));
         self.dialog = Dialog::NewMission { project, from: String::new(), branches: Vec::new(), mission: String::new(), reading };
     }
@@ -1060,23 +1089,24 @@ impl App {
     fn start_area(&mut self, ui: &mut egui::Ui) {
         let settings = self.state["settings"].clone();
         let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
+        let width = ui.available_width();
+        if icon_button(ui, Some(icon::TASK), "Nouvelle tâche", Look::Main, Some(width)).clicked() {
+            self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
+        }
         ui.horizontal(|ui| {
             let width = ui.available_width() - 38.0;
-            if icon_button(ui, Some(icon::TASK), "Nouvelle tâche", Look::Main, Some(width)).clicked() {
-                self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
+            if icon_button(ui, Some(icon::CHAT), "Session libre", Look::Plain, Some(width)).on_hover_text("Une session Claude Code (ou Antigravity) ouverte tout de suite, comme chef d'orchestre").clicked() {
+                match self.atelier.open_free_session(&chosen) {
+                    Ok(terminal) => self.reveal_terminal(&terminal.id),
+                    Err(problem) => self.notice = problem.to_string(),
+                }
             }
             let (rect, more) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
             ui.painter().rect_filled(rect, 6.0, if more.hovered() { theme::HOVER() } else { theme::IDLE() });
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(19.0), theme::TEXT());
-            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Session libre, mission, agent local");
+            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mission, agent local");
             egui::Popup::menu(&more).width(220.0).show(|ui| {
-                if icon_button(ui, Some(icon::CHAT), "Session libre", Look::Plain, Some(210.0)).on_hover_text("Une IA chef d'orchestre, qui lance et relit le travail des autres").clicked() {
-                    match self.atelier.open_free_session(&chosen) {
-                        Ok(terminal) => self.reveal_terminal(&terminal.id),
-                        Err(problem) => self.notice = problem.to_string(),
-                    }
-                }
                 if icon_button(ui, Some(icon::FLAG), "Nouvelle mission", Look::Plain, Some(210.0)).on_hover_text("Un super agent, seul sur une mission, dans sa branche").clicked() {
                     self.new_mission(ui.ctx());
                 }
@@ -1226,36 +1256,11 @@ impl App {
         let mut empty = true;
         for task in self.state["tasks"].as_array().cloned().unwrap_or_default() {
             empty = false;
-            let terminal = by_id(&task["terminal"]);
-            let (colour, tag) = match terminal {
-                Some(t) if t["asking"] == true => (sound_colour(Sound::Blocked), "t'attend".to_owned()),
-                Some(t) if t["waiting"] == true => (sound_colour(Sound::Done), "a fini".to_owned()),
-                Some(t) if t["working"] == true => (RUN, "travaille".to_owned()),
-                Some(_) => (OK, match task["commits"].as_i64().unwrap_or(0) {
-                    0 => "ouverte".to_owned(),
-                    1 => "1 commit".to_owned(),
-                    n => format!("{n} commits"),
-                }),
-                None => (OFF, "en pause".to_owned()),
-            };
+            let (colour, tag) = task_state(&task, by_id(&task["terminal"]));
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
             let name = format!("{}{}", if task["super"] == true { "★ " } else { "" }, task["title"].as_str().unwrap_or(""));
             if self.row(ui, colour, &name, &tag) {
-                match task["terminal"].as_str() {
-                    Some(id) => self.reveal_terminal(id),
-                    None => {
-                        let ident = task["id"].as_str().unwrap_or("").to_owned();
-                        match self.atelier.resume_task(&ident) {
-                            Ok(view) => {
-                                if let Some(id) = view["terminal"].as_str() {
-                                    self.reveal_terminal(id);
-                                }
-                                self.read_state();
-                            }
-                            Err(problem) => self.notice = problem.to_string(),
-                        }
-                    }
-                }
+                self.open_task(&task);
             }
         }
         for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
@@ -1282,7 +1287,30 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 
+    /// Shows a task's session, started again if it was closed.
+    fn open_task(&mut self, task: &Value) {
+        match task["terminal"].as_str() {
+            Some(id) => self.reveal_terminal(id),
+            None => {
+                let ident = task["id"].as_str().unwrap_or("").to_owned();
+                match self.atelier.resume_task(&ident) {
+                    Ok(view) => {
+                        if let Some(id) = view["terminal"].as_str() {
+                            self.reveal_terminal(id);
+                        }
+                        self.read_state();
+                    }
+                    Err(problem) => self.notice = problem.to_string(),
+                }
+            }
+        }
+    }
+
     fn row(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> bool {
+        let id = ui.next_auto_id();
+        if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) || ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0))) {
+            ui.painter().rect_filled(egui::Rect::from_min_size(ui.cursor().min - vec2(4.0, 1.0), vec2(ui.available_width() + 8.0, 24.0)), 6.0, theme::IDLE());
+        }
         let response = ui.horizontal(|ui| {
             dot(ui, colour);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1307,7 +1335,7 @@ impl App {
     }
 
     fn reveal_terminal(&mut self, id: &str) {
-        self.tab = Tab::Work;
+        self.go(Tab::Work, None);
         self.focused = Some(id.to_owned());
         self.reveal = Some(format!("t-{id}"));
         for terminal in self.atelier.terminals() {
@@ -1634,7 +1662,7 @@ impl App {
         match self.atelier.show_blender() {
             Ok(_) => {
                 self.links_read_at = None;
-                self.tab = Tab::Work;
+                self.go(Tab::Work, None);
             }
             Err(problem) => self.notice = problem.to_string(),
         }
@@ -3282,11 +3310,19 @@ impl App {
                 self.rail(ui);
             }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8)).show(ui, |ui| match self.tab {
-            Tab::Work => self.panels(ui),
-            Tab::Projects => self.projects_page(ui),
-            Tab::Models => self.models_page(ui),
-            _ => self.column_page(ui),
+        self.keys(&ctx);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8)).show(ui, |ui| {
+            let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
+            if shown < 1.0 && self.tab != Tab::Work {
+                ui.set_opacity(0.35 + 0.65 * egui::emath::easing::cubic_out(shown));
+                ctx.request_repaint();
+            }
+            match self.tab {
+                Tab::Work => self.panels(ui),
+                Tab::Projects => self.projects_page(ui),
+                Tab::Models => self.models_page(ui),
+                _ => self.column_page(ui),
+            }
         });
         if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
             self.notice_bubble(&ctx);

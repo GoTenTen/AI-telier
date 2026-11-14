@@ -137,6 +137,16 @@ fn fact(ui: &mut egui::Ui, text: &str) {
     ui.painter().galley(rect.min + vec2(6.0, 3.0), galley, theme::WEAK());
 }
 
+/// A section's heading in a page, painted, with what it holds under it.
+fn section(ui: &mut egui::Ui, title: &str, words: &str) {
+    let height = if words.is_empty() { 24.0 } else { 40.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(15.0), theme::TEXT());
+    if !words.is_empty() {
+        ui.painter().text(rect.left_top() + vec2(0.0, 21.0), egui::Align2::LEFT_TOP, words, egui::FontId::proportional(12.0), theme::WEAK());
+    }
+}
+
 /// "14 nov.", or the hour for today.
 fn day_of(seconds: f64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -159,6 +169,55 @@ fn open_folder(path: &str) {
 }
 
 impl App {
+    /// Goes to a page, remembering the one left, to come back to.
+    pub(super) fn go(&mut self, tab: Tab, project: Option<String>) {
+        let here = (self.tab, self.project_open.clone());
+        if here == (tab, project.clone()) {
+            return;
+        }
+        self.history.push(here);
+        if self.history.len() > 30 {
+            self.history.remove(0);
+        }
+        self.tab = tab;
+        self.project_open = project;
+        self.page_since = Instant::now();
+        self.logins_read_at = None;
+    }
+
+    /// Back to the page before.
+    pub(super) fn back(&mut self) {
+        if let Some((tab, project)) = self.history.pop() {
+            self.tab = tab;
+            self.project_open = project;
+            self.page_since = Instant::now();
+        } else if self.project_open.is_some() {
+            self.project_open = None;
+            self.page_since = Instant::now();
+        }
+    }
+
+    /// The keys that move around: back, a new task.
+    pub(super) fn keys(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let typing = ctx.memory(|m| m.focused().is_some());
+        let (back, escape, new_task) = ctx.input(|i| (
+            i.pointer.button_pressed(egui::PointerButton::Extra1) || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
+            i.key_pressed(egui::Key::Escape),
+            i.modifiers.command && i.key_pressed(egui::Key::N),
+        ));
+        // Escape leaves a project's page; in a session, it is the session's.
+        if back || (escape && !typing && self.project_open.is_some() && self.tab == Tab::Projects) {
+            self.back();
+        }
+        // Not over a session: the keys are its own there.
+        if new_task && self.tab != Tab::Work && !typing {
+            self.dialog = Dialog::NewTask { project: self.current_project(), account: self.chosen_account(), task: String::new(), images: Vec::new() };
+        }
+    }
+
     /// The project in use, and a list to choose another.
     pub(super) fn project_switch(&mut self, ui: &mut egui::Ui) {
         let current = self.current_project();
@@ -196,7 +255,10 @@ impl App {
             }
             ui.separator();
             if ui.button("Tous mes projets…").clicked() {
-                self.tab = Tab::Projects;
+                self.go(Tab::Projects, None);
+            }
+            if !current.is_empty() && ui.button(format!("Discussions de {current}…")).clicked() {
+                self.go(Tab::Projects, Some(current.clone()));
             }
         });
     }
@@ -235,8 +297,8 @@ impl App {
             };
             painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(11.5), colour);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.tab = tab;
-                self.logins_read_at = None;
+                // The places go back to their top: a project's page closes.
+                self.go(tab, None);
             }
         }
     }
@@ -274,6 +336,12 @@ impl App {
     pub(super) fn projects_page(&mut self, ui: &mut egui::Ui) {
         self.library.read(&self.atelier, ui.ctx());
         self.read_project_views(ui.ctx());
+        if let Some(name) = self.project_open.clone() {
+            if self.state["project_list"].as_array().is_some_and(|list| list.iter().any(|p| p["name"] == name.as_str())) {
+                return self.project_page(ui, &name);
+            }
+            self.project_open = None;
+        }
         let current = self.current_project();
         let projects = self.state["project_list"].as_array().cloned().unwrap_or_default();
         let categories: Vec<String> = self.state["categories"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)).collect();
@@ -330,10 +398,6 @@ impl App {
                         });
                         ui.add_space(gap);
                     }
-                    if !current.is_empty() {
-                        ui.add_space(6.0);
-                        ui.allocate_ui_with_layout(vec2(ui.available_width().min(560.0), 10.0), Layout::top_down(Align::Min), |ui| self.projects_tab(ui));
-                    }
                 });
             });
         });
@@ -362,6 +426,24 @@ impl App {
         let name = project["name"].as_str().unwrap_or("").to_owned();
         let path = project["path"].as_str().unwrap_or("").to_owned();
         let category = project["category"].as_str().unwrap_or("").to_owned();
+        // The whole card opens the project's page; its buttons keep their own click.
+        let card = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()).id_salt(("project-card", &name)), |ui| {
+            self.project_card_inside(ui, &name, &path, &category, project, view, models, categories, active);
+        }).response;
+        let card = card.on_hover_cursor(egui::CursorIcon::PointingHand);
+        card.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ouvrir le projet {name}")));
+        if card.hovered() && !active {
+            ui.painter().rect_stroke(card.rect, 10.0, egui::Stroke::new(1.0, theme::ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
+        }
+        if card.clicked() {
+            self.go(Tab::Projects, Some(name));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_card_inside(&mut self, ui: &mut egui::Ui, name: &str, path: &str, category: &str, project: &Value, view: &Value, models: usize, categories: &[String], active: bool) {
+        let _ = project;
+        let (name, path, category) = (name.to_owned(), path.to_owned(), category.to_owned());
         let stroke = if active { theme::ACCENT().gamma_multiply(0.8) } else { theme::EDGE() };
         egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -406,8 +488,14 @@ impl App {
                 if !tests.is_empty() {
                     fact(ui, match tests { "passed" => "Tests ok", "failed" => "Tests en échec", _ => "Tests en cours" });
                 }
-                let sessions = self.state["tasks"].as_array().map_or(0, |t| t.iter().filter(|t| t["project"] == name.as_str() && t["running"] == true).count());
-                fact(ui, &match sessions { 0 => "aucune session".to_owned(), 1 => "1 session".to_owned(), n => format!("{n} sessions") });
+                let tasks: Vec<&Value> = self.state["tasks"].as_array().map(|t| t.iter().filter(|t| t["project"] == name.as_str()).collect()).unwrap_or_default();
+                let running = tasks.iter().filter(|t| t["running"] == true).count();
+                fact(ui, &match (tasks.len(), running) {
+                    (0, _) => "aucune discussion".to_owned(),
+                    (1, 0) => "1 discussion".to_owned(),
+                    (n, 0) => format!("{n} discussions"),
+                    (n, r) => format!("{n} discussion{} · {r} ouverte{}", if n > 1 { "s" } else { "" }, if r > 1 { "s" } else { "" }),
+                });
                 fact(ui, &match models { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
             });
             ui.add_space(4.0);
@@ -432,6 +520,141 @@ impl App {
                 });
             });
         });
+    }
+
+    /// One project: its discussions, its models, and its settings when in use.
+    fn project_page(&mut self, ui: &mut egui::Ui, name: &str) {
+        let current = self.current_project();
+        let active = name == current;
+        let project = self.state["project_list"].as_array().and_then(|l| l.iter().find(|p| p["name"] == name).cloned()).unwrap_or(Value::Null);
+        let path = project["path"].as_str().unwrap_or("").to_owned();
+        let category = project["category"].as_str().unwrap_or("").to_owned();
+        let view = self.project_views.lock().unwrap().get(name).cloned().unwrap_or(Value::Null);
+        let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
+        let mut tasks: Vec<Value> = self.state["tasks"].as_array().into_iter().flatten().filter(|t| t["project"] == name).cloned().collect();
+        // The open ones first, then the newest.
+        tasks.sort_by(|a, b| (b["running"] == true).cmp(&(a["running"] == true))
+            .then(b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0))));
+        let agents: Vec<Value> = self.state["agents"].as_array().into_iter().flatten().filter(|a| a["project"] == name).cloned().collect();
+        let models: Vec<Value> = self.library.models().into_iter().filter(|m| m["project"] == name).collect();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 10, bottom: 8 }).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    if chip(ui, "‹  Mes projets", false).on_hover_text("Retour (Échap, Alt+←)").clicked() {
+                        self.back();
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let (square, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
+                        badge(ui.painter(), square, name);
+                        ui.add_space(4.0);
+                        let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 330.0).max(160.0), 44.0), Sense::hover());
+                        let (shown, _) = elide(ui, name, &theme::bold(22.0), rect.width());
+                        ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, shown, theme::bold(22.0), theme::TEXT());
+                        let under = format!("{category} · {path}");
+                        let (under, _) = elide(ui, &under, &egui::FontId::proportional(12.0), rect.width());
+                        ui.painter().text(rect.left_top() + vec2(0.0, 29.0), egui::Align2::LEFT_TOP, under, egui::FontId::proportional(12.0), theme::WEAK());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                                open_folder(&path);
+                            }
+                            if active {
+                                ui.add_enabled(false, egui::Button::new("Actif"));
+                            } else if ui.button("Rendre actif").clicked() {
+                                self.setting("project", name);
+                            }
+                            if icon_button(ui, Some(icon::TASK), "Nouvelle tâche ici", Look::Main, None).clicked() {
+                                self.dialog = Dialog::NewTask { project: name.to_owned(), account: self.chosen_account(), task: String::new(), images: Vec::new() };
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                        if let Some(branch) = view["branch"].as_str() {
+                            let changes = view["changes"].as_i64().unwrap_or(0);
+                            fact(ui, &match (branch, changes) { ("", _) => "pas sous git".to_owned(), (b, 0) => format!("{b} · propre"), (b, n) => format!("{b} · {n} modif.") });
+                        }
+                        fact(ui, &format!("{} discussion{}", tasks.len(), if tasks.len() > 1 { "s" } else { "" }));
+                        fact(ui, &match models.len() { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
+                    });
+                    ui.add_space(14.0);
+
+                    section(ui, "Discussions", "Chaque tâche, mission ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
+                    if tasks.is_empty() {
+                        ui.label(RichText::new("Aucune discussion pour l'instant : lance une tâche ici.").color(theme::WEAK()));
+                    }
+                    for task in &tasks {
+                        self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]));
+                    }
+                    if !agents.is_empty() {
+                        ui.add_space(10.0);
+                        section(ui, "Agents locaux", "");
+                        for agent in &agents {
+                            let status = agent["status"].as_str().unwrap_or("");
+                            let title = agent["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Agent local");
+                            if self.row(ui, status_colour(status), title, &format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)))) {
+                                self.go(Tab::Work, None);
+                                self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
+                            }
+                        }
+                    }
+                    ui.add_space(14.0);
+                    section(ui, "Modèles 3D", "");
+                    if models.is_empty() {
+                        ui.label(RichText::new("Aucun modèle : demande à Claude un objet en 3D pour ce projet.").color(theme::WEAK()));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                            for model in models.iter().take(8) {
+                                if self.model_tile(ui, model, 120.0, false).clicked() {
+                                    self.library.all = !active;
+                                    self.library.chosen = Some((name.to_owned(), model["name"].as_str().unwrap_or("").to_owned()));
+                                    self.go(Tab::Models, None);
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(14.0);
+                    if active {
+                        ui.allocate_ui_with_layout(vec2(ui.available_width().min(560.0), 10.0), Layout::top_down(Align::Min), |ui| self.projects_tab(ui));
+                    } else {
+                        ui.label(RichText::new("Rends-le actif pour lancer ses tests, Rojo ou ses super agents.").small().color(theme::WEAK()));
+                    }
+                });
+            });
+        });
+    }
+
+    /// One discussion of a project, on one line: what it is, where, how far.
+    fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>) {
+        let (colour, state) = task_state(task, terminal);
+        let title = task["title"].as_str().unwrap_or("").to_owned();
+        let kind = if task["super"] == true { "Mission" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion : {title}")));
+        let painter = ui.painter();
+        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        painter.circle_filled(egui::pos2(rect.left() + 16.0, rect.center().y), 4.5, colour);
+        let left = rect.left() + 30.0;
+        let right_room = 250.0;
+        let (shown, cut) = elide(ui, &title, &theme::bold(14.0), (rect.width() - 30.0 - right_room).max(80.0));
+        let painter = ui.painter();
+        painter.text(egui::pos2(left, rect.top() + 14.0), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
+        let when = task["created"].as_f64().map(day_of).unwrap_or_default();
+        let under = format!("{kind} · {} · {when}", task["branch"].as_str().unwrap_or(""));
+        painter.text(egui::pos2(left, rect.top() + 31.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK());
+        let commits = task["commits"].as_i64().unwrap_or(0);
+        let facts = format!("{state} · {} · {} commit{}", duration(task["worked"].as_i64().unwrap_or(0)), commits, if commits > 1 { "s" } else { "" });
+        painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(12.0), theme::WEAK());
+        if cut {
+            whole_on_rest(&response, &title);
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if terminal.is_some() { "Ouvrir sa session" } else { "La reprendre" }).clicked() {
+            self.open_task(task);
+        }
+        ui.add_space(6.0);
     }
 
     /// Every model Claude made: of the project in use or of all, as pictures; the
@@ -459,7 +682,6 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if icon_button(ui, Some(icon::CUBE), "Panneau Blender", Look::Plain, None).on_hover_text("Ouvre la scène de Blender à côté des sessions").clicked() {
                             self.show_blender();
-                            self.tab = Tab::Work;
                         }
                     });
                 });
@@ -594,7 +816,7 @@ impl App {
             if icon_button(ui, Some(icon::CUBE), "Voir en 3D", Look::Main, Some(width)).on_hover_text("L'ouvre dans le panneau Blender, à la place de sa scène, pour le tourner ou le changer").clicked() {
                 let (project, name) = (project.clone(), name.clone());
                 self.in_background(ui.ctx(), move |atelier| atelier.open_model(&project, &name).map(|_| ()).map_err(|p| p.to_string()));
-                self.tab = Tab::Work;
+                self.go(Tab::Work, None);
             }
             ui.horizontal(|ui| {
                 if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {

@@ -2112,7 +2112,8 @@ impl Atelier {
                "terminal": if running { task["terminal"].clone() } else { Value::Null },
                "commits": stats.commits, "changes": stats.changes,
                "tests": self.projects.run_view(&format!("task:{ident}")),
-               "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64})
+               "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64,
+               "created": task["created"]})
     }
 
     /// Commits and changes of each task: git is too slow to ask every frame.

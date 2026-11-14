@@ -1113,6 +1113,7 @@ fn the_trust_is_ticked_project_by_project() {
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Mes projets");
+    click(&mut window, "Ouvrir le projet Demo");
     assert_ne!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true, "off by default");
     click(&mut window, "Super agents : faire confiance à leur copie");
     assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true);
@@ -1563,6 +1564,7 @@ fn launching_rojo_from_projects_shows_the_card_and_leads_back() {
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Mes projets");
+    click(&mut window, "Ouvrir le projet Demo");
     wait_for(&mut window, "Rojo's line", |w| w.query_by_label("Lancer").is_some());
     click(&mut window, "Lancer");
     window.get_by_label_contains("Connexion de Demo à Studio");
@@ -1922,6 +1924,7 @@ fn switching_tabs_quickly_never_holds_the_window() {
         std::thread::sleep(Duration::from_millis(3100)); // the project is read again
     }
     assert!(slowest < Duration::from_millis(300), "a frame took {slowest:?}");
+    click(&mut window, "Ouvrir le projet Demo");
     wait_for(&mut window, "the project read meanwhile", |w| w.query_by_label_contains("Branche : main").is_some());
 }
 
@@ -2101,7 +2104,7 @@ fn the_projects_page_sorts_the_projects_in_categories() {
     wait_for(&mut window, "the cards", |w| w.query_by_label("Tous · 2").is_some());
     assert!(window.query_by_label("Sites · 1").is_some() && window.query_by_label("Autres · 1").is_some());
     assert!(window.query_by_label("Jeux · 0").is_none(), "only the categories that hold something");
-    wait_for(&mut window, "each card's branch", |w| w.get_all_by_label("main · propre").count() == 2);
+    wait_for(&mut window, "each card's branch", |w| w.query_all_by_label("main · propre").count() == 2);
     assert_eq!(window.get_all_by_label("aucun modèle").count(), 2);
     assert!(window.query_by_label("Actif").is_some(), "Demo is in use");
     assert_eq!(window.get_all_by_label("Rendre actif").count(), 1);
@@ -2228,13 +2231,64 @@ fn the_bar_keeps_the_rest_folded_away() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    for folded in ["Session libre", "Nouvel agent", "Ajouter un compte", "Compte"] {
+    assert!(window.query_by_label("Session libre").is_some(), "a free session in one click");
+    for folded in ["Nouvel agent", "Ajouter un compte", "Compte"] {
         assert!(window.query_by_label(folded).is_none(), "{folded} folded");
     }
     window.get_by_label("Autres façons de commencer").click();
     frames(&mut window);
-    assert!(window.query_by_label("Session libre").is_some() && window.query_by_label("Nouvelle mission").is_some() && window.query_by_label("Nouvel agent").is_some());
+    assert!(window.query_by_label("Nouvelle mission").is_some() && window.query_by_label("Nouvel agent").is_some());
     window.get_by_label("Réglages des sessions").click();
     frames(&mut window);
     assert!(window.query_by_label("Compte").is_some() && window.query_by_label("Ajouter un compte").is_some(), "unfolded under its line");
+}
+
+#[test]
+fn a_project_s_page_lists_its_discussions_and_goes_back() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    second_project(&world);
+    let first = world.atelier.start_task("Fix the jump", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.start_task("Make the shop", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.start_task("A page for the site", Some("Site"), Vec::new(), None).unwrap();
+    world.atelier.close_task(first["id"].as_str().unwrap()).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    wait_for(&mut window, "the cards", |w| w.query_by_label("2 discussions · 1 ouverte").is_some());
+    click(&mut window, "Ouvrir le projet Demo");
+    assert!(window.query_by_label("Discussion : Fix the jump").is_some() && window.query_by_label("Discussion : Make the shop").is_some());
+    assert!(window.query_by_label("Discussion : A page for the site").is_none(), "only this project's");
+    let open = window.get_by_label("Discussion : Make the shop").rect().top();
+    let closed = window.get_by_label("Discussion : Fix the jump").rect().top();
+    assert!(open < closed, "the open ones first");
+
+    // Back with Escape, then forward again and into a discussion: it starts again.
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    assert!(window.query_by_label("Discussion : Fix the jump").is_none(), "back to the cards");
+    assert!(window.query_by_label("Ouvrir le projet Site").is_some());
+    click(&mut window, "Ouvrir le projet Demo");
+    click(&mut window, "Discussion : Fix the jump");
+    wait_until(&mut window, "its session again", || world.atelier.state()["tasks"].as_array().unwrap().iter().any(|t| t["id"] == first["id"] && t["running"] == true));
+    assert!(window.query_by_label("Commencer : Session libre").is_none() && window.query_by_label("Discussion : Fix the jump").is_none(), "on the sessions' page");
+    // The way back leads to the project's page.
+    window.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
+    frames(&mut window);
+    assert!(window.query_by_label("Discussion : Fix the jump").is_some(), "back where it was");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_free_session_starts_from_the_bar_in_one_click() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    window.get_by_label("Session libre").click();
+    frames(&mut window);
+    wait_until(&mut window, "its session", || !world.atelier.terminals().is_empty());
+    assert!(window.query_by_label("Commencer : Session libre").is_none() && window.query_by_label("Tous · 1").is_none(), "shown at once");
+    world.atelier.shutdown();
 }
