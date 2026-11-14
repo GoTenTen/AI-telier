@@ -415,8 +415,9 @@ pub struct Options {
     pub blender_port: u16,
 }
 
-/// One dictation at a time, into the session it started in.
+/// One dictation at a time, into the session it started in, or into a window's text.
 struct Dictation {
+    /// The session's id, or the key of the window's text (see `toggle_text_dictation`).
     terminal: String,
     stop: Arc<AtomicBool>,
     writing: bool,
@@ -1311,10 +1312,20 @@ impl Atelier {
 
     /// The microphone button: starts listening, or stops and writes what was said.
     pub fn toggle_dictation(self: &Arc<Self>, terminal: &Arc<Terminal>) -> Answer<()> {
+        self.dictate(&terminal.id, Some(terminal.clone()))
+    }
+
+    /// The microphone of a window's text (a new task's, a mission's): what was said
+    /// comes back through `take_dictated` under `key`, for the window to add it.
+    pub fn toggle_text_dictation(self: &Arc<Self>, key: &str) -> Answer<()> {
+        self.dictate(key, None)
+    }
+
+    fn dictate(self: &Arc<Self>, key: &str, terminal: Option<Arc<Terminal>>) -> Answer<()> {
         let mut dictation = self.dictation.lock().unwrap();
         if let Some(current) = dictation.as_mut() {
-            if current.terminal != terminal.id {
-                return bad("une dictée est déjà en cours dans une autre session");
+            if current.terminal != key {
+                return bad("une dictée est déjà en cours dans une autre session ou fenêtre");
             }
             current.stop.store(true, Ordering::SeqCst);
             current.writing = true;
@@ -1323,7 +1334,7 @@ impl Atelier {
         let config = self.config();
         let path = |key: &str| PathBuf::from(config[key].as_str().unwrap_or(""));
         let (whisper, model) = (path("whisper"), path("whisper_model"));
-        if !terminal.alive() {
+        if terminal.as_ref().is_some_and(|t| !t.alive()) {
             return bad("cette session est fermée");
         }
         if !whisper.is_file() || !model.is_file() {
@@ -1334,8 +1345,8 @@ impl Atelier {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let heard = Arc::new(Mutex::new(Vec::new()));
-        *dictation = Some(Dictation { terminal: terminal.id.clone(), stop: stop.clone(), writing: false, heard: heard.clone() });
-        let (atelier, terminal) = (self.clone(), terminal.clone());
+        *dictation = Some(Dictation { terminal: key.to_owned(), stop: stop.clone(), writing: false, heard: heard.clone() });
+        let (atelier, key) = (self.clone(), key.to_owned());
         let folder = self.paths.data.join("voice");
         // Whisper only once the player has finished: nothing runs on the card while they speak.
         std::thread::spawn(move || {
@@ -1355,14 +1366,16 @@ impl Atelier {
                 if text.is_empty() {
                     return Err("Je n'ai rien entendu.".to_owned());
                 }
-                if !terminal.alive() {
-                    return Err("cette session s'est fermée pendant la dictée".to_owned());
-                }
-                // Into the session's own input line, on one line and not sent: the
-                // player reads it there and edits it with all the program offers.
                 let line = console_block(&text).split_whitespace().collect::<Vec<_>>().join(" ");
-                crate::view::paste(&terminal, &line);
-                *atelier.dictated.lock().unwrap() = Some((terminal.id.clone(), line));
+                if let Some(terminal) = &terminal {
+                    if !terminal.alive() {
+                        return Err("cette session s'est fermée pendant la dictée".to_owned());
+                    }
+                    // Into the session's own input line, on one line and not sent: the
+                    // player reads it there and edits it with all the program offers.
+                    crate::view::paste(terminal, &line);
+                }
+                *atelier.dictated.lock().unwrap() = Some((key, line));
                 Ok(())
             });
             *atelier.dictation_problem.lock().unwrap() = written.err();
