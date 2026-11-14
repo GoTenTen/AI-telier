@@ -2145,6 +2145,7 @@ impl Atelier {
             "super_account" => self.accounts().iter().any(|a| a.id == value),
             "window" => crate::ui::saved_window(value).is_some(),
             "side" => value == "open" || value == "closed",
+            "theme" => value == "dark" || value == "light",
             _ => false,
         };
         if !allowed {

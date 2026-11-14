@@ -8,21 +8,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, vec2};
 
-/// Backgrounds, from the deepest to the nearest.
-pub const DEEP: Color32 = Color32::from_rgb(14, 16, 20);
-pub const PANEL: Color32 = Color32::from_rgb(20, 23, 29);
-pub const SIDE: Color32 = Color32::from_rgb(17, 19, 24);
-pub const CARD: Color32 = Color32::from_rgb(26, 30, 38);
-pub const EDGE: Color32 = Color32::from_rgb(40, 45, 56);
-/// What can be clicked, at rest, under the pointer, held.
-pub const IDLE: Color32 = Color32::from_rgb(34, 39, 50);
-pub const HOVER: Color32 = Color32::from_rgb(44, 50, 64);
-pub const HELD: Color32 = Color32::from_rgb(54, 61, 78);
-/// The one colour that says "here": the main buttons, the selection, the session in use.
-pub const ACCENT: Color32 = Color32::from_rgb(108, 140, 255);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(128, 158, 255);
-pub const TEXT: Color32 = Color32::from_rgb(226, 230, 237);
-pub const WEAK: Color32 = Color32::from_rgb(138, 145, 160);
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the light theme is on.
+pub fn is_light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+/// One colour, in the dark theme and in the light one. The light one is soft: grey
+/// blues, never a white that dazzles.
+macro_rules! colour {
+    ($(#[$doc:meta])* $name:ident, $dark:expr, $light:expr) => {
+        $(#[$doc])*
+        #[allow(non_snake_case)]
+        pub fn $name() -> Color32 {
+            let (r, g, b) = if is_light() { $light } else { $dark };
+            Color32::from_rgb(r, g, b)
+        }
+    };
+}
+
+colour!(/// Backgrounds, from the deepest to the nearest.
+        DEEP, (14, 16, 20), (214, 219, 227));
+colour!(PANEL, (20, 23, 29), (226, 230, 236));
+colour!(SIDE, (17, 19, 24), (218, 223, 230));
+colour!(CARD, (26, 30, 38), (236, 239, 243));
+colour!(EDGE, (40, 45, 56), (200, 206, 216));
+colour!(/// What can be clicked, at rest, under the pointer, held.
+        IDLE, (34, 39, 50), (209, 215, 224));
+colour!(HOVER, (44, 50, 64), (198, 205, 216));
+colour!(HELD, (54, 61, 78), (186, 194, 207));
+colour!(/// The one colour that says "here": the main buttons, the selection, the session in use.
+        ACCENT, (108, 140, 255), (84, 112, 214));
+colour!(ACCENT_HOVER, (128, 158, 255), (100, 128, 226));
+colour!(TEXT, (226, 230, 237), (44, 50, 63));
+colour!(WEAK, (138, 145, 160), (104, 112, 128));
+colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark, darker in the light.
+        STRONG, (255, 255, 255), (22, 26, 36));
 
 /// Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10: the same code points.
 pub mod icon {
@@ -52,6 +74,8 @@ pub mod icon {
     pub const LINK: char = '\u{E71B}';
     pub const CUBE: char = '\u{F158}';
     pub const SETTINGS: char = '\u{E713}';
+    pub const SUN: char = '\u{E706}';
+    pub const MOON: char = '\u{E708}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);
@@ -130,30 +154,30 @@ fn style(style: &mut egui::Style) {
     spacing.window_margin = Margin::same(14);
 
     let visuals = &mut style.visuals;
-    *visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL;
-    visuals.window_fill = CARD;
-    visuals.window_stroke = Stroke::new(1.0, EDGE);
+    *visuals = if is_light() { egui::Visuals::light() } else { egui::Visuals::dark() };
+    visuals.panel_fill = PANEL();
+    visuals.window_fill = CARD();
+    visuals.window_stroke = Stroke::new(1.0, EDGE());
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.faint_bg_color = CARD;
-    visuals.extreme_bg_color = DEEP;
-    visuals.code_bg_color = DEEP;
+    visuals.faint_bg_color = CARD();
+    visuals.extreme_bg_color = DEEP();
+    visuals.code_bg_color = DEEP();
     visuals.override_text_color = None;
-    visuals.weak_text_color = Some(WEAK);
-    visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.weak_text_color = Some(WEAK());
+    visuals.hyperlink_color = ACCENT();
+    visuals.selection.bg_fill = ACCENT().gamma_multiply(0.45);
+    visuals.selection.stroke = Stroke::new(1.0, ACCENT());
     visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
     visuals.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) };
     let radius = CornerRadius::same(6);
     let widgets = &mut visuals.widgets;
-    widgets.noninteractive.bg_fill = CARD;
-    widgets.noninteractive.weak_bg_fill = CARD;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, EDGE);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    widgets.noninteractive.bg_fill = CARD();
+    widgets.noninteractive.weak_bg_fill = CARD();
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, EDGE());
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT());
     widgets.noninteractive.corner_radius = radius;
-    for (state, fill, text) in [(&mut widgets.inactive, IDLE, TEXT), (&mut widgets.hovered, HOVER, Color32::WHITE), (&mut widgets.active, HELD, Color32::WHITE), (&mut widgets.open, HOVER, Color32::WHITE)] {
+    for (state, fill, text) in [(&mut widgets.inactive, IDLE(), TEXT()), (&mut widgets.hovered, HOVER(), STRONG()), (&mut widgets.active, HELD(), STRONG()), (&mut widgets.open, HOVER(), STRONG())] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::NONE;
@@ -161,12 +185,22 @@ fn style(style: &mut egui::Style) {
         state.corner_radius = radius;
         state.expansion = 0.0;
     }
-    widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(70, 78, 98));
+    widgets.hovered.bg_stroke = Stroke::new(1.0, if is_light() { Color32::from_rgb(170, 178, 192) } else { Color32::from_rgb(70, 78, 98) });
+    if is_light() {
+        visuals.window_shadow.color = Color32::from_black_alpha(40);
+        visuals.popup_shadow.color = Color32::from_black_alpha(30);
+    }
 }
 
 /// Dresses the window. Called once, before the first frame.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Dark);
+    set_light(ctx, false);
+}
+
+/// Changes the theme, at once.
+pub fn set_light(ctx: &egui::Context, light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(style);
 }

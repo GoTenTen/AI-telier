@@ -432,7 +432,7 @@ fn dot(ui: &mut egui::Ui, colour: Color32) {
 
 fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, theme::IDLE);
+    ui.painter().rect_filled(rect, 2.0, theme::IDLE());
     let mut filled = rect;
     filled.set_width(rect.width() * share.clamp(0.0, 1.0));
     ui.painter().rect_filled(filled, 2.0, colour);
@@ -454,7 +454,7 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, h
         let width = (ui.available_width() - 38.0).max(10.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
         let track = egui::Rect::from_center_size(rect.center(), vec2(width, 5.0));
-        ui.painter().rect_filled(track, 2.0, theme::IDLE);
+        ui.painter().rect_filled(track, 2.0, theme::IDLE());
         let mut filled = track;
         filled.set_width(track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32);
         ui.painter().rect_filled(filled, 2.0, colour);
@@ -469,16 +469,16 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, h
 fn link_line(ui: &mut egui::Ui, glyph: char, name: &str, status: &str, colour: Color32) {
     ui.horizontal(|ui| {
         let (spot, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-        ui.painter().circle(spot.center(), 16.0, theme::IDLE, egui::Stroke::new(1.0, theme::EDGE));
+        ui.painter().circle(spot.center(), 16.0, theme::IDLE(), egui::Stroke::new(1.0, theme::EDGE()));
         match theme::icon_font(15.0) {
-            Some(font) => { ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT); }
-            None => { ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, &name[..1], egui::FontId::proportional(14.0), theme::TEXT); }
+            Some(font) => { ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT()); }
+            None => { ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, &name[..1], egui::FontId::proportional(14.0), theme::TEXT()); }
         }
         ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width() - 16.0);
-            ui.label(RichText::new(name).font(theme::bold(14.0)).color(theme::TEXT));
-            ui.add(egui::Label::new(RichText::new(status).small().color(if colour == OFF { theme::WEAK } else { colour })).wrap());
+            ui.label(RichText::new(name).font(theme::bold(14.0)).color(theme::TEXT()));
+            ui.add(egui::Label::new(RichText::new(status).small().color(if colour == OFF { theme::WEAK() } else { colour })).wrap());
         });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| dot(ui, colour));
     });
@@ -487,7 +487,7 @@ fn link_line(ui: &mut egui::Ui, glyph: char, name: &str, status: &str, colour: C
 
 /// The frame of a big link card.
 fn link_frame() -> egui::Frame {
-    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).inner_margin(22).corner_radius(14)
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).inner_margin(22).corner_radius(14)
 }
 
 /// The two ends of a link joined by a line: the Ai-telier on the left, what it links
@@ -496,24 +496,24 @@ fn bond(ui: &mut egui::Ui, glyph: char, name: &str, ready: bool) {
     let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
     let (left, right) = (band.center() - vec2(110.0, 10.0), band.center() + vec2(110.0, -10.0));
     let painter = ui.painter();
-    painter.line_segment([left + vec2(26.0, 0.0), right - vec2(26.0, 0.0)], egui::Stroke::new(2.0, if ready { OK } else { theme::EDGE }));
+    painter.line_segment([left + vec2(26.0, 0.0), right - vec2(26.0, 0.0)], egui::Stroke::new(2.0, if ready { OK } else { theme::EDGE() }));
     for (centre, glyph, name) in [(left, icon::ROBOT, "Ai-telier"), (right, glyph, name)] {
-        painter.circle(centre, 22.0, theme::IDLE, egui::Stroke::new(1.0, theme::EDGE));
+        painter.circle(centre, 22.0, theme::IDLE(), egui::Stroke::new(1.0, theme::EDGE()));
         if let Some(font) = theme::icon_font(18.0) {
-            painter.text(centre, egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT);
+            painter.text(centre, egui::Align2::CENTER_CENTER, glyph, font, theme::TEXT());
         }
-        painter.text(centre + vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), theme::WEAK);
+        painter.text(centre + vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), theme::WEAK());
     }
     let middle = egui::pos2(band.center().x, left.y);
     if ready {
         painter.circle_filled(middle, 11.0, OK);
         if let Some(font) = theme::icon_font(11.0) {
-            painter.text(middle, egui::Align2::CENTER_CENTER, icon::CHECK, font, theme::DEEP);
+            painter.text(middle, egui::Align2::CENTER_CENTER, icon::CHECK, font, theme::DEEP());
         }
     } else {
         let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
         for dot in 0..3 {
-            let colour = if dot == turn { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) };
+            let colour = if dot == turn { theme::ACCENT() } else { theme::ACCENT().gamma_multiply(0.35) };
             painter.circle_filled(middle + vec2((dot as f32 - 1.0) * 9.0, 0.0), 3.0, colour);
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
@@ -525,12 +525,12 @@ fn bond(ui: &mut egui::Ui, glyph: char, name: &str, ready: bool) {
 fn bond_heading(ui: &mut egui::Ui, heading: &str, ready: bool) {
     ui.vertical_centered(|ui| {
         ui.horizontal(|ui| {
-            let width = ui.painter().layout_no_wrap(heading.to_owned(), theme::bold(17.0), theme::TEXT).size().x + if ready { 24.0 } else { 0.0 };
+            let width = ui.painter().layout_no_wrap(heading.to_owned(), theme::bold(17.0), theme::TEXT()).size().x + if ready { 24.0 } else { 0.0 };
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
             if ready && let Some(font) = theme::icon_font(15.0) {
                 ui.label(RichText::new(icon::CHECK.to_string()).font(font).color(OK));
             }
-            ui.label(RichText::new(heading).font(theme::bold(17.0)).color(theme::TEXT));
+            ui.label(RichText::new(heading).font(theme::bold(17.0)).color(theme::TEXT()));
         });
     });
 }
@@ -539,19 +539,19 @@ fn bond_heading(ui: &mut egui::Ui, heading: &str, ready: bool) {
 /// its hint while it is not done. Each step reads "{label} : fait|à toi|arrêté|en attente".
 fn steps_box(ui: &mut egui::Ui, heading: &str, steps: &[Value], ready: bool) {
     let done = steps.iter().filter(|s| s["state"] == "done").count();
-    egui::Frame::new().fill(theme::DEEP).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+    egui::Frame::new().fill(theme::DEEP()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(8).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(heading).color(theme::TEXT));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{done}/{}", steps.len())).color(theme::WEAK)));
+            ui.label(RichText::new(heading).color(theme::TEXT()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{done}/{}", steps.len())).color(theme::WEAK())));
         });
-        bar(ui, done as f32 / steps.len().max(1) as f32, if ready { OK } else { theme::ACCENT });
+        bar(ui, done as f32 / steps.len().max(1) as f32, if ready { OK } else { theme::ACCENT() });
         ui.add_space(6.0);
         for step in steps {
             let state = step["state"].as_str().unwrap_or("");
             let label = step["label"].as_str().unwrap_or("");
             let hint = step["hint"].as_str().unwrap_or("");
-            let hint_colour = if state == "stopped" || step["bad"] == true { BAD } else { theme::WEAK };
+            let hint_colour = if state == "stopped" || step["bad"] == true { BAD } else { theme::WEAK() };
             let said = match state { "done" => "fait", "manual" => "à toi", "stopped" => "arrêté", _ => "en attente" };
             let row = ui.horizontal(|ui| {
                 let (spot, _) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::hover());
@@ -567,10 +567,10 @@ fn steps_box(ui: &mut egui::Ui, heading: &str, steps: &[Value], ready: bool) {
                         ui.painter().line_segment([centre - vec2(2.2, 2.2), centre + vec2(2.2, 2.2)], egui::Stroke::new(1.4, BAD));
                         ui.painter().line_segment([centre + vec2(-2.2, 2.2), centre + vec2(2.2, -2.2)], egui::Stroke::new(1.4, BAD));
                     }
-                    _ => { ui.painter().circle_stroke(centre, 4.5, egui::Stroke::new(1.4, theme::ACCENT)); }
+                    _ => { ui.painter().circle_stroke(centre, 4.5, egui::Stroke::new(1.4, theme::ACCENT())); }
                 }
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(label).color(if state == "done" { theme::TEXT } else { theme::WEAK }));
+                    ui.label(RichText::new(label).color(if state == "done" { theme::TEXT() } else { theme::WEAK() }));
                     if state != "done" {
                         ui.add(egui::Label::new(RichText::new(hint).small().color(hint_colour)).wrap());
                     }
@@ -583,12 +583,12 @@ fn steps_box(ui: &mut egui::Ui, heading: &str, steps: &[Value], ready: bool) {
 
 /// A grey word that acts as a link, at the foot of a big card.
 fn foot_link(ui: &mut egui::Ui, text: &str) -> bool {
-    ui.add(egui::Label::new(RichText::new(text).color(theme::WEAK)).sense(Sense::click()))
+    ui.add(egui::Label::new(RichText::new(text).color(theme::WEAK())).sense(Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -601,14 +601,14 @@ fn title(ui: &mut egui::Ui, text: &str, hint: &str) {
     let id = egui::Id::new(("explained", text));
     let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(text).font(theme::bold(15.0)).color(theme::TEXT));
+        ui.label(RichText::new(text).font(theme::bold(15.0)).color(theme::TEXT()));
         if !hint.is_empty() {
             let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, format!("À quoi sert : {text}")));
             let hovered = response.hovered();
-            let colour = if open || hovered { theme::ACCENT } else { theme::WEAK };
+            let colour = if open || hovered { theme::ACCENT() } else { theme::WEAK() };
             if open {
-                ui.painter().circle_filled(rect.center(), 7.5, theme::ACCENT.gamma_multiply(0.18));
+                ui.painter().circle_filled(rect.center(), 7.5, theme::ACCENT().gamma_multiply(0.18));
             }
             ui.painter().circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.2, colour));
             ui.painter().text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(11.5), colour);
@@ -620,7 +620,7 @@ fn title(ui: &mut egui::Ui, text: &str, hint: &str) {
         }
     });
     if open && !hint.is_empty() {
-        ui.add(egui::Label::new(RichText::new(hint).color(theme::WEAK)).wrap());
+        ui.add(egui::Label::new(RichText::new(hint).color(theme::WEAK())).wrap());
     }
     ui.add_space(2.0);
 }
@@ -632,9 +632,9 @@ fn fold_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let hovered = response.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, 6.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 6.0, theme::HOVER());
     }
-    let ink = if hovered { theme::TEXT } else { theme::WEAK };
+    let ink = if hovered { theme::TEXT() } else { theme::WEAK() };
     match theme::icon_font(14.0) {
         Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_LEFT } else { icon::CHEVRON_RIGHT }, font, ink); }
         None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { "«" } else { "»" }, egui::FontId::proportional(18.0), ink); }
@@ -656,7 +656,7 @@ const REST: f32 = 1.2;
 
 /// A text cut with "…" to fit `room`, and whether it had to be.
 fn elide(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> (String, bool) {
-    let width = |shown: &str| ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), theme::TEXT).size().x;
+    let width = |shown: &str| ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), theme::TEXT()).size().x;
     if width(text) <= room {
         return (text.to_owned(), false);
     }
@@ -680,7 +680,7 @@ fn whole_on_rest(response: &egui::Response, text: &str) {
     if rested >= REST {
         response.show_tooltip_ui(|ui| {
             ui.set_max_width(460.0);
-            ui.label(RichText::new(text).size(17.0).color(theme::TEXT));
+            ui.label(RichText::new(text).size(17.0).color(theme::TEXT()));
         });
     } else {
         response.ctx.request_repaint_after(std::time::Duration::from_secs_f32(REST - rested + 0.05));
@@ -691,7 +691,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     let icon_font = icon.and(theme::icon_font(15.0));
     let lead = if icon_font.is_some() { 24.0 } else { 0.0 };
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let words = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size();
+    let words = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size();
     let size = vec2(width.unwrap_or(words.x + lead + 24.0), 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
@@ -704,9 +704,9 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     if ui.is_rect_visible(rect) {
         let (hovered, held) = (response.hovered() && enabled, response.is_pointer_button_down_on() && enabled);
         let (fill, ink) = match look {
-            Look::Main => (if held { theme::ACCENT.gamma_multiply(0.8) } else if hovered { theme::ACCENT_HOVER } else { theme::ACCENT }, Color32::WHITE),
+            Look::Main => (if held { theme::ACCENT().gamma_multiply(0.8) } else if hovered { theme::ACCENT_HOVER() } else { theme::ACCENT() }, Color32::WHITE),
             Look::Danger => (if hovered { BAD.gamma_multiply(0.22) } else { Color32::TRANSPARENT }, BAD),
-            Look::Plain => (if held { theme::HELD } else if hovered { theme::HOVER } else { theme::IDLE }, theme::TEXT),
+            Look::Plain => (if held { theme::HELD() } else if hovered { theme::HOVER() } else { theme::IDLE() }, theme::TEXT()),
         };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
         let painter = ui.painter();
@@ -738,7 +738,7 @@ enum ChangesNext {
 /// lines on the right with what was added in green and what was removed in red.
 fn changes_view(ui: &mut egui::Ui, changes: &Changes, chosen: &mut usize) {
     if !changes.commits.is_empty() {
-        egui::CollapsingHeader::new(RichText::new(format!("{} commit(s)", changes.commits.len())).color(theme::WEAK)).id_salt("changes-commits").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(format!("{} commit(s)", changes.commits.len())).color(theme::WEAK())).id_salt("changes-commits").show(ui, |ui| {
             for commit in &changes.commits {
                 ui.label(RichText::new(format!("• {commit}")).small());
             }
@@ -746,13 +746,13 @@ fn changes_view(ui: &mut egui::Ui, changes: &Changes, chosen: &mut usize) {
     }
     if changes.files.is_empty() {
         ui.add_space(12.0);
-        ui.label(RichText::new("Aucun changement pour l'instant.").color(theme::WEAK));
+        ui.label(RichText::new("Aucun changement pour l'instant.").color(theme::WEAK()));
         ui.add_space(12.0);
         return;
     }
     let (added, removed) = changes.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} fichier(s)", changes.files.len())).color(theme::WEAK));
+        ui.label(RichText::new(format!("{} fichier(s)", changes.files.len())).color(theme::WEAK()));
         ui.label(RichText::new(format!("+{added}")).color(OK));
         ui.label(RichText::new(format!("−{removed}")).color(BAD));
     });
@@ -776,11 +776,11 @@ fn changes_view(ui: &mut egui::Ui, changes: &Changes, chosen: &mut usize) {
             ui.set_min_size(size);
             ui.set_max_size(size);
             if file.binary {
-                ui.label(RichText::new("Fichier binaire : son contenu ne s'affiche pas.").color(theme::WEAK));
+                ui.label(RichText::new("Fichier binaire : son contenu ne s'affiche pas.").color(theme::WEAK()));
                 return;
             }
             if file.lines.is_empty() {
-                ui.label(RichText::new(if file.kind == 'R' { "Renommé, sans autre changement." } else { "Fichier vide." }).color(theme::WEAK));
+                ui.label(RichText::new(if file.kind == 'R' { "Renommé, sans autre changement." } else { "Fichier vide." }).color(theme::WEAK()));
                 return;
             }
             // One line under the other, not in the row this sits in.
@@ -797,13 +797,13 @@ fn diff_lines(ui: &mut egui::Ui, file: &FileChange) {
         ui.spacing_mut().item_spacing.y = 0.0;
         for line in &file.lines[rows] {
             let (ink, fill) = if line.starts_with("@@") {
-                (theme::ACCENT, Color32::TRANSPARENT)
+                (theme::ACCENT(), Color32::TRANSPARENT)
             } else if line.starts_with('+') {
                 (OK, OK.gamma_multiply(0.14))
             } else if line.starts_with('-') {
                 (BAD, BAD.gamma_multiply(0.14))
             } else {
-                (theme::TEXT.gamma_multiply(0.8), Color32::TRANSPARENT)
+                (theme::TEXT().gamma_multiply(0.8), Color32::TRANSPARENT)
             };
             let galley = ui.painter().layout_no_wrap(line.replace('\t', "    "), font.clone(), ink);
             let width = (galley.size().x + 8.0).max(ui.available_width());
@@ -822,7 +822,7 @@ fn file_row(ui: &mut egui::Ui, file: &FileChange, chosen: bool) -> egui::Respons
         'A' => ("A", OK),
         'D' => ("S", BAD),
         'R' => ("R", RUN),
-        _ => ("M", theme::WEAK),
+        _ => ("M", theme::WEAK()),
     };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
@@ -830,23 +830,23 @@ fn file_row(ui: &mut egui::Ui, file: &FileChange, chosen: bool) -> egui::Respons
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if chosen {
-            painter.rect_filled(rect, 5.0, theme::HELD);
+            painter.rect_filled(rect, 5.0, theme::HELD());
         } else if response.hovered() {
-            painter.rect_filled(rect, 5.0, theme::HOVER);
+            painter.rect_filled(rect, 5.0, theme::HOVER());
         }
         let mid = rect.center().y;
         painter.text(egui::pos2(rect.left() + 8.0, mid), egui::Align2::LEFT_CENTER, letter, theme::bold(13.0), colour);
         let counts = format!("+{} −{}", file.added, file.removed);
         let small = egui::FontId::proportional(11.5);
-        let counts_width = painter.layout_no_wrap(counts.clone(), small.clone(), theme::WEAK).size().x;
+        let counts_width = painter.layout_no_wrap(counts.clone(), small.clone(), theme::WEAK()).size().x;
         let room = rect.width() - 26.0 - counts_width - 14.0;
         let font = egui::FontId::proportional(13.5);
         let mut shown = name.clone();
-        while shown.chars().count() > 4 && painter.layout_no_wrap(shown.clone(), font.clone(), theme::TEXT).size().x > room {
+        while shown.chars().count() > 4 && painter.layout_no_wrap(shown.clone(), font.clone(), theme::TEXT()).size().x > room {
             shown = format!("{}…", crate::system::head(&shown, shown.chars().count().saturating_sub(3)));
         }
-        painter.text(egui::pos2(rect.left() + 26.0, mid), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT);
-        painter.text(egui::pos2(rect.right() - 6.0, mid), egui::Align2::RIGHT_CENTER, counts, small, theme::WEAK);
+        painter.text(egui::pos2(rect.left() + 26.0, mid), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT());
+        painter.text(egui::pos2(rect.right() - 6.0, mid), egui::Align2::RIGHT_CENTER, counts, small, theme::WEAK());
     }
     let hint = match &file.was {
         Some(was) => format!("{was} → {}", file.path),
@@ -866,7 +866,7 @@ fn labelled<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(64.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(64.0);
-            ui.label(RichText::new(label).color(theme::WEAK));
+            ui.label(RichText::new(label).color(theme::WEAK()));
         });
         add(ui)
     }).inner
@@ -1018,10 +1018,23 @@ impl App {
         let logins_read_at = self.logins_read_at;
         let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT));
+            ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if fold_button(ui, true).clicked() {
                     self.setting("side", "closed");
+                }
+                let light = theme::is_light();
+                let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                let label = if light { "Thème sombre" } else { "Thème clair" };
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                if response.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, theme::IDLE());
+                }
+                if let Some(font) = theme::icon_font(14.0) {
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if light { icon::MOON } else { icon::SUN }, font, theme::WEAK());
+                }
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked() {
+                    self.setting("theme", if light { "dark" } else { "light" });
                 }
                 dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
@@ -1029,30 +1042,100 @@ impl App {
         self.logins_read_at = logins_read_at;
         ui.add_space(2.0);
         self.project_switch(ui);
-        ui.add_space(8.0);
-        self.nav(ui);
         ui.add_space(10.0);
-        // What runs and how to start more, whatever the page in the middle.
         let width = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Nothing in it may widen the panel: what is too long is cut.
             ui.set_max_width(width);
-            self.work_tab(ui);
+            self.start_area(ui);
+            ui.add_space(10.0);
+            self.nav(ui);
+            ui.add_space(12.0);
+            self.running(ui);
         });
     }
 
-    fn work_tab(&mut self, ui: &mut egui::Ui) {
+    /// The way to start: a new task, the others behind a +, and the session's
+    /// settings folded into one line.
+    fn start_area(&mut self, ui: &mut egui::Ui) {
         let settings = self.state["settings"].clone();
+        let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 38.0;
+            if icon_button(ui, Some(icon::TASK), "Nouvelle tâche", Look::Main, Some(width)).clicked() {
+                self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
+            }
+            let (rect, more) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+            more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
+            ui.painter().rect_filled(rect, 6.0, if more.hovered() { theme::HOVER() } else { theme::IDLE() });
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(19.0), theme::TEXT());
+            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Session libre, mission, agent local");
+            egui::Popup::menu(&more).width(220.0).show(|ui| {
+                if icon_button(ui, Some(icon::CHAT), "Session libre", Look::Plain, Some(210.0)).on_hover_text("Une IA chef d'orchestre, qui lance et relit le travail des autres").clicked() {
+                    match self.atelier.open_free_session(&chosen) {
+                        Ok(terminal) => self.reveal_terminal(&terminal.id),
+                        Err(problem) => self.notice = problem.to_string(),
+                    }
+                }
+                if icon_button(ui, Some(icon::FLAG), "Nouvelle mission", Look::Plain, Some(210.0)).on_hover_text("Un super agent, seul sur une mission, dans sa branche").clicked() {
+                    self.new_mission(ui.ctx());
+                }
+                if icon_button(ui, Some(icon::ROBOT), "Nouvel agent", Look::Plain, Some(210.0)).on_hover_text("Un agent local, gratuit, sur ta carte graphique").clicked() {
+                    self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
+                }
+            });
+        });
+        // What the next sessions use, in one line; a click unfolds the choices.
+        let account = self.atelier.accounts().into_iter().find(|a| a.id == chosen).map(|a| a.name).unwrap_or_else(|| chosen.clone());
+        let mut line = account;
+        if chosen.starts_with("claude") {
+            for (key, list) in [("claude_model", &CLAUDE_MODELS[..]), ("claude_effort", &CLAUDE_EFFORTS[..])] {
+                let value = settings[key].as_str().unwrap_or("");
+                if let Some((_, label)) = list.iter().find(|(k, _)| *k == value) {
+                    line.push_str(" · ");
+                    line.push_str(label);
+                }
+            }
+        }
+        let id = egui::Id::new("session-settings");
+        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Réglages des sessions"));
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 6.0, theme::IDLE());
+        }
+        let font = egui::FontId::proportional(12.0);
+        let (shown, _) = elide(ui, &line, &font, rect.width() - 30.0);
+        ui.painter().text(egui::pos2(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, theme::WEAK());
+        ui.painter().text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::CENTER_CENTER, if open { "▴" } else { "▾" }, egui::FontId::proportional(12.0), theme::WEAK());
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Le compte, le modèle et l'effort des prochaines sessions").clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        if open {
+            ui.add_space(2.0);
+            self.session_settings(ui, &settings, &chosen);
+        }
+    }
+
+    /// What runs, under the places of the bar.
+    fn running(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // What runs first: it is what the player looks at most.
         let running = ["tasks", "terminals", "agents"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
         if running {
-            card(ui, |ui| self.sessions(ui, &ctx));
+            self.sessions(ui, &ctx);
         }
-        card(ui, |ui| {
-            title(ui, "Sessions d'IA", "Claude Code ou Antigravity, dans un panneau : sur une tâche, dans sa propre copie du projet et sa branche, ou en session libre, comme chef d'orchestre.");
+        let requests = self.state["requests"].as_u64().unwrap_or(0);
+        if requests > 0 {
+            ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    fn session_settings(&mut self, ui: &mut egui::Ui, settings: &Value, chosen: &str) {
+        let chosen = chosen.to_owned();
+        {
             let accounts = self.account_options();
-            let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
             labelled(ui, "Compte", |ui| {
                 if let Some(value) = pick(ui, "account", &chosen, &accounts) {
                     self.setting("account", &value);
@@ -1071,16 +1154,7 @@ impl App {
                 });
             }
             if chosen == "antigravity" {
-                self.agy_pickers(ui, &settings, "session");
-            }
-            if wide_with(ui, icon::TASK, "Nouvelle tâche", Look::Main) {
-                self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
-            }
-            if wide_with(ui, icon::CHAT, "Session libre", Look::Plain) {
-                match self.atelier.open_free_session(&chosen) {
-                    Ok(terminal) => self.reveal_terminal(&terminal.id),
-                    Err(problem) => self.notice = problem.to_string(),
-                }
+                self.agy_pickers(ui, settings, "session");
             }
             if wide_with(ui, icon::PERSON_ADD, "Ajouter un compte", Look::Plain) {
                 self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
@@ -1096,7 +1170,12 @@ impl App {
                     };
                 }
             }
-        });
+        }
+    }
+
+    /// The super agents' and the local agents' settings, in the settings page.
+    fn agents_settings(&mut self, ui: &mut egui::Ui) {
+        let settings = self.state["settings"].clone();
         card(ui, |ui| {
             title(ui, "Super agents", "Une IA sur une mission, dans sa propre branche, qui demande au chef ce qu'elle ne peut pas faire seule. Antigravity par défaut (le calcul se fait chez Google), ou un de tes comptes Claude (sur ton forfait Claude).");
             let engine = self.atelier.super_account();
@@ -1127,13 +1206,6 @@ impl App {
                     }
                 });
             }
-            let requests = self.state["requests"].as_u64().unwrap_or(0);
-            if requests > 0 {
-                ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
-            }
-            if wide_with(ui, icon::FLAG, "Nouvelle mission", Look::Plain) {
-                self.new_mission(ui.ctx());
-            }
         });
         card(ui, |ui| {
             title(ui, "Agents locaux", "Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
@@ -1143,15 +1215,12 @@ impl App {
                     self.setting("agent_effort", &value);
                 }
             });
-            if wide_with(ui, icon::ROBOT, "Nouvel agent", Look::Plain) {
-                self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
-            }
         });
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        title(ui, "En cours", "");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        ui.painter().text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "En cours", theme::bold(12.5), theme::WEAK());
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
@@ -1626,13 +1695,13 @@ impl App {
                     self.show_blender();
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(said).small().color(theme::WEAK)).truncate()).on_hover_text(said);
+                    ui.add(egui::Label::new(RichText::new(said).small().color(theme::WEAK())).truncate()).on_hover_text(said);
                 });
             });
         });
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 4.0, theme::DEEP);
-        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(rect, 4.0, theme::DEEP());
+        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         // The picture as big as the panel, in its own pixels: taken again when it changes size.
         let scale = ui.ctx().pixels_per_point();
         let pixels = |points: f32| ((points * scale / 16.0).floor().max(0.0) as u32 * 16).clamp(64, 1600);
@@ -1657,12 +1726,12 @@ impl App {
             _ => "Blender démarre, sans fenêtre…".to_owned(),
         };
         if !middle.is_empty() {
-            let text = ui.painter().layout(middle.clone(), egui::FontId::proportional(13.0), theme::WEAK, (rect.width() - 40.0).max(80.0));
-            ui.painter().galley(rect.center() - text.size() / 2.0, text, theme::WEAK);
+            let text = ui.painter().layout(middle.clone(), egui::FontId::proportional(13.0), theme::WEAK(), (rect.width() - 40.0).max(80.0));
+            ui.painter().galley(rect.center() - text.size() / 2.0, text, theme::WEAK());
         }
         if ready && serial > 0 {
             ui.painter().text(rect.left_bottom() + vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, "Glisse pour tourner autour · molette pour zoomer",
-                              egui::FontId::proportional(11.5), theme::WEAK);
+                              egui::FontId::proportional(11.5), theme::WEAK());
         }
         let label = if ready && serial > 0 { format!("Vue de Blender, image {serial}") } else { middle };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
@@ -1725,7 +1794,7 @@ impl App {
             bond(ui, icon::CUBE, "Blender", ready);
             bond_heading(ui, if ready { "Blender est relié" } else { "Ouverture de Blender…" }, ready);
             if ready {
-                ui.vertical_centered(|ui| ui.label(RichText::new("Claude peut voir la scène, modéliser et exporter.").color(theme::WEAK)));
+                ui.vertical_centered(|ui| ui.label(RichText::new("Claude peut voir la scène, modéliser et exporter.").color(theme::WEAK())));
             }
             ui.add_space(10.0);
             steps_box(ui, "Mise en route de Blender", &steps, ready);
@@ -1797,9 +1866,9 @@ impl App {
             // Out of the way of the panel, until the account is in.
             let mut back = false;
             egui::Area::new(egui::Id::new("signing-bubble")).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -18.0)).show(ctx, |ui| {
-                egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(16).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(16).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Connexion à {name} en attente")).color(theme::TEXT));
+                        ui.label(RichText::new(format!("Connexion à {name} en attente")).color(theme::TEXT()));
                         ui.add_space(8.0);
                         back = foot_link(ui, "Revenir à la carte");
                     });
@@ -1818,12 +1887,12 @@ impl App {
             bond(ui, glyph, &name, ready);
             bond_heading(ui, &if ready { format!("{name} est connecté") } else { format!("Connexion à {name}…") }, ready);
             if let Some(email) = login["email"].as_str().filter(|e| ready && !e.is_empty()) {
-                ui.vertical_centered(|ui| ui.label(RichText::new(format!("Compte : {email}")).color(theme::WEAK)));
+                ui.vertical_centered(|ui| ui.label(RichText::new(format!("Compte : {email}")).color(theme::WEAK())));
             }
             ui.add_space(10.0);
             steps_box(ui, "Connexion du compte", &steps, ready);
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("Ton mot de passe reste sur la page du service : l'Ai-telier ne le voit jamais.").small().color(theme::WEAK)).wrap());
+            ui.add(egui::Label::new(RichText::new("Ton mot de passe reste sur la page du service : l'Ai-telier ne le voit jamais.").small().color(theme::WEAK())).wrap());
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if !ready && open && foot_link(ui, "Voir la fenêtre de connexion") {
@@ -1867,6 +1936,17 @@ impl App {
             let atelier = self.atelier.clone();
             std::thread::spawn(move || atelier.refresh_logins());
         }
+        card(ui, |ui| {
+            title(ui, "Apparence", "");
+            ui.horizontal(|ui| {
+                for (value, label) in [("dark", "Sombre"), ("light", "Clair et doux")] {
+                    let chosen = self.state["settings"]["theme"].as_str().unwrap_or("dark") == value;
+                    if ui.selectable_label(chosen, label).clicked() && !chosen {
+                        self.setting("theme", value);
+                    }
+                }
+            });
+        });
         card(ui, |ui| {
             title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
         });
@@ -2123,9 +2203,9 @@ impl App {
         let rows = (cards.len() as f32 / columns).ceil();
         let block = vec2(columns * size.x + (columns - 1.0) * gap, 60.0 + rows * size.y + (rows - 1.0) * gap);
         let top_left = ui.max_rect().center() - block / 2.0;
-        ui.painter().text(top_left + vec2(block.x / 2.0, 0.0), egui::Align2::CENTER_TOP, "Par quoi commencer ?", theme::bold(22.0), theme::TEXT);
+        ui.painter().text(top_left + vec2(block.x / 2.0, 0.0), egui::Align2::CENTER_TOP, "Par quoi commencer ?", theme::bold(22.0), theme::TEXT());
         ui.put(egui::Rect::from_min_size(top_left + vec2(0.0, 32.0), vec2(block.x, 20.0)),
-               egui::Label::new(RichText::new("Rien d'ouvert pour l'instant.").color(theme::WEAK)));
+               egui::Label::new(RichText::new("Rien d'ouvert pour l'instant.").color(theme::WEAK())));
         let mut chosen = None;
         for (at, (glyph, name, words)) in cards.iter().enumerate() {
             let (column, row) = ((at as f32) % columns, (at as f32 / columns).floor());
@@ -2134,15 +2214,15 @@ impl App {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
             let hovered = response.hovered();
             let painter = ui.painter();
-            painter.rect(rect, 12.0, if hovered { theme::HOVER } else { theme::CARD },
-                         egui::Stroke::new(1.0, if hovered { theme::ACCENT } else { theme::EDGE }), egui::StrokeKind::Inside);
+            painter.rect(rect, 12.0, if hovered { theme::HOVER() } else { theme::CARD() },
+                         egui::Stroke::new(1.0, if hovered { theme::ACCENT() } else { theme::EDGE() }), egui::StrokeKind::Inside);
             let inside = rect.shrink(16.0);
             if let Some(font) = theme::icon_font(22.0) {
-                painter.text(inside.left_top(), egui::Align2::LEFT_TOP, glyph, font, theme::ACCENT);
+                painter.text(inside.left_top(), egui::Align2::LEFT_TOP, glyph, font, theme::ACCENT());
             }
-            painter.text(inside.left_top() + vec2(0.0, 34.0), egui::Align2::LEFT_TOP, name, theme::bold(15.0), theme::TEXT);
-            let text = painter.layout(words.to_string(), egui::FontId::proportional(12.5), theme::WEAK, inside.width());
-            painter.galley(inside.left_top() + vec2(0.0, 56.0), text, theme::WEAK);
+            painter.text(inside.left_top() + vec2(0.0, 34.0), egui::Align2::LEFT_TOP, name, theme::bold(15.0), theme::TEXT());
+            let text = painter.layout(words.to_string(), egui::FontId::proportional(12.5), theme::WEAK(), inside.width());
+            painter.galley(inside.left_top() + vec2(0.0, 56.0), text, theme::WEAK());
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 chosen = Some(at);
             }
@@ -2292,7 +2372,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, view::BACKGROUND);
         let in_use = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
-        let edge = if in_use { theme::ACCENT } else { theme::EDGE };
+        let edge = if in_use { theme::ACCENT() } else { theme::EDGE() };
         ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         if view::screen(ui, terminal, rect, in_use) {
             self.focused = Some(terminal.id.clone());
@@ -2326,16 +2406,16 @@ impl App {
         let response = ui.interact(bubble, egui::Id::new(("voice", &terminal.id)), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
         let painter = ui.painter_at(screen);
-        painter.rect(bubble, BUBBLE_HEIGHT / 2.0, theme::DEEP, egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        painter.rect(bubble, BUBBLE_HEIGHT / 2.0, theme::DEEP(), egui::Stroke::new(1.0, theme::ACCENT().gamma_multiply(0.7)), egui::StrokeKind::Inside);
         let middle = bubble.center().y;
         if stage == "listening" {
             for (at, level) in self.atelier.dictation_levels(&terminal.id).iter().enumerate() {
                 let x = bubble.left() + 15.0 + at as f32 * 4.0;
                 if *level < 0.05 {
-                    painter.circle_filled(egui::pos2(x, middle), 1.0, theme::ACCENT.gamma_multiply(0.5));
+                    painter.circle_filled(egui::pos2(x, middle), 1.0, theme::ACCENT().gamma_multiply(0.5));
                 } else {
                     let half = 1.5 + level * 9.0;
-                    painter.line_segment([egui::pos2(x, middle - half), egui::pos2(x, middle + half)], egui::Stroke::new(2.0, theme::ACCENT));
+                    painter.line_segment([egui::pos2(x, middle - half), egui::pos2(x, middle + half)], egui::Stroke::new(2.0, theme::ACCENT()));
                 }
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
@@ -2343,7 +2423,7 @@ impl App {
             // Three dots taking turns while Whisper writes.
             let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
             for dot in 0..3 {
-                let colour = if dot == turn { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) };
+                let colour = if dot == turn { theme::ACCENT() } else { theme::ACCENT().gamma_multiply(0.35) };
                 painter.circle_filled(egui::pos2(bubble.center().x + (dot as f32 - 1.0) * 10.0, middle), 3.0, colour);
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
@@ -2354,7 +2434,7 @@ impl App {
         // The same round light under the pointer as the microphone's.
         let place = ui.max_rect();
         if ui.rect_contains_pointer(place) {
-            ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
+            ui.painter().circle_filled(place.center(), 12.0, theme::HOVER());
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         ui.spacing_mut().button_padding = egui::Vec2::ZERO;
@@ -2366,7 +2446,7 @@ impl App {
         // Drawn by hand, like the microphone: a font's + sits on its line, not in the middle.
         let place = ui.max_rect();
         let plus = RichText::new("+").size(20.0).color(Color32::TRANSPARENT);
-        let stroke = egui::Stroke::new(1.6, Color32::from_gray(220));
+        let stroke = egui::Stroke::new(1.6, theme::TEXT());
         ui.painter().line_segment([place.center() - vec2(6.0, 0.0), place.center() + vec2(6.0, 0.0)], stroke);
         ui.painter().line_segment([place.center() - vec2(0.0, 6.0), place.center() + vec2(0.0, 6.0)], stroke);
         let menu = ui.menu_button(plus, |ui| {
@@ -2419,15 +2499,15 @@ impl App {
                 ui.painter().rect_filled(egui::Rect::from_center_size(place.center(), vec2(8.0, 8.0)), 1.5, Color32::WHITE);
             }
             None if blocked.is_some() => {
-                let grey = Color32::from_gray(110);
+                let grey = theme::WEAK();
                 paint_microphone(ui.painter(), place.center(), grey);
                 ui.painter().line_segment([place.center() + vec2(-9.0, -9.0), place.center() + vec2(9.0, 9.0)], egui::Stroke::new(2.0, BAD));
             }
             None => {
                 if hovered {
-                    ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
+                    ui.painter().circle_filled(place.center(), 12.0, theme::HOVER());
                 }
-                paint_microphone(ui.painter(), place.center(), Color32::from_gray(220));
+                paint_microphone(ui.painter(), place.center(), theme::TEXT());
             }
         }
         let hint = blocked.clone().unwrap_or_else(|| "Clique, parle, puis reclique : le texte arrive sur la ligne de la session, à toi de le relire et de l'envoyer avec Entrée.".to_owned());
@@ -2484,14 +2564,14 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 None if blocked.is_some() => {
-                    paint_microphone(ui.painter(), place.center(), Color32::from_gray(110));
+                    paint_microphone(ui.painter(), place.center(), theme::WEAK());
                     ui.painter().line_segment([place.center() + vec2(-9.0, -9.0), place.center() + vec2(9.0, 9.0)], egui::Stroke::new(2.0, BAD));
                 }
                 None => {
                     if response.hovered() {
-                        ui.painter().circle_filled(place.center(), 12.0, Color32::from_gray(70));
+                        ui.painter().circle_filled(place.center(), 12.0, theme::HOVER());
                     }
-                    paint_microphone(ui.painter(), place.center(), Color32::from_gray(220));
+                    paint_microphone(ui.painter(), place.center(), theme::TEXT());
                 }
             }
             let hint = blocked.clone().unwrap_or_else(|| "Clique, parle, puis reclique : le texte s'ajoute à la consigne, à toi de le relire.".to_owned());
@@ -2504,7 +2584,7 @@ impl App {
                     let height = 2.0 + 14.0 * level.clamp(0.0, 1.0);
                     let x = bars.left() + at as f32 * 4.0 + 1.5;
                     ui.painter().line_segment([egui::pos2(x, bars.center().y - height / 2.0), egui::pos2(x, bars.center().y + height / 2.0)],
-                                              egui::Stroke::new(2.0, theme::ACCENT));
+                                              egui::Stroke::new(2.0, theme::ACCENT()));
                 }
             }
             let said = match stage {
@@ -2512,7 +2592,7 @@ impl App {
                 Some(_) => "J'écris ce que tu as dit…",
                 None => blocked.as_deref().map_or("Dicter la consigne", |_| "Micro indisponible"),
             };
-            ui.label(RichText::new(said).small().color(if stage.is_some() { theme::TEXT } else { theme::WEAK }));
+            ui.label(RichText::new(said).small().color(if stage.is_some() { theme::TEXT() } else { theme::WEAK() }));
             if clicked && stage != Some("writing") && blocked.is_none()
                 && let Err(problem) = self.atelier.toggle_text_dictation(DIALOG_DICTATION) {
                 self.notice = problem.to_string();
@@ -2557,10 +2637,10 @@ impl App {
             let events = agent.events();
             for event in &events[events.len().saturating_sub(200)..] {
                 let (lead, colour) = match event.kind.as_str() {
-                    "tool" => ("→ ", Color32::from_rgb(150, 180, 255)),
+                    "tool" => ("→ ", theme::ACCENT()),
                     "result" => ("  ", Color32::GRAY),
                     "help" => ("", WAIT),
-                    "status" => ("", Color32::WHITE),
+                    "status" => ("", theme::STRONG()),
                     _ => ("", Color32::LIGHT_GRAY),
                 };
                 ui.add(egui::Label::new(RichText::new(format!("{lead}{}", event.text)).small().color(colour)).wrap());
@@ -2672,7 +2752,7 @@ impl App {
                     labelled(ui, "Partir de la branche", |ui| {
                         if reading.is_some() {
                             ui.spinner();
-                            ui.label(RichText::new("Lecture des branches…").color(theme::WEAK));
+                            ui.label(RichText::new("Lecture des branches…").color(theme::WEAK()));
                         } else if let Some(value) = pick(ui, "mission-branch", from, branches) {
                             *from = value;
                         }
@@ -2849,7 +2929,7 @@ impl App {
                     let mut next = None;
                     ui.horizontal(|ui| {
                         ui.heading(format!("Changements : {title}"));
-                        ui.label(RichText::new(branch.as_str()).small().color(theme::WEAK));
+                        ui.label(RichText::new(branch.as_str()).small().color(theme::WEAK()));
                     });
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(Align::Min), |ui| {
                     ui.set_min_height(height);
@@ -2858,7 +2938,7 @@ impl App {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label(RichText::new("Lecture des changements…").color(theme::WEAK));
+                                ui.label(RichText::new("Lecture des changements…").color(theme::WEAK()));
                             });
                             ui.add_space(12.0);
                         }
@@ -2879,7 +2959,7 @@ impl App {
                             let for_a_task = agent.as_ref().is_some_and(|a| a.setup.parent.is_some());
                             let working = agent.as_ref().is_some_and(|a| a.working());
                             if for_a_task {
-                                ui.label(RichText::new("Sa tâche relira et fusionnera ce travail.").color(theme::WEAK));
+                                ui.label(RichText::new("Sa tâche relira et fusionnera ce travail.").color(theme::WEAK()));
                             } else {
                                 let label = if into.is_empty() { "Fusionner".to_owned() } else { format!("Fusionner dans {into}") };
                                 let merge = ui.add_enabled_ui(!into.is_empty() && !working, |ui| icon_button(ui, Some(icon::CHECK), &label, Look::Main, None)).inner;
@@ -3093,6 +3173,10 @@ impl eframe::App for App {
 impl App {
     /// What happens between frames: news from the background, the title, the probe's picture.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        let light = self.state["settings"]["theme"] == "light";
+        if light != theme::is_light() {
+            theme::set_light(ctx, light);
+        }
         self.take_picture(ctx);
         self.paste_image();
         self.drop_images(ctx);
@@ -3164,7 +3248,7 @@ impl App {
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0))
             .show(ctx, |ui| {
-                egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, BAD.gamma_multiply(0.6))).corner_radius(10)
+                egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, BAD.gamma_multiply(0.6))).corner_radius(10)
                     .inner_margin(egui::Margin { left: 12, right: 8, top: 10, bottom: 10 })
                     .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) })
                     .show(ui, |ui| {
@@ -3173,7 +3257,7 @@ impl App {
                             if let Some(font) = theme::icon_font(16.0) {
                                 ui.label(RichText::new(icon::WARNING.to_string()).font(font).color(BAD));
                             }
-                            ui.add(egui::Label::new(RichText::new(&self.notice).color(theme::TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&self.notice).color(theme::TEXT())).wrap());
                             if ui.small_button("×").clicked() {
                                 self.notice.clear();
                             }
@@ -3190,7 +3274,7 @@ impl App {
         let open = self.state["settings"]["side"] != "closed";
         let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SLIDE, egui::emath::easing::cubic_out);
         let margin = (6.0 + 6.0 * shown).round() as i8;
-        let frame = egui::Frame::new().fill(theme::SIDE).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE));
+        let frame = egui::Frame::new().fill(theme::SIDE()).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE()));
         egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).frame(frame).show(ui, |ui| {
             if shown >= 1.0 {
                 self.side(ui);
@@ -3198,7 +3282,7 @@ impl App {
                 self.rail(ui);
             }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8)).show(ui, |ui| match self.tab {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8)).show(ui, |ui| match self.tab {
             Tab::Work => self.panels(ui),
             Tab::Projects => self.projects_page(ui),
             Tab::Models => self.models_page(ui),

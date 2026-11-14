@@ -10,8 +10,8 @@ use super::*;
 const PLACES: [(Tab, &str, char, Option<&str>); 6] = [
     (Tab::Work, "Travail", icon::TASK, None),
     (Tab::Projects, "Mes projets", icon::FOLDER, None),
-    (Tab::Models, "Modèles 3D", icon::CUBE, Some("CRÉER")),
-    (Tab::Links, "Connexions", icon::LINK, Some("OUTILS")),
+    (Tab::Models, "Modèles 3D", icon::CUBE, None),
+    (Tab::Links, "Connexions", icon::LINK, Some("")),
     (Tab::Model, "Modèle local", icon::ROBOT, None),
     (Tab::Settings, "Paramètres", icon::SETTINGS, None),
 ];
@@ -109,19 +109,19 @@ fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
 /// A page's title and what it is for, painted: the side bar has the same words.
 fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 46.0), Sense::hover());
-    ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(22.0), theme::TEXT);
-    ui.painter().text(rect.left_top() + vec2(0.0, 30.0), egui::Align2::LEFT_TOP, words, egui::FontId::proportional(12.5), theme::WEAK);
+    ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(22.0), theme::TEXT());
+    ui.painter().text(rect.left_top() + vec2(0.0, 30.0), egui::Align2::LEFT_TOP, words, egui::FontId::proportional(12.5), theme::WEAK());
 }
 
 /// A small rounded choice, lit when chosen.
 fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
-    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size().x + 22.0;
+    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
-    let fill = if chosen { theme::ACCENT.gamma_multiply(0.28) } else if response.hovered() { theme::HOVER } else { theme::IDLE };
+    let fill = if chosen { theme::ACCENT().gamma_multiply(0.28) } else if response.hovered() { theme::HOVER() } else { theme::IDLE() };
     ui.painter().rect_filled(rect, 13.0, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { Color32::WHITE } else { theme::TEXT });
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { theme::STRONG() } else { theme::TEXT() });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -130,11 +130,11 @@ fn fact(ui: &mut egui::Ui, text: &str) {
     // Measured first: a row of them goes to the line as a whole box, never past the edge.
     let font = egui::FontId::proportional(11.5);
     let (shown, _) = elide(ui, text, &font, ui.max_rect().width() - 12.0);
-    let galley = ui.painter().layout_no_wrap(shown, font, theme::WEAK);
+    let galley = ui.painter().layout_no_wrap(shown, font, theme::WEAK());
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(12.0, 6.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-    ui.painter().rect_filled(rect, 5.0, theme::IDLE);
-    ui.painter().galley(rect.min + vec2(6.0, 3.0), galley, theme::WEAK);
+    ui.painter().rect_filled(rect, 5.0, theme::IDLE());
+    ui.painter().galley(rect.min + vec2(6.0, 3.0), galley, theme::WEAK());
 }
 
 /// "14 nov.", or the hour for today.
@@ -168,15 +168,15 @@ impl App {
         let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Projet : {label}")));
         let painter = ui.painter();
-        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER } else { theme::IDLE }, egui::Stroke::NONE, egui::StrokeKind::Inside);
+        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::NONE, egui::StrokeKind::Inside);
         let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
         badge(painter, square, if current.is_empty() { "?" } else { &current });
         let room = rect.width() - 74.0;
         let (name, _) = elide(ui, &label, &theme::bold(14.0), room);
-        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, name, theme::bold(14.0), theme::TEXT);
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, name, theme::bold(14.0), theme::TEXT());
         let under = if category.is_empty() { "Choisir un projet".to_owned() } else { category };
-        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK);
-        painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, "▾", egui::FontId::proportional(13.0), theme::WEAK);
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK());
+        painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, "▾", egui::FontId::proportional(13.0), theme::WEAK());
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         egui::Popup::menu(&response).width(rect.width()).show(|ui| {
             let categories: Vec<String> = self.state["categories"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)).collect();
@@ -185,7 +185,7 @@ impl App {
                 if inside.is_empty() {
                     continue;
                 }
-                ui.label(RichText::new(category).small().color(theme::WEAK));
+                ui.label(RichText::new(category).small().color(theme::WEAK()));
                 for project in inside {
                     let name = project["name"].as_str().unwrap_or("");
                     if ui.add(egui::Button::selectable(name == current, name).truncate()).clicked() && name != current {
@@ -209,29 +209,29 @@ impl App {
         let current = self.current_project();
         let models = self.library.models().iter().filter(|m| m["project"] == current.as_str()).count();
         for (tab, label, glyph, heading) in PLACES {
-            if let Some(heading) = heading {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                ui.painter().text(egui::pos2(rect.left() + 10.0, rect.bottom() - 3.0), egui::Align2::LEFT_BOTTOM, heading, egui::FontId::proportional(10.5), theme::WEAK.gamma_multiply(0.8));
+            if heading.is_some() {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
+                ui.painter().hline(rect.x_range().shrink(10.0), rect.center().y, egui::Stroke::new(1.0, theme::EDGE()));
             }
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
             let chosen = self.tab == tab;
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
             let painter = ui.painter();
             if chosen {
-                painter.rect_filled(rect, 7.0, theme::ACCENT.gamma_multiply(0.22));
+                painter.rect_filled(rect, 7.0, theme::ACCENT().gamma_multiply(0.22));
             } else if response.hovered() {
-                painter.rect_filled(rect, 7.0, theme::IDLE);
+                painter.rect_filled(rect, 7.0, theme::IDLE());
             }
-            let ink = if chosen { Color32::WHITE } else if response.hovered() { theme::TEXT } else { theme::TEXT.gamma_multiply(0.85) };
+            let ink = if chosen { theme::STRONG() } else if response.hovered() { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) };
             if let Some(font) = theme::icon_font(15.0) {
-                painter.text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, font, if chosen { theme::ACCENT } else { theme::WEAK });
+                painter.text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, font, if chosen { theme::ACCENT() } else { theme::WEAK() });
             }
             painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), ink);
             let (count, colour) = match tab {
                 Tab::Work if waiting > 0 => (format!("{waiting} attend{}", if waiting > 1 { "ent" } else { "" }), WAIT),
-                Tab::Work if sessions > 0 => (sessions.to_string(), theme::WEAK),
-                Tab::Models if models > 0 => (models.to_string(), theme::WEAK),
-                _ => (String::new(), theme::WEAK),
+                Tab::Work if sessions > 0 => (sessions.to_string(), theme::WEAK()),
+                Tab::Models if models > 0 => (models.to_string(), theme::WEAK()),
+                _ => (String::new(), theme::WEAK()),
             };
             painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(11.5), colour);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -260,7 +260,10 @@ impl App {
                     match self.tab {
                         Tab::Links => self.links_tab(ui),
                         Tab::Model => self.model_tab(ui),
-                        _ => self.settings_tab(ui),
+                        _ => {
+                            self.settings_tab(ui);
+                            self.agents_settings(ui);
+                        }
                     }
                 });
             });
@@ -307,7 +310,7 @@ impl App {
                     ui.add_space(10.0);
                     let shown: Vec<&Value> = projects.iter().filter(|p| self.project_filter.is_empty() || p["category"] == self.project_filter.as_str()).collect();
                     if projects.is_empty() {
-                        ui.label(RichText::new("Aucun projet pour l'instant : ajoute le dossier d'un jeu, d'un site ou d'un outil.").color(theme::WEAK));
+                        ui.label(RichText::new("Aucun projet pour l'instant : ajoute le dossier d'un jeu, d'un site ou d'un outil.").color(theme::WEAK()));
                     }
                     let gap = 12.0;
                     let columns = ((ui.available_width() + gap) / (290.0 + gap)).floor().max(1.0) as usize;
@@ -359,15 +362,15 @@ impl App {
         let name = project["name"].as_str().unwrap_or("").to_owned();
         let path = project["path"].as_str().unwrap_or("").to_owned();
         let category = project["category"].as_str().unwrap_or("").to_owned();
-        let stroke = if active { theme::ACCENT.gamma_multiply(0.8) } else { theme::EDGE };
-        egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        let stroke = if active { theme::ACCENT().gamma_multiply(0.8) } else { theme::EDGE() };
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (square, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 badge(ui.painter(), square, &name);
                 let font = theme::bold(14.5);
                 let (shown, cut) = elide(ui, &name, &font, (ui.available_width() - 130.0).max(40.0));
-                let label = ui.add(egui::Label::new(RichText::new(shown).font(font).color(theme::TEXT)).selectable(false));
+                let label = ui.add(egui::Label::new(RichText::new(shown).font(font).color(theme::TEXT())).selectable(false));
                 if cut {
                     whole_on_rest(&label, &name);
                 }
@@ -387,7 +390,7 @@ impl App {
             });
             let font = egui::FontId::proportional(11.5);
             let (shown, _) = elide(ui, &path, &font, ui.available_width());
-            ui.label(RichText::new(shown).font(font).color(theme::WEAK)).on_hover_text(&path);
+            ui.label(RichText::new(shown).font(font).color(theme::WEAK())).on_hover_text(&path);
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
@@ -484,7 +487,7 @@ impl App {
                         "Aucun modèle ici : choisis « Tout », ou cherche autre chose."
                     };
                     ui.add_space(30.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new(words).color(theme::WEAK)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new(words).color(theme::WEAK())));
                     return;
                 }
                 let detail = 280.0;
@@ -530,25 +533,25 @@ impl App {
         let picture = self.library.picture(ui.ctx(), model);
         let painter = ui.painter();
         let hovered = response.hovered();
-        painter.rect(rect, 10.0, if hovered { theme::HOVER } else { theme::CARD },
-                     egui::Stroke::new(if lit { 1.5 } else { 1.0 }, if lit { theme::ACCENT } else { theme::EDGE }), egui::StrokeKind::Inside);
+        painter.rect(rect, 10.0, if hovered { theme::HOVER() } else { theme::CARD() },
+                     egui::Stroke::new(if lit { 1.5 } else { 1.0 }, if lit { theme::ACCENT() } else { theme::EDGE() }), egui::StrokeKind::Inside);
         let frame = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(size - 12.0, size - 12.0));
-        painter.rect_filled(frame, 7.0, theme::IDLE);
+        painter.rect_filled(frame, 7.0, theme::IDLE());
         match picture {
             Some(texture) => {
                 painter.image(texture.id(), frame.shrink(4.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
             None => if let Some(font) = theme::icon_font(30.0) {
-                painter.text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK);
+                painter.text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK());
             },
         }
         let font = theme::bold(13.0);
         let (shown, cut) = elide(ui, &title, &font, size - 16.0);
         let painter = ui.painter();
-        painter.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 30.0), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT);
+        painter.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 30.0), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT());
         let under = format!("{} · {}", model["project"].as_str().unwrap_or(""), day_of(model["updated"].as_f64().unwrap_or(0.0)));
         let (under, _) = elide(ui, &under, &egui::FontId::proportional(11.0), size - 16.0);
-        ui.painter().text(egui::pos2(rect.left() + 8.0, rect.bottom() - 13.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.0), theme::WEAK);
+        ui.painter().text(egui::pos2(rect.left() + 8.0, rect.bottom() - 13.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.0), theme::WEAK());
         if cut {
             whole_on_rest(&response, &title);
         }
@@ -558,22 +561,22 @@ impl App {
     fn model_detail(&mut self, ui: &mut egui::Ui, model: &Value) {
         let title = model["title"].as_str().unwrap_or("").to_owned();
         let (project, name) = (model["project"].as_str().unwrap_or("").to_owned(), model["name"].as_str().unwrap_or("").to_owned());
-        egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let side = ui.available_width();
             let (frame, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-            ui.painter().rect_filled(frame, 8.0, theme::IDLE);
+            ui.painter().rect_filled(frame, 8.0, theme::IDLE());
             match self.library.picture(ui.ctx(), model) {
                 Some(texture) => {
                     ui.painter().image(texture.id(), frame.shrink(6.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 None => if let Some(font) = theme::icon_font(54.0) {
-                    ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK);
+                    ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, icon::CUBE, font, theme::WEAK());
                 },
             }
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(&title).font(theme::bold(16.0)).color(theme::TEXT)).wrap());
-            ui.label(RichText::new(format!("{project} · art/3d/{name}")).size(11.5).color(theme::WEAK));
+            ui.add(egui::Label::new(RichText::new(&title).font(theme::bold(16.0)).color(theme::TEXT())).wrap());
+            ui.label(RichText::new(format!("{project} · art/3d/{name}")).size(11.5).color(theme::WEAK()));
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);

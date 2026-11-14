@@ -149,6 +149,18 @@ fn open_consumption(window: &mut Harness<'_, App>) {
 }
 
 fn click(window: &mut Harness<'_, App>, label: &str) {
+    // What the bar keeps folded: unfolded first.
+    if window.query_by_label(label).is_none() {
+        let behind = match label {
+            "Session libre" | "Nouvelle mission" | "Nouvel agent" => Some("Autres façons de commencer"),
+            "Ajouter un compte" => Some("Réglages des sessions"),
+            _ => None,
+        };
+        if let Some(behind) = behind {
+            window.get_by_label(behind).click();
+            frames(window);
+        }
+    }
     window.get_by_label(label).click();
     frames(window);
 }
@@ -375,9 +387,11 @@ fn super_agents_sit_between_the_sessions_and_the_local_agents() {
     let mut window = world.window();
     frames(&mut window);
     assert!(window.query_by_label("Ai-telier").is_some(), "the new name");
+    assert!(window.query_by_label("Super agents").is_none(), "their settings are not in the bar");
+    click(&mut window, "Paramètres");
     let top = |window: &Harness<'_, App>, label: &str| window.get_by_label(label).rect().min.y;
-    let (sessions, supers, agents) = (top(&window, "Sessions d'IA"), top(&window, "Super agents"), top(&window, "Agents locaux"));
-    assert!(sessions < supers && supers < agents, "{sessions} {supers} {agents}");
+    let (supers, agents) = (top(&window, "Super agents"), top(&window, "Agents locaux"));
+    assert!(supers < agents, "{supers} {agents}");
     assert!(window.query_by_label("En cours : 0 / 2").is_some());
     assert!(window.query_by_label_contains("Pas de chef").is_some(), "says it before anyone needs one");
 }
@@ -432,6 +446,8 @@ fn a_mission_starts_from_its_dialog() {
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
     assert_eq!(atelier.supers_running(), 1);
+    assert!(window.query_by_label_contains("★ Build the shop").is_some(), "marked in the list, whatever the page");
+    click(&mut window, "Paramètres");
     assert!(window.query_by_label("En cours : 1 / 2").is_some());
     assert!(window.query_by_label_contains("★ Build the shop").is_some(), "marked in the list");
     atelier.shutdown();
@@ -558,6 +574,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     atelier.change_setting("agy_model", "gemini-3.8-flash-medium").unwrap();
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
+    click(&mut window, "Paramètres");
     let shown: Vec<String> = window.get_all_by_role(Role::ComboBox).filter_map(|n| n.value()).collect();
     assert!(shown.iter().any(|v| v == "Gemini 3.8 Flash"), "{shown:?}");
     assert!(shown.iter().any(|v| v == "moyen"), "its effort: {shown:?}");
@@ -1378,6 +1395,7 @@ fn the_small_i_tells_what_a_card_is_for() {
     let mut window = world.window();
     frames(&mut window);
     let said = "le calcul se fait chez Google";
+    click(&mut window, "Paramètres");
     assert!(window.query_by_label_contains(said).is_none(), "folded at first");
     click(&mut window, "À quoi sert : Super agents");
     assert!(window.query_by_label_contains(said).is_some(), "unfolded under the title");
@@ -2172,4 +2190,51 @@ fn the_models_page_shows_the_project_s_models_or_all() {
     assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), "blend", "the panel's scene is the model");
     assert!(window.query_by_label("Commencer : Session libre").is_none());
     world.atelier.hide_blender();
+}
+
+#[test]
+fn the_light_theme_is_chosen_from_the_bar_and_kept() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert!(!atelier::theme::is_light(), "dark at first");
+    let dark = atelier::theme::PANEL();
+    click(&mut window, "Thème clair");
+    frames(&mut window);
+    assert!(atelier::theme::is_light());
+    assert_eq!(world.atelier.config()["settings"]["theme"], "light", "kept for the next start");
+    let light = atelier::theme::PANEL();
+    assert!(light.r() > 200 && light.r() < 240, "light, but never a white that dazzles: {light:?}");
+    assert!(atelier::theme::TEXT().r() < 80, "dark words on it");
+    assert_ne!(dark, light);
+    click(&mut window, "Thème sombre");
+    frames(&mut window);
+    assert!(!atelier::theme::is_light());
+    click(&mut window, "Paramètres");
+    click(&mut window, "Clair et doux");
+    frames(&mut window);
+    assert!(atelier::theme::is_light(), "from the settings too");
+    world.atelier.change_setting("theme", "dark").unwrap();
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    assert!(!atelier::theme::is_light());
+    assert!(world.atelier.change_setting("theme", "pink").is_err());
+}
+
+#[test]
+fn the_bar_keeps_the_rest_folded_away() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    for folded in ["Session libre", "Nouvel agent", "Ajouter un compte", "Compte"] {
+        assert!(window.query_by_label(folded).is_none(), "{folded} folded");
+    }
+    window.get_by_label("Autres façons de commencer").click();
+    frames(&mut window);
+    assert!(window.query_by_label("Session libre").is_some() && window.query_by_label("Nouvelle mission").is_some() && window.query_by_label("Nouvel agent").is_some());
+    window.get_by_label("Réglages des sessions").click();
+    frames(&mut window);
+    assert!(window.query_by_label("Compte").is_some() && window.query_by_label("Ajouter un compte").is_some(), "unfolded under its line");
 }
