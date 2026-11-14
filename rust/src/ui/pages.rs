@@ -587,26 +587,39 @@ impl App {
         let name = project["name"].as_str().unwrap_or("").to_owned();
         let path = project["path"].as_str().unwrap_or("").to_owned();
         let category = project["category"].as_str().unwrap_or("").to_owned();
+        // Under the pointer, the card lights up and rises a little, in a tenth of a second:
+        // where it was the frame before tells, since it is drawn before it is known.
+        let place = egui::Id::new(("project-card-place", &name));
+        let was = ui.data(|d| d.get_temp::<egui::Rect>(place));
+        let pointed = was.is_some_and(|rect| ui.rect_contains_pointer(rect));
+        let lit = ui.ctx().animate_bool_with_time(egui::Id::new(("project-card-lit", &name)), pointed, 0.12);
+        if let Some(rect) = was.filter(|_| lit > 0.0) {
+            let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * lit) as u8) };
+            ui.painter().add(shadow.as_shape(rect.translate(vec2(0.0, -2.0 * lit)), 10.0));
+        }
         // The whole card opens the project's page; its buttons keep their own click.
         let card = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()).id_salt(("project-card", &name)), |ui| {
-            self.project_card_inside(ui, &name, &path, &category, project, view, models, categories, active);
+            self.project_card_inside(ui, &name, &path, &category, project, view, models, categories, active, lit);
         }).response;
+        ui.data_mut(|d| d.insert_temp(place, card.rect));
         let card = card.on_hover_cursor(egui::CursorIcon::PointingHand);
         card.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ouvrir le projet {name}")));
-        if card.hovered() && !active {
-            ui.painter().rect_stroke(card.rect, 10.0, egui::Stroke::new(1.0, theme::ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
-        }
         if card.clicked() {
             self.go(Tab::Projects, Some(name));
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn project_card_inside(&mut self, ui: &mut egui::Ui, name: &str, path: &str, category: &str, project: &Value, view: &Value, models: usize, categories: &[String], active: bool) {
+    fn project_card_inside(&mut self, ui: &mut egui::Ui, name: &str, path: &str, category: &str, project: &Value, view: &Value, models: usize, categories: &[String], active: bool, lit: f32) {
         let _ = project;
         let (name, path, category) = (name.to_owned(), path.to_owned(), category.to_owned());
-        let stroke = if active { theme::ACCENT().gamma_multiply(0.8) } else { theme::EDGE() };
-        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        let rest = if active { theme::ACCENT().gamma_multiply(0.8) } else { theme::EDGE() };
+        let stroke = egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(theme::ACCENT()), lit);
+        let fill = egui::lerp(egui::Rgba::from(theme::CARD())..=egui::Rgba::from(theme::HOVER()), lit * 0.45);
+        // Up by two points at most: the shadow under it says it rose.
+        let lift = (2.0 * lit).round() as i8;
+        egui::Frame::new().fill(fill.into()).stroke(egui::Stroke::new(1.0 + 0.5 * lit, Color32::from(stroke))).corner_radius(10)
+            .inner_margin(12).outer_margin(egui::Margin { top: -lift, bottom: lift, ..Default::default() }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (square, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());

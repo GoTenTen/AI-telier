@@ -2374,3 +2374,26 @@ fn the_window_opens_where_it_was_left() {
     frames(&mut window);
     assert!(window.query_by_label("Tout · 0").is_some(), "on the models page");
 }
+
+#[test]
+fn a_project_card_rises_under_the_pointer() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    let at_rest = window.get_by_label("Demo").rect();
+    window.get_by_label("Ouvrir le projet Demo").hover();
+    for _ in 0..20 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let lit = window.get_by_label("Demo").rect();
+    assert!((at_rest.top() - lit.top() - 2.0).abs() < 0.6, "up by two points: {at_rest:?} {lit:?}");
+    window.hover_at(egui::pos2(1390.0, 1090.0));
+    for _ in 0..20 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((window.get_by_label("Demo").rect().top() - at_rest.top()).abs() < 0.6, "back down once the pointer leaves");
+}
