@@ -2397,3 +2397,17 @@ fn a_project_card_rises_under_the_pointer() {
     }
     assert!((window.get_by_label("Demo").rect().top() - at_rest.top()).abs() < 0.6, "back down once the pointer leaves");
 }
+
+#[test]
+fn the_moving_background_can_be_turned_off() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    click(&mut window, "Fond animé");
+    assert_eq!(world.atelier.config()["settings"]["motion"], "off", "kept");
+    click(&mut window, "Fond animé");
+    assert_eq!(world.atelier.config()["settings"]["motion"], "on");
+    assert!(world.atelier.change_setting("motion", "fast").is_err());
+}

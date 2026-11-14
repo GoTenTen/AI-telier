@@ -41,6 +41,10 @@ colour!(HELD, (54, 61, 78), (186, 194, 207));
 colour!(/// The one colour that says "here": the main buttons, the selection, the session in use.
         ACCENT, (108, 140, 255), (84, 112, 214));
 colour!(ACCENT_HOVER, (128, 158, 255), (100, 128, 226));
+colour!(/// The accent's neighbour, where a gradient ends: a violet.
+        ACCENT2, (160, 116, 255), (132, 98, 222));
+colour!(/// A third light for the background's glows: a sea green.
+        GLOW3, (64, 196, 196), (70, 170, 178));
 colour!(TEXT, (226, 230, 237), (44, 50, 63));
 colour!(WEAK, (138, 145, 160), (104, 112, 128));
 colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark, darker in the light.
@@ -190,6 +194,81 @@ fn style(style: &mut egui::Style) {
     if is_light() {
         visuals.window_shadow.color = Color32::from_black_alpha(40);
         visuals.popup_shadow.color = Color32::from_black_alpha(30);
+    }
+}
+
+/// A rounded box filled from `left` to `right`, the way the main buttons are.
+pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left: Color32, right: Color32) {
+    use std::f32::consts::FRAC_PI_2;
+    let radius = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
+    // The outline, corner by corner: it is convex, so a fan from its middle fills it.
+    let corners = [
+        (egui::pos2(rect.right() - radius, rect.top() + radius), -FRAC_PI_2),
+        (egui::pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (egui::pos2(rect.left() + radius, rect.bottom() - radius), FRAC_PI_2),
+        (egui::pos2(rect.left() + radius, rect.top() + radius), 2.0 * FRAC_PI_2),
+    ];
+    let mut outline = Vec::new();
+    for (middle, start) in corners {
+        for step in 0..=6 {
+            let angle = start + FRAC_PI_2 * step as f32 / 6.0;
+            outline.push(middle + radius * egui::vec2(angle.cos(), angle.sin()));
+        }
+    }
+    let colour_at = |x: f32| {
+        let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        Color32::from(egui::lerp(egui::Rgba::from(left)..=egui::Rgba::from(right), t))
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), colour_at(rect.center().x));
+    for point in &outline {
+        mesh.colored_vertex(*point, colour_at(point.x));
+    }
+    let count = outline.len() as u32;
+    for at in 0..count {
+        mesh.add_triangle(0, 1 + at, 1 + (at + 1) % count);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A soft round light, strongest in its middle, gone at `radius`.
+fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
+    let rings = [(0.0, 1.0), (0.35, 0.62), (0.65, 0.26), (1.0, 0.0)];
+    let segments = 48;
+    let mut mesh = egui::Mesh::default();
+    for (distance, power) in rings {
+        let tint = colour.gamma_multiply(strength * power);
+        for step in 0..segments {
+            let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+            mesh.colored_vertex(middle + radius * distance * egui::vec2(angle.cos(), angle.sin()), tint);
+        }
+    }
+    for ring in 0..rings.len() as u32 - 1 {
+        for step in 0..segments {
+            let (a, b) = (ring * segments + step, ring * segments + (step + 1) % segments);
+            let (c, d) = (a + segments, b + segments);
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, d, c);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The background of the pages: three soft lights in the accent's colours, drifting
+/// slowly, each on its own course, over a minute or so.
+pub fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f64) {
+    let t = time as f32;
+    let size = rect.width().max(rect.height());
+    let strength = if is_light() { 0.16 } else { 0.15 };
+    let lights = [
+        (ACCENT(), 0.050, 0.037, 0.0, 0.62),
+        (ACCENT2(), 0.031, 0.045, 2.1, 0.55),
+        (GLOW3(), 0.041, 0.027, 4.2, 0.45),
+    ];
+    for (colour, speed_x, speed_y, phase, reach) in lights {
+        let x = rect.left() + rect.width() * (0.5 + 0.42 * (t * speed_x + phase).sin());
+        let y = rect.top() + rect.height() * (0.5 + 0.40 * (t * speed_y + phase * 1.3).cos());
+        glow(painter, egui::pos2(x, y), size * reach, colour, strength);
     }
 }
 

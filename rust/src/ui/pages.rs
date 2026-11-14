@@ -440,9 +440,13 @@ impl App {
             let chosen = self.tab == tab;
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
             let painter = ui.painter();
-            if chosen {
-                painter.rect_filled(rect, 7.0, theme::ACCENT().gamma_multiply(0.22));
-            } else if response.hovered() {
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, 0.18);
+            if lit > 0.0 {
+                painter.rect_filled(rect, 7.0, theme::ACCENT().gamma_multiply(0.22 * lit));
+                let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 16.0 * lit));
+                painter.rect_filled(bar, 1.5, theme::ACCENT());
+            }
+            if response.hovered() && !chosen {
                 painter.rect_filled(rect, 7.0, theme::IDLE());
             }
             let ink = if chosen { theme::STRONG() } else if response.hovered() { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) };
@@ -927,10 +931,17 @@ impl App {
         let (rect, response) = ui.allocate_exact_size(vec2(size, size + 44.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, format!("Modèle : {title}")));
         let picture = self.library.picture(ui.ctx(), model);
-        let painter = ui.painter();
         let hovered = response.hovered();
-        painter.rect(rect, 10.0, if hovered { theme::HOVER() } else { theme::CARD() },
-                     egui::Stroke::new(if lit { 1.5 } else { 1.0 }, if lit { theme::ACCENT() } else { theme::EDGE() }), egui::StrokeKind::Inside);
+        let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), hovered, 0.12);
+        let rect = rect.translate(vec2(0.0, -2.0 * rise));
+        let painter = ui.painter();
+        if rise > 0.0 {
+            let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * rise) as u8) };
+            painter.add(shadow.as_shape(rect, 10.0));
+        }
+        let fill = egui::lerp(egui::Rgba::from(theme::CARD())..=egui::Rgba::from(theme::HOVER()), rise * 0.45);
+        let edge = if lit { theme::ACCENT() } else { Color32::from(egui::lerp(egui::Rgba::from(theme::EDGE())..=egui::Rgba::from(theme::ACCENT()), rise * 0.7)) };
+        painter.rect(rect, 10.0, Color32::from(fill), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge), egui::StrokeKind::Inside);
         let frame = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(size - 12.0, size - 12.0));
         painter.rect_filled(frame, 7.0, theme::IDLE());
         match picture {

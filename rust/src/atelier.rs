@@ -2147,6 +2147,7 @@ impl Atelier {
             "window" => crate::ui::saved_window(value).is_some(),
             "side" => value == "open" || value == "closed",
             "theme" => value == "dark" || value == "light",
+            "motion" => value == "on" || value == "off",
             "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,

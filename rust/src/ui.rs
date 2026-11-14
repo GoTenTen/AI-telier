@@ -766,7 +766,17 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
         let painter = ui.painter();
-        painter.rect_filled(rect, 7.0, fill);
+        if look == Look::Main && enabled {
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, 0.15);
+            if lit > 0.0 {
+                let shadow = egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: theme::ACCENT().gamma_multiply(0.45 * lit) };
+                painter.add(shadow.as_shape(rect, 7.0));
+            }
+            let (left, right) = if held { (theme::ACCENT().gamma_multiply(0.85), theme::ACCENT2().gamma_multiply(0.85)) } else { (fill, theme::ACCENT2()) };
+            theme::gradient_box(painter, rect, 7.0, left, right);
+        } else {
+            painter.rect_filled(rect, 7.0, fill);
+        }
         if look == Look::Danger {
             painter.rect_stroke(rect, 7.0, egui::Stroke::new(1.0, BAD.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         }
@@ -2036,6 +2046,10 @@ impl App {
                     }
                 }
             });
+            let mut moving = self.state["settings"]["motion"] != "off";
+            if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
+                self.setting("motion", if moving { "on" } else { "off" });
+            }
         });
         card(ui, |ui| {
             title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
@@ -3386,6 +3400,13 @@ impl App {
         });
         self.keys(&ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8)).show(ui, |ui| {
+            let sessions = !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty() || self.atelier.blender_pane();
+            if (self.tab != Tab::Work || !sessions) && self.state["settings"]["motion"] != "off" {
+                let place = ui.max_rect().expand(8.0);
+                theme::aurora(ui.painter(), place, ctx.input(|i| i.time));
+                // Thirty pictures a second at most: enough for so slow a drift.
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
             let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
             if shown < 1.0 && self.tab != Tab::Work {
                 ui.set_opacity(0.35 + 0.65 * egui::emath::easing::cubic_out(shown));
