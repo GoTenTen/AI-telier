@@ -231,6 +231,31 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// A box with a thin neon edge, from the accent to its violet, over a dark fill
+/// barely tinted, and a glow around it: `lit` from 0 at rest to 1 under the pointer.
+pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32) {
+    let glow = egui::Shadow { offset: [0, 0], blur: (10.0 + 10.0 * lit) as u8, spread: 0,
+                              color: ACCENT().gamma_multiply(if is_light() { 0.10 + 0.20 * lit } else { 0.16 + 0.30 * lit }) };
+    painter.add(glow.as_shape(rect, radius));
+    // The edge: the gradient, then the fill one point and a half inside it.
+    let edge = 0.7 + 0.3 * lit;
+    gradient_box(painter, rect, radius, ACCENT().gamma_multiply(edge), ACCENT2().gamma_multiply(edge));
+    let base = if is_light() { CARD() } else { DEEP() };
+    // Mixed as the eye sees colours (sRGB), so a little accent stays a little.
+    let tint = |colour: Color32, amount: f32| {
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+        Color32::from_rgb(mix(base.r(), colour.r()), mix(base.g(), colour.g()), mix(base.b(), colour.b()))
+    };
+    let amount = if is_light() { 0.08 + 0.07 * lit } else { 0.13 + 0.09 * lit };
+    gradient_box(painter, rect.shrink(1.5), (radius - 1.5).max(0.0), tint(ACCENT(), amount), tint(ACCENT2(), amount));
+}
+
+#[allow(non_snake_case)]
+/// The words on a neon box: light in the dark, the accent in the light.
+pub fn NEON_INK() -> Color32 {
+    if is_light() { Color32::from_rgb(64, 84, 186) } else { Color32::from_rgb(232, 236, 255) }
+}
+
 /// A soft round light, strongest in its middle, gone at `radius`.
 fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
     let rings = [(0.0, 1.0), (0.35, 0.62), (0.65, 0.26), (1.0, 0.0)];
@@ -261,9 +286,9 @@ pub fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f64) {
     let size = rect.width().max(rect.height());
     let strength = if is_light() { 0.16 } else { 0.15 };
     let lights = [
-        (ACCENT(), 0.050, 0.037, 0.0, 0.62),
-        (ACCENT2(), 0.031, 0.045, 2.1, 0.55),
-        (GLOW3(), 0.041, 0.027, 4.2, 0.45),
+        (ACCENT(), 0.110, 0.081, 0.0, 0.62),
+        (ACCENT2(), 0.068, 0.099, 2.1, 0.55),
+        (GLOW3(), 0.090, 0.059, 4.2, 0.45),
     ];
     for (colour, speed_x, speed_y, phase, reach) in lights {
         let x = rect.left() + rect.width() * (0.5 + 0.42 * (t * speed_x + phase).sin());

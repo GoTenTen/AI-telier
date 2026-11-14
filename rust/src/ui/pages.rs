@@ -128,9 +128,12 @@ fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
     let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
-    let fill = if chosen { theme::ACCENT().gamma_multiply(0.28) } else if response.hovered() { theme::HOVER() } else { theme::IDLE() };
-    ui.painter().rect_filled(rect, 13.0, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { theme::STRONG() } else { theme::TEXT() });
+    if chosen {
+        theme::neon_box(ui.painter(), rect, 13.0, 0.0);
+    } else {
+        ui.painter().rect_filled(rect, 13.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() });
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { theme::NEON_INK() } else { theme::TEXT() });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

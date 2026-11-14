@@ -766,14 +766,10 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
         let painter = ui.painter();
+        let ink = if look == Look::Main && enabled { theme::NEON_INK() } else { ink };
         if look == Look::Main && enabled {
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, 0.15);
-            if lit > 0.0 {
-                let shadow = egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: theme::ACCENT().gamma_multiply(0.45 * lit) };
-                painter.add(shadow.as_shape(rect, 7.0));
-            }
-            let (left, right) = if held { (theme::ACCENT().gamma_multiply(0.85), theme::ACCENT2().gamma_multiply(0.85)) } else { (fill, theme::ACCENT2()) };
-            theme::gradient_box(painter, rect, 7.0, left, right);
+            theme::neon_box(painter, rect, 7.0, if held { 0.4 } else { lit });
         } else {
             painter.rect_filled(rect, 7.0, fill);
         }
@@ -2317,9 +2313,15 @@ impl App {
             let response = ui.interact(rect, egui::Id::new(("welcome", at)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
             let hovered = response.hovered();
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, 0.15);
+            let rect = rect.translate(vec2(0.0, -3.0 * lit));
             let painter = ui.painter();
-            painter.rect(rect, 12.0, if hovered { theme::HOVER() } else { theme::CARD() },
-                         egui::Stroke::new(1.0, if hovered { theme::ACCENT() } else { theme::EDGE() }), egui::StrokeKind::Inside);
+            if lit > 0.0 {
+                theme::neon_box(painter, rect, 12.0, lit);
+                painter.rect_filled(rect.shrink(1.5), 10.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
+            } else {
+                painter.rect(rect, 12.0, theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+            }
             let inside = rect.shrink(16.0);
             if let Some(font) = theme::icon_font(22.0) {
                 painter.text(inside.left_top(), egui::Align2::LEFT_TOP, glyph, font, theme::ACCENT());
