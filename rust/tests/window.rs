@@ -291,6 +291,44 @@ fn a_session_libre_and_a_missing_program() {
 }
 
 #[test]
+fn a_session_libre_closed_waits_paused_with_its_name_and_comes_back() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Session libre");
+    wait_until(&mut window, "the session", || !world.cli_runs().is_empty());
+    click(&mut window, "Fermer");
+    wait_for(&mut window, "the paused session", |w| w.query_by_label("Sessions libres en pause").is_some());
+    assert!(world.atelier.terminals().is_empty(), "its program stopped");
+
+    // A click takes it back.
+    window.get_all_by_label("Session libre 1").next().expect("listed by its name").click();
+    wait_until(&mut window, "the session again", || world.cli_runs().len() >= 2);
+    wait_for(&mut window, "nothing paused", |w| w.query_by_label("Sessions libres en pause").is_none());
+    assert_eq!(world.atelier.terminals().len(), 1);
+
+    // A right click names it.
+    window.get_all_by_label("Session libre 1").next().unwrap().click_secondary();
+    frames(&mut window);
+    click(&mut window, "Renommer…");
+    let field = window.get_by_label("Nom de la session");
+    field.focus();
+    field.type_text(" et ses notes");
+    frames(&mut window);
+    click(&mut window, "Renommer");
+    assert_eq!(world.atelier.state()["free_sessions"][0]["name"], "Session libre 1 et ses notes");
+    wait_for(&mut window, "the new name", |w| w.query_all_by_label("Session libre 1 et ses notes").next().is_some());
+
+    // Taken off the list: its session ends.
+    window.get_all_by_label("Session libre 1 et ses notes").next().unwrap().click_secondary();
+    frames(&mut window);
+    click(&mut window, "Retirer de la liste");
+    assert!(world.atelier.state()["free_sessions"].as_array().unwrap().is_empty());
+    wait_until(&mut window, "its panel gone", || world.atelier.terminals().is_empty());
+}
+
+#[test]
 fn the_keyboard_reaches_a_real_terminal() {
     let _guard = one_at_a_time();
     let world = World::new();

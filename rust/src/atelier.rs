@@ -377,6 +377,8 @@ pub struct Atelier {
     slots: Slots,
     terminals: Mutex<Vec<Arc<Terminal>>>,
     tasks: Mutex<Vec<Value>>,
+    /// The free sessions kept with a name, running or paused.
+    free_sessions: Mutex<Vec<Value>>,
     stats: Mutex<HashMap<String, Stats>>,
     account: Mutex<Option<Value>>,
     usage: Mutex<Option<Value>>,
@@ -476,6 +478,7 @@ impl Atelier {
         let parallel = config["llama"]["parallel"].as_u64().unwrap_or(1).max(1) as usize;
         let opencode = options.opencode.unwrap_or_else(|| vec![config["opencode"].as_str().unwrap_or("").to_owned()]);
         let tasks = load_tasks(&paths);
+        let free_sessions = load_free_sessions(&paths);
         for (name, text) in [("agent.md", AGENT_NOTES), ("luau.md", LUAU_NOTES)] {
             let folder = paths.data.join("notes");
             let _ = fs::create_dir_all(&folder);
@@ -508,6 +511,7 @@ impl Atelier {
                 slots: Slots { free: Mutex::new(parallel), freed: Condvar::new() },
                 terminals: Mutex::new(Vec::new()),
                 tasks: Mutex::new(tasks),
+                free_sessions: Mutex::new(free_sessions),
                 stats: Mutex::new(HashMap::new()),
                 account: Mutex::new(None),
                 usage: Mutex::new(None),
@@ -1126,20 +1130,135 @@ impl Atelier {
                          task: None, model: String::new(), effort: String::new() })
     }
 
-    /// A free session, in a folder of its own holding the conductor's
-    /// instructions and tools.
+    /// A free session, in a folder holding the conductor's instructions and
+    /// tools. It is kept with a name: closing its panel pauses it, and it
+    /// comes back later with its conversation.
     pub fn open_free_session(&self, account: &str) -> Answer<Arc<Terminal>> {
         let account = self.account_of(account);
-        let folder = self.conductor_folder()?;
-        let argv = if account.provider == "claude" {
-            self.claude_argv(&["--allowedTools".to_owned(), Self::chief_allowed()])?
+        // The program missing: say so before keeping anything.
+        if account.provider == "claude" { self.claude_argv(&[])?; } else { self.agy_argv(&[])?; }
+        let ident = new_ident();
+        let entry = json!({"id": ident, "name": self.next_free_name(), "account": account.id, "provider": account.provider,
+                           "conversation": conversation_id(), "created": now(), "worked": 0.0});
+        self.free_sessions.lock().unwrap().push(entry.clone());
+        self.save_free_sessions();
+        self.free_session(&entry, false)
+    }
+
+    /// The first « Session libre N » no kept session has.
+    fn next_free_name(&self) -> String {
+        let names: Vec<String> = self.free_sessions.lock().unwrap().iter().filter_map(|s| s["name"].as_str().map(str::to_owned)).collect();
+        (1..).map(|n| format!("Session libre {n}")).find(|name| !names.contains(name)).expect("there is always a free number")
+    }
+
+    fn free_entry(&self, ident: &str) -> Answer<Value> {
+        self.free_sessions.lock().unwrap().iter().find(|s| s["id"] == ident).cloned().ok_or(Problem::NotFound)
+    }
+
+    fn save_free_sessions(&self) {
+        let kept: Vec<Value> = self.free_sessions.lock().unwrap().iter().map(|entry| {
+            let mut entry = entry.clone();
+            entry.as_object_mut().map(|e| e.remove("terminal"));
+            entry
+        }).collect();
+        let _ = config::write(&self.paths.data.join("free_sessions.json"), &Value::Array(kept));
+    }
+
+    /// The session's own panel, if it runs.
+    fn free_terminal(&self, entry: &Value) -> Option<Arc<Terminal>> {
+        let wanted = entry["terminal"].as_str()?;
+        self.terminals.lock().unwrap().iter().find(|t| t.id == wanted && t.alive()).cloned()
+    }
+
+    /// Opens a kept free session again, with its conversation; one that runs is just shown.
+    pub fn resume_free_session(&self, ident: &str) -> Answer<Arc<Terminal>> {
+        let entry = self.free_entry(ident)?;
+        if let Some(terminal) = self.free_terminal(&entry) {
+            return Ok(terminal);
+        }
+        // Its program ended on its own: that panel goes, and the session comes back in a new one.
+        if let Some(ended) = entry["terminal"].as_str() {
+            self.close_terminal(ended);
+        }
+        let entry = self.free_entry(ident)?;
+        self.free_session(&entry, true)
+    }
+
+    /// Names a kept free session; its panel shows the new name at once.
+    pub fn rename_free_session(&self, ident: &str, name: &str) -> Answer<()> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return bad("un nom vide ne dit rien : écris-en un");
+        }
+        let name: String = name.chars().take(TITLE_LIMIT).collect();
+        let mut sessions = self.free_sessions.lock().unwrap();
+        let entry = sessions.iter_mut().find(|s| s["id"] == ident).ok_or(Problem::NotFound)?;
+        entry["name"] = json!(name);
+        drop(sessions);
+        self.save_free_sessions();
+        self.wake();
+        Ok(())
+    }
+
+    /// Forgets a kept free session, closing its panel if it runs. Its
+    /// conversation stays in Claude's or Antigravity's own history.
+    pub fn remove_free_session(&self, ident: &str) -> Answer<()> {
+        let entry = self.free_entry(ident)?;
+        if let Some(terminal) = entry["terminal"].as_str() {
+            self.close_terminal(terminal);
+        }
+        self.free_sessions.lock().unwrap().retain(|s| s["id"] != ident);
+        self.save_free_sessions();
+        self.wake();
+        Ok(())
+    }
+
+    /// Whether Antigravity has a conversation in this folder: its history of
+    /// messages says where each was written.
+    fn antigravity_spoke_in(&self, folder: &Path) -> bool {
+        let history = self.config()["antigravity_history"].as_str().map(PathBuf::from)
+            .unwrap_or_else(|| crate::system::home().join(".gemini").join("antigravity-cli").join("history.jsonl"));
+        let wanted = folder.to_string_lossy().to_lowercase();
+        fs::read_to_string(history).unwrap_or_default().lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|said| said["workspace"].as_str().is_some_and(|place| place.to_lowercase() == wanted))
+    }
+
+    /// The kept free sessions, for the window: running or paused.
+    fn free_sessions_view(&self) -> Vec<Value> {
+        let sessions = self.free_sessions.lock().unwrap().clone();
+        sessions.iter().map(|entry| {
+            let running = self.free_terminal(entry);
+            json!({"id": entry["id"], "name": entry["name"], "account": entry["account"], "provider": entry["provider"],
+                   "created": entry["created"], "running": running.is_some(), "terminal": entry["terminal"],
+                   "worked": (entry["worked"].as_f64().unwrap_or(0.0) + running.map(|t| t.worked()).unwrap_or(0.0)).round() as i64})
+        }).collect()
+    }
+
+    /// A free session's panel: Claude takes its conversation by its id, in the
+    /// conductor's folder; Antigravity, which names its own, gets a folder of
+    /// its own and continues the last conversation there.
+    fn free_session(&self, entry: &Value, resume: bool) -> Answer<Arc<Terminal>> {
+        let account = self.account_of(entry["account"].as_str().unwrap_or("claude"));
+        let is_claude = account.provider == "claude";
+        let name = entry["name"].as_str().unwrap_or("Session libre").to_owned();
+        let (folder, argv) = if is_claude {
+            let conversation = entry["conversation"].as_str().unwrap_or("").to_owned();
+            let mut extra = vec!["--allowedTools".to_owned(), Self::chief_allowed(), "-n".to_owned(), name.clone()];
+            // Closed before a word was said, it has no conversation to take back.
+            let home = account.home.clone().unwrap_or_else(|| crate::system::home().join(".claude"));
+            let known = resume && claude_conversation_exists(&home, &conversation);
+            extra.extend([if known { "--resume" } else { "--session-id" }.to_owned(), conversation]);
+            (self.conductor_folder()?, self.claude_argv(&extra)?)
         } else {
-            self.agy_argv(&[])?
+            let folder = self.conductor_folder_at(&self.paths.data.join("free").join(entry["id"].as_str().unwrap_or("")))?;
+            // Closed before a word, there is nothing there to continue.
+            let extra = if resume && self.antigravity_spoke_in(&folder) { vec!["--continue".to_owned()] } else { Vec::new() };
+            (folder, self.agy_argv(&extra)?)
         };
         let config = self.config();
-        let is_claude = account.provider == "claude";
         let terminal = self.open(Spec {
-            title: account.name.clone(),
+            title: name,
             argv,
             folder,
             env: self.session_env(&account),
@@ -1151,6 +1270,10 @@ impl Atelier {
         if !is_claude {
             prepare_antigravity(terminal.clone(), None);
         }
+        if let Some(kept) = self.free_sessions.lock().unwrap().iter_mut().find(|s| s["id"] == entry["id"]) {
+            kept["terminal"] = json!(terminal.id);
+        }
+        self.wake();
         Ok(terminal)
     }
 
@@ -1214,7 +1337,11 @@ impl Atelier {
     }
 
     fn conductor_folder(&self) -> Result<PathBuf, String> {
-        let folder = self.paths.data.join("conductor");
+        self.conductor_folder_at(&self.paths.data.join("conductor"))
+    }
+
+    fn conductor_folder_at(&self, folder: &Path) -> Result<PathBuf, String> {
+        let folder = folder.to_path_buf();
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         for name in ["CLAUDE.md", "GEMINI.md"] {
             fs::write(folder.join(name), CONDUCTOR).map_err(|e| e.to_string())?;
@@ -1241,9 +1368,18 @@ impl Atelier {
         }
     }
 
-    /// A task's session is closing: keep the time it worked.
+    /// A session is closing: keep the time it worked; a free one shows paused.
     fn bank_work(&self, terminal: &Terminal) {
-        let Some(task_id) = &terminal.spec.task else { return };
+        let Some(task_id) = &terminal.spec.task else {
+            let mut sessions = self.free_sessions.lock().unwrap();
+            if let Some(entry) = sessions.iter_mut().find(|s| s["terminal"] == terminal.id.as_str()) {
+                entry["worked"] = json!(entry["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+                entry["terminal"] = Value::Null;
+                drop(sessions);
+                self.save_free_sessions();
+            }
+            return;
+        };
         let mut tasks = self.tasks.lock().unwrap();
         if let Some(task) = tasks.iter_mut().find(|t| t["id"] == task_id.as_str() && t["terminal"] == terminal.id.as_str()) {
             task["worked"] = json!(task["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
@@ -2670,6 +2806,19 @@ impl Atelier {
         self.usage_now.store(true, Ordering::SeqCst);
     }
 
+    /// The panels, a kept free session's under its name as it is now.
+    fn terminals_view(&self) -> Vec<Value> {
+        let sessions = self.free_sessions.lock().unwrap().clone();
+        self.terminals().iter().map(|terminal| {
+            let mut view = terminal.view();
+            if let Some(entry) = sessions.iter().find(|s| s["terminal"] == terminal.id.as_str()) {
+                view["title"] = entry["name"].clone();
+                view["free"] = entry["id"].clone();
+            }
+            view
+        }).collect()
+    }
+
     pub fn state(&self) -> Value {
         let agents: Vec<Value> = self.agents().iter().map(|a| a.view()).collect();
         let speed: f64 = self.agents().iter().filter(|a| a.status() == "running").map(|a| a.speed()).sum();
@@ -2681,7 +2830,7 @@ impl Atelier {
         }).collect();
         json!({"model": self.backend.view(), "agents": agents, "tasks": tasks,
                "project": self.active_project(), "project_list": project_list, "categories": self.categories(),
-               "terminals": self.terminals().iter().map(|t| t.view()).collect::<Vec<_>>(),
+               "terminals": self.terminals_view(), "free_sessions": self.free_sessions_view(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
                "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
@@ -2848,6 +2997,29 @@ fn save_agent(paths: &Paths, agent: &Agent) {
         let _ = fs::create_dir_all(folder);
     }
     let _ = fs::write(path, view.to_string());
+}
+
+fn load_free_sessions(paths: &Paths) -> Vec<Value> {
+    fs::read_to_string(paths.data.join("free_sessions.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry["id"].is_string())
+        .collect()
+}
+
+/// A new conversation's id for Claude Code, in the form it takes (a version 4 UUID).
+fn conversation_id() -> String {
+    let hex: String = (0..4).map(|_| crate::system::random_id()).collect();
+    format!("{}-{}-4{}-{}{}-{}", &hex[0..8], &hex[8..12], &hex[13..16],
+            ["8", "9", "a", "b"][usize::from_str_radix(&hex[16..17], 16).unwrap_or(0) % 4], &hex[17..20], &hex[20..32])
+}
+
+/// Whether Claude Code keeps this conversation, under any of its project folders.
+fn claude_conversation_exists(home: &Path, conversation: &str) -> bool {
+    !conversation.is_empty() && fs::read_dir(home.join("projects")).into_iter().flatten().flatten()
+        .any(|folder| folder.path().join(format!("{conversation}.jsonl")).is_file())
 }
 
 fn load_tasks(paths: &Paths) -> Vec<Value> {

@@ -599,6 +599,122 @@ fn a_free_session_opens_with_the_conductors_instructions_and_tools() {
     assert!(tools["mcpServers"]["atelier"]["args"].to_string().contains(&world.port.to_string()));
 }
 
+/// The value after a flag in a run's arguments.
+fn after(run: &Value, flag: &str) -> Option<String> {
+    let argv = run["argv"].as_array()?;
+    let at = argv.iter().position(|a| a == flag)?;
+    argv.get(at + 1)?.as_str().map(str::to_owned)
+}
+
+fn kept(world: &World) -> Vec<Value> {
+    world.atelier.state()["free_sessions"].as_array().cloned().unwrap()
+}
+
+#[test]
+fn a_free_session_is_kept_with_its_name_paused_and_taken_back_with_its_conversation() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    // Its own login, to see the conversation Claude keeps.
+    let account = atelier.add_account("Chef", "claude").unwrap();
+    let first = atelier.open_free_session(&account.id).unwrap();
+    let second = atelier.open_free_session("claude").unwrap();
+    let runs = world.wait_cli_runs(2);
+    let sessions = kept(&world);
+    assert_eq!(sessions.len(), 2);
+    assert_eq!((sessions[0]["name"].as_str(), sessions[1]["name"].as_str()), (Some("Session libre 1"), Some("Session libre 2")));
+    assert!(sessions.iter().all(|s| s["running"] == true));
+    assert_eq!(after(&runs[0], "-n").as_deref(), Some("Session libre 1"), "Claude shows the name too");
+    let conversation = after(&runs[0], "--session-id").expect("a conversation of its own, by its id");
+    assert_eq!(conversation.len(), 36, "{conversation}");
+    assert_eq!(conversation.matches('-').count(), 4);
+    assert_eq!(&conversation[14..15], "4", "a version 4 id, as Claude takes");
+    assert_ne!(after(&runs[1], "--session-id"), Some(conversation.clone()), "each its own");
+    assert_eq!(atelier.state()["terminals"][0]["title"], "Session libre 1");
+
+    // Closing its panel pauses it: kept, with its time.
+    atelier.close_terminal(&first.id);
+    let sessions = kept(&world);
+    assert_eq!((&sessions[0]["running"], &sessions[0]["terminal"]), (&json!(false), &Value::Null));
+    assert_eq!(sessions[1]["running"], true, "the other one goes on");
+
+    // Closed before a word: nothing to take back, the same id starts again.
+    let id = sessions[0]["id"].as_str().unwrap().to_owned();
+    let again = atelier.resume_free_session(&id).unwrap();
+    let runs = world.wait_cli_runs(3);
+    assert_eq!(after(&runs[2], "--session-id"), Some(conversation.clone()));
+    assert!(after(&runs[2], "--resume").is_none());
+    assert_eq!(runs[2]["home"].as_str().map(PathBuf::from), account.home, "with its own login");
+    assert_eq!(atelier.resume_free_session(&id).unwrap().id, again.id, "running: just shown");
+
+    // Once Claude keeps the conversation, it is taken back.
+    let home = account.home.clone().unwrap();
+    fs::create_dir_all(home.join("projects").join("C--x-conductor")).unwrap();
+    fs::write(home.join("projects").join("C--x-conductor").join(format!("{conversation}.jsonl")), "{}").unwrap();
+    atelier.close_terminal(&again.id);
+    atelier.resume_free_session(&id).unwrap();
+    let runs = world.wait_cli_runs(4);
+    assert_eq!(after(&runs[3], "--resume"), Some(conversation.clone()), "{}", runs[3]);
+    assert!(after(&runs[3], "--session-id").is_none());
+
+    // Its name, chosen: tidied, never empty, shown on its panel.
+    atelier.rename_free_session(&id, "  Mon   chef  ").unwrap();
+    assert_eq!(kept(&world)[0]["name"], "Mon chef");
+    assert!(atelier.rename_free_session(&id, "   ").is_err());
+    assert!(atelier.rename_free_session("nope", "x").is_err());
+    let titles: Vec<Value> = atelier.state()["terminals"].as_array().unwrap().iter().map(|t| t["title"].clone()).collect();
+    assert!(titles.contains(&json!("Mon chef")), "{titles:?}");
+
+    // Kept for the next start, all paused.
+    atelier.shutdown();
+    let next = Atelier::new(atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    let sessions = next.state()["free_sessions"].as_array().cloned().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["name"], "Mon chef");
+    assert!(sessions.iter().all(|s| s["running"] == false && s["terminal"].is_null()));
+    assert!(sessions[0]["worked"].is_i64());
+
+    // Taken off the list: gone, its panel too.
+    atelier.remove_free_session(&id).unwrap();
+    assert_eq!(kept(&world).len(), 1);
+    assert!(atelier.remove_free_session(&id).is_err());
+    let _ = second;
+    atelier.open_free_session("claude").unwrap();
+    assert_eq!(kept(&world).last().unwrap()["name"], "Session libre 1", "the number is free again");
+}
+
+#[test]
+fn an_antigravity_free_session_has_its_own_folder_and_continues_there() {
+    let _guard = one_at_a_time();
+    let history = std::env::temp_dir().join(format!("atelier-agy-history-{}.jsonl", random_id()));
+    let world = World::new(json!({"antigravity_history": history.to_string_lossy()}));
+    let atelier = &world.atelier;
+    let first = atelier.open_free_session("antigravity").unwrap();
+    atelier.open_free_session("antigravity").unwrap();
+    let runs = world.wait_cli_runs(2);
+    let folder = PathBuf::from(runs[0]["cwd"].as_str().unwrap());
+    assert_ne!(runs[0]["cwd"], runs[1]["cwd"], "Antigravity names its conversations itself: one folder each");
+    assert!(folder.join("GEMINI.md").is_file() && folder.join(".agents").join("mcp_config.json").is_file(), "the conductor's rules and tools");
+    assert!(!runs[0]["argv"].to_string().contains("--continue"), "a new one");
+    let id = kept(&world)[0]["id"].as_str().unwrap().to_owned();
+    atelier.close_terminal(&first.id);
+    atelier.resume_free_session(&id).unwrap();
+    let runs = world.wait_cli_runs(3);
+    assert_eq!(runs[2]["cwd"], runs[0]["cwd"]);
+    assert!(!runs[2]["argv"].to_string().contains("--continue"), "closed before a word: a new one");
+
+    // Once a message was written there, its conversation goes on.
+    let elsewhere = json!({"display": "hi", "workspace": r"C:\somewhere\else"});
+    let here = json!({"display": "salut", "workspace": folder.to_string_lossy().to_uppercase()});
+    fs::write(&history, format!("{elsewhere}\nnot json\n{here}\n")).unwrap();
+    atelier.close_terminal(&atelier.terminals().iter().find(|t| t.spec.folder == folder).unwrap().id.clone());
+    atelier.resume_free_session(&id).unwrap();
+    let runs = world.wait_cli_runs(4);
+    assert_eq!(runs[3]["cwd"], runs[0]["cwd"]);
+    assert!(runs[3]["argv"].to_string().contains("--continue"), "{}", runs[3]);
+    fs::remove_file(&history).unwrap();
+}
+
 #[test]
 fn a_shell_and_a_missing_claude() {
     let _guard = one_at_a_time();

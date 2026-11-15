@@ -191,7 +191,9 @@ impl Panes<'_> {
         match pane {
             Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| {
                 let task = t.spec.task.as_deref().and_then(|task| self.app.state["tasks"].as_array()?.iter().find(|x| x["id"] == task)?["title"].as_str());
-                task.map(str::to_owned).unwrap_or_else(|| t.spec.title.clone())
+                // A kept free session, under the name it has now.
+                let named = || self.app.state["free_sessions"].as_array()?.iter().find(|x| x["terminal"] == t.id.as_str())?["name"].as_str();
+                task.or_else(named).map(str::to_owned).unwrap_or_else(|| t.spec.title.clone())
             }),
             Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id)
                 .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
@@ -387,6 +389,7 @@ enum Dialog {
     NewCategory { project: String, name: String },
     /// A few letters to go anywhere: a page, a project, a discussion, a model.
     Search { text: String, chosen: usize },
+    RenameSession { ident: String, name: String },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
     /// Its branches are read in the background: `reading` until they come.
     NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String, reading: Option<Branches> },
@@ -1268,7 +1271,7 @@ impl App {
     /// What runs, under the places of the bar.
     fn running(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let running = ["tasks", "terminals", "agents"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
+        let running = ["tasks", "terminals", "agents", "free_sessions"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
         if running {
             self.sessions(ui, &ctx);
         }
@@ -1341,7 +1344,8 @@ impl App {
                 }
             });
             ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
-            let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), t.spec.title.clone())).collect();
+            let named = |id: &str| self.state["terminals"].as_array().and_then(|all| all.iter().find(|v| v["id"] == id)?["title"].as_str().map(str::to_owned));
+            let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), named(&t.id).unwrap_or_else(|| t.spec.title.clone()))).collect();
             if chiefs.is_empty() {
                 ui.colored_label(WAIT, "Pas de chef : ouvre une session libre (Claude ou Antigravity)");
             } else {
@@ -1382,12 +1386,18 @@ impl App {
                 self.open_task(&task);
             }
         }
+        let kept = self.state["free_sessions"].as_array().cloned().unwrap_or_default();
         for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
             empty = false;
             let colour = session_colour(&terminal);
-            let tag = duration(terminal["worked"].as_i64().unwrap_or(0));
-            if self.row(ui, colour, terminal["title"].as_str().unwrap_or(""), &tag) {
+            let free = kept.iter().find(|s| s["terminal"] == terminal["id"]);
+            let worked = free.map(|s| s["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| terminal["worked"].as_i64().unwrap_or(0));
+            let row = self.row_response(ui, colour, terminal["title"].as_str().unwrap_or(""), &duration(worked));
+            if row.clicked() {
                 self.reveal_terminal(terminal["id"].as_str().unwrap_or(""));
+            }
+            if let Some(free) = free {
+                self.free_session_menu(&row, free);
             }
         }
         for agent in self.state["agents"].as_array().cloned().unwrap_or_default() {
@@ -1398,6 +1408,21 @@ impl App {
             if self.row(ui, status_colour(status), &name, &tag) {
                 self.tab = Tab::Work;
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
+            }
+        }
+        let resting: Vec<&Value> = kept.iter().filter(|s| s["terminal"].is_null()).collect();
+        if !resting.is_empty() {
+            empty = false;
+            ui.add_space(4.0);
+            ui.label(RichText::new("Sessions libres en pause").small().color(theme::WEAK()));
+            for free in resting {
+                let tag = duration(free["worked"].as_i64().unwrap_or(0));
+                let row = self.row_response(ui, OFF, free["name"].as_str().unwrap_or(""), &tag)
+                    .on_hover_text("Reprendre cette session, avec sa conversation (clic droit : renommer, retirer)");
+                if row.clicked() {
+                    self.resume_free(free["id"].as_str().unwrap_or(""));
+                }
+                self.free_session_menu(&row, free);
             }
         }
         if paused > 0 {
@@ -1411,6 +1436,40 @@ impl App {
             ui.weak("Rien pour l'instant.");
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// Opens a kept free session again, with its conversation.
+    fn resume_free(&mut self, ident: &str) {
+        match self.atelier.resume_free_session(ident) {
+            Ok(terminal) => {
+                self.reveal_terminal(&terminal.id);
+                self.read_state();
+            }
+            Err(problem) => self.notice = problem.to_string(),
+        }
+    }
+
+    /// A kept free session's right click: its name, or taking it off the list.
+    fn free_session_menu(&mut self, row: &egui::Response, free: &Value) {
+        let ident = free["id"].as_str().unwrap_or("").to_owned();
+        let name = free["name"].as_str().unwrap_or("").to_owned();
+        row.context_menu(|ui| {
+            if free["running"] != true && ui.button("Reprendre").clicked() {
+                self.resume_free(&ident);
+                ui.close();
+            }
+            if ui.button("Renommer…").clicked() {
+                self.dialog = Dialog::RenameSession { ident: ident.clone(), name: name.clone() };
+                ui.close();
+            }
+            if ui.button("Retirer de la liste").on_hover_text("La session s'arrête et quitte la liste ; sa conversation reste dans l'historique de Claude ou d'Antigravity").clicked() {
+                if let Err(problem) = self.atelier.remove_free_session(&ident) {
+                    self.notice = problem.to_string();
+                }
+                self.read_state();
+                ui.close();
+            }
+        });
     }
 
     /// Shows a task's session, started again if it was closed.
@@ -1433,6 +1492,11 @@ impl App {
     }
 
     fn row(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> bool {
+        self.row_response(ui, colour, name, tag).clicked()
+    }
+
+    /// A row, as one answer for its name and its tag: to click, or to right-click.
+    fn row_response(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> egui::Response {
         let id = ui.next_auto_id();
         if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) || ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0))) {
             ui.painter().rect_filled(egui::Rect::from_min_size(ui.cursor().min - vec2(4.0, 1.0), vec2(ui.available_width() + 8.0, 24.0)), 6.0, theme::IDLE());
@@ -1440,7 +1504,7 @@ impl App {
         let response = ui.horizontal(|ui| {
             dot(ui, colour);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let tagged = ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click())).clicked();
+                let tagged = ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click()));
                 let named = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let (shown, cut) = elide(ui, name, &font, ui.available_width());
@@ -1448,9 +1512,9 @@ impl App {
                     if cut {
                         whole_on_rest(&label, name);
                     }
-                    label.clicked()
+                    label
                 }).inner;
-                tagged | named
+                named.union(tagged)
             }).inner
         });
         response.inner
@@ -3076,6 +3140,23 @@ impl App {
                         if provider == "claude" && ui.button("Créer le compte Claude").clicked() {
                             match self.atelier.add_account(name, provider) {
                                 Ok(_) => keep = false,
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
+                        }
+                    });
+                }
+                Dialog::RenameSession { ident, name } => {
+                    ui.heading("Renommer la session");
+                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Nom de la session"));
+                    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Renommer").clicked() || entered {
+                            match self.atelier.rename_free_session(ident, name) {
+                                Ok(()) => keep = false,
                                 Err(problem) => self.notice = problem.to_string(),
                             }
                         }
