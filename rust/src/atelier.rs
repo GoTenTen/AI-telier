@@ -2309,6 +2309,27 @@ impl Atelier {
     }
 
     /// The 3D models saved in a project, or in all of them: newest first.
+    /// What a project's page shows besides its discussions, read from its folder:
+    /// `history`, `commit` (with a hash), `docs`, `doc` (with a note's path), `metrics`,
+    /// `map`, `art` (with a kind). Only reads.
+    pub fn insight(&self, project: &str, what: &str, detail: &str) -> Answer {
+        if !self.has_project(project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let folder = self.project_path(project);
+        let read = |answer: Result<Value, String>| answer.map_err(Problem::Bad);
+        match what {
+            "history" => read(crate::insights::history(&folder, 300).map(|c| json!(c))),
+            "commit" => read(crate::insights::commit_files(&folder, detail).map(|c| json!(c))),
+            "docs" => Ok(json!(crate::insights::docs(&folder))),
+            "doc" => read(crate::insights::read_doc(&folder, detail).map(|t| json!(t))),
+            "metrics" => Ok(crate::insights::metrics(&folder)),
+            "map" => read(crate::insights::code_map(&folder)),
+            "art" => read(crate::insights::art(&folder, detail).map(|a| json!(a))),
+            _ => bad(format!("nothing called {what}")),
+        }
+    }
+
     pub fn models(&self, project: Option<&str>) -> Answer {
         let projects: Vec<String> = match project.filter(|p| !p.is_empty()) {
             Some(project) if !self.has_project(project) => return bad(format!("unknown project: {project}")),

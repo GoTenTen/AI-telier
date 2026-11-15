@@ -9,6 +9,7 @@ pub mod claude_info;
 pub mod config;
 pub mod connections;
 pub mod http;
+pub mod insights;
 pub mod mcp;
 pub mod opencode;
 pub mod projects;

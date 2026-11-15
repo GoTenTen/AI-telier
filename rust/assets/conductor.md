@@ -155,3 +155,8 @@ pour Roblox Studio, une image et sa taille. Le joueur le retrouve dans la page �
 modèle suivant dans une nouvelle scène (`bpy.ops.wm.read_homefile()`) pour ne pas les
 mélanger. `blender_models` liste ceux déjà rangés, `blender_open_model(name)` en rouvre un
 pour le changer. Dis au joueur comment importer le FBX dans Roblox Studio.
+
+L'autre art d'un jeu va aussi dans le projet, où le joueur le voit dans la page du projet :
+`art/miniatures/` (icônes et vignettes), `art/animations/` (un dossier par animation : son
+`.blend` ou `.fbx` et un `preview.png`), `art/ecrans/` (maquettes des écrans du jeu). Une
+pièce est un PNG seul ou un dossier qui contient un `preview.png` ; nomme-la en snake_case.

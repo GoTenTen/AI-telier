@@ -116,14 +116,14 @@ fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
 }
 
 /// A page's title and what it is for, painted: the side bar has the same words.
-fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
+pub(super) fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 46.0), Sense::hover());
     ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(22.0), theme::TEXT());
     ui.painter().text(rect.left_top() + vec2(0.0, 30.0), egui::Align2::LEFT_TOP, words, egui::FontId::proportional(12.5), theme::WEAK());
 }
 
 /// A small rounded choice, lit when chosen.
-fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
     let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
@@ -138,7 +138,7 @@ fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
 }
 
 /// A small grey box of information.
-fn fact(ui: &mut egui::Ui, text: &str) {
+pub(super) fn fact(ui: &mut egui::Ui, text: &str) {
     // Measured first: a row of them goes to the line as a whole box, never past the edge.
     let font = egui::FontId::proportional(11.5);
     let (shown, _) = elide(ui, text, &font, ui.max_rect().width() - 12.0);
@@ -150,7 +150,7 @@ fn fact(ui: &mut egui::Ui, text: &str) {
 }
 
 /// A section's heading in a page, painted, with what it holds under it.
-fn section(ui: &mut egui::Ui, title: &str, words: &str) {
+pub(super) fn section(ui: &mut egui::Ui, title: &str, words: &str) {
     let height = if words.is_empty() { 24.0 } else { 40.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(15.0), theme::TEXT());
@@ -160,7 +160,7 @@ fn section(ui: &mut egui::Ui, title: &str, words: &str) {
 }
 
 /// "14 nov.", or the hour for today.
-fn day_of(seconds: f64) -> String {
+pub(super) fn day_of(seconds: f64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let ago = (now - seconds).max(0.0);
     if ago < 60.0 {
@@ -176,7 +176,7 @@ fn day_of(seconds: f64) -> String {
 }
 
 /// Opens a folder in the Explorer, for the player.
-fn open_folder(path: &str) {
+pub(super) fn open_folder(path: &str) {
     let _ = std::process::Command::new("explorer").arg(path.replace('/', "\\")).spawn();
 }
 
@@ -761,6 +761,12 @@ impl App {
                         fact(ui, &match models.len() { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
                     });
                     ui.add_space(14.0);
+                    let game = category == "Jeux" || view["roblox"] == true;
+                    let shown = self.insight_tabs(ui, game);
+                    if shown != insight::Shown::Discussions {
+                        self.insight_body(ui, name, &path, shown);
+                        return;
+                    }
 
                     section(ui, "Discussions", "Chaque tâche, mission ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
                     if tasks.is_empty() {

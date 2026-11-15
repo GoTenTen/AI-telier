@@ -2411,3 +2411,70 @@ fn the_moving_background_can_be_turned_off() {
     assert_eq!(world.atelier.config()["settings"]["motion"], "on");
     assert!(world.atelier.change_setting("motion", "fast").is_err());
 }
+
+#[test]
+fn a_game_s_page_shows_its_tests_commits_docs_numbers_map_and_art() {
+    let _guard = one_at_a_time();
+    let world = World::roblox();
+    second_project(&world);
+    // A little game: a Rojo tree, two scripts that require each other, a note, a picture.
+    fs::write(world.repo.join("default.project.json"), r#"{"name": "Demo", "tree": {"$className": "DataModel",
+        "ReplicatedStorage": {"Shared": {"$path": "src/shared"}}, "ServerScriptService": {"Server": {"$path": "src/server"}}}}"#).unwrap();
+    fs::create_dir_all(world.repo.join("src/shared")).unwrap();
+    fs::create_dir_all(world.repo.join("src/server")).unwrap();
+    fs::write(world.repo.join("src/shared/Arena.luau"), "return {}\n").unwrap();
+    fs::write(world.repo.join("src/server/Main.server.luau"), "local Arena = require(ReplicatedStorage.Shared.Arena)\nprint(Arena)\n").unwrap();
+    fs::create_dir_all(world.repo.join("docs")).unwrap();
+    fs::write(world.repo.join("docs/design.md"), "# The game plan\n\n## Waves\n\n- **Three** waves\n").unwrap();
+    git(&["add", "-A"], &world.repo).unwrap();
+    git(&["commit", "-q", "-m", "Add the arena\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"], &world.repo).unwrap();
+    fs::create_dir_all(world.repo.join("art/miniatures")).unwrap();
+    fs::write(world.repo.join("art/miniatures/boss_icon.png"), atelier::view::png_from_rgba(2, 2, &[200; 16])).unwrap();
+
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    wait_for(&mut window, "the cards", |w| w.query_by_label("Ouvrir le projet Demo").is_some());
+    click(&mut window, "Ouvrir le projet Demo");
+    for tab in ["Discussions", "Tests & diagnostics", "Commits", "Docs", "Métriques", "Carte du code", "Miniatures", "Animations", "Écrans"] {
+        assert!(window.query_by_label(tab).is_some(), "{tab} is a tab of a game");
+    }
+
+    click(&mut window, "Tests & diagnostics");
+    wait_for(&mut window, "no test command", |w| w.query_by_label("Aucune commande de tests pour ce projet.").is_some());
+
+    click(&mut window, "Commits");
+    wait_for(&mut window, "the commits", |w| w.query_by_label("Commit : Add the arena").is_some());
+    assert!(window.query_by_label("Commit : start").is_some());
+    assert!(window.query_by_label("Aujourd'hui").is_some(), "grouped by day");
+    click(&mut window, "Avec Claude");
+    assert!(window.query_by_label("Commit : start").is_none(), "only those written with Claude");
+    click(&mut window, "Commit : Add the arena");
+    wait_for(&mut window, "its files", |w| w.query_by_label("src/server/Main.server.luau").is_some());
+
+    click(&mut window, "Docs");
+    wait_for(&mut window, "the notes", |w| w.query_by_label("Note : The game plan").is_some());
+    wait_for(&mut window, "the note read", |w| w.query_by_label("Waves").is_some());
+
+    click(&mut window, "Métriques");
+    wait_for(&mut window, "the numbers", |w| w.query_by_label("Lignes de code : 3").is_some());
+    assert!(window.query_by_label("Commits : 2").is_some());
+    assert!(window.query_by_label("Écrits avec Claude : 50 %").is_some());
+
+    click(&mut window, "Carte du code");
+    wait_for(&mut window, "the map", |w| w.query_by_label("Carte du code : 2 scripts").is_some());
+
+    click(&mut window, "Miniatures");
+    wait_for(&mut window, "the picture", |w| w.query_by_label("Pièce : boss icon").is_some());
+    click(&mut window, "Animations");
+    wait_for(&mut window, "nothing yet", |w| w.query_by_label("Rien dans animations pour l'instant.").is_some());
+
+    // Another project, not a game: no map, no art; the tab shown falls back to its discussions.
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    click(&mut window, "Ouvrir le projet Site");
+    assert!(window.query_by_label("Carte du code").is_none() && window.query_by_label("Miniatures").is_none(), "a game's own tabs only for a game");
+    assert!(window.query_by_label("Commits").is_some() && window.query_by_label("Docs").is_some());
+    assert!(window.query_by_label("Discussions").is_some());
+    world.atelier.shutdown();
+}

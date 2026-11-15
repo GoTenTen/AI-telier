@@ -17,6 +17,7 @@ use crate::terminal::Terminal;
 use crate::theme::{self, icon};
 use crate::view;
 
+mod insight;
 mod pages;
 use pages::Library;
 
@@ -425,6 +426,8 @@ pub struct App {
     history: Vec<(Tab, Option<String>)>,
     page_since: Instant,
     library: Library,
+    /// The tab shown in a project's page and what its tabs read.
+    insights: insight::Insights,
     logins_read_at: Option<Instant>,
     watch: sounds::Watch,
     playing: Arc<std::sync::Mutex<Option<Sound>>>,
@@ -1054,6 +1057,9 @@ impl App {
         let signing = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("signing"))
             .then(|| Signing { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), terminal: String::new(),
                                hidden: false, read_at: Instant::now(), ended: None, back: Tab::Links });
+        // A probe can show one tab of the project's page.
+        let mut insights = insight::Insights::default();
+        insights.shown = probe.as_ref().and_then(|_| std::env::var("ATELIER_PROBE_INSIGHT").ok()).and_then(|n| insight::Shown::named(&n)).unwrap_or_default();
         let blending = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("blender")).then(Instant::now);
         // The first task's changes, read at once: the picture is taken later.
         let dialog = match &state["tasks"][0] {
@@ -1078,7 +1084,7 @@ impl App {
         };
         Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
-               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(),
+               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, done_tx, done_rx }
