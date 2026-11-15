@@ -2100,6 +2100,26 @@ impl App {
                     }
                 }
             });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Couleur principale").small().color(theme::WEAK()));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for accent in &theme::ACCENTS {
+                    let chosen = theme::accent_id() == accent.id;
+                    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Couleur : {}", accent.label)));
+                    let (main, neighbour) = theme::swatch(accent.id);
+                    theme::gradient_box(ui.painter(), rect.shrink(4.0), 11.0, main, neighbour);
+                    if chosen {
+                        ui.painter().circle_stroke(rect.center(), 14.0, egui::Stroke::new(2.0, theme::TEXT()));
+                    } else if response.hovered() {
+                        ui.painter().circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.0, theme::WEAK()));
+                    }
+                    if response.on_hover_text(accent.label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !chosen {
+                        self.setting("accent", accent.id);
+                    }
+                }
+            });
             let mut moving = self.state["settings"]["motion"] != "off";
             if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
                 self.setting("motion", if moving { "on" } else { "off" });
@@ -3352,6 +3372,10 @@ impl App {
         let light = self.state["settings"]["theme"] == "light";
         if light != theme::is_light() {
             theme::set_light(ctx, light);
+        }
+        let accent = self.state["settings"]["accent"].as_str().unwrap_or("orange");
+        if accent != theme::accent_id() {
+            theme::set_accent(ctx, accent);
         }
         self.take_picture(ctx);
         self.paste_image();

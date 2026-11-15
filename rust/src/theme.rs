@@ -4,7 +4,7 @@
 //! from its fonts folder: nothing to ship. On a PC without one of them, egui's own
 //! font takes its place and the icons are left out.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, vec2};
 
@@ -38,13 +38,80 @@ colour!(/// What can be clicked, at rest, under the pointer, held.
         IDLE, (38, 35, 32), (202, 198, 191));
 colour!(HOVER, (50, 46, 42), (192, 188, 180));
 colour!(HELD, (62, 56, 51), (180, 175, 167));
-colour!(/// The one colour that says "here": the main buttons, the selection, the session in use.
-        ACCENT, (255, 138, 61), (204, 98, 30));
-colour!(ACCENT_HOVER, (255, 158, 92), (220, 114, 44));
-colour!(/// The accent's neighbour, where a gradient ends: a coral.
-        ACCENT2, (240, 92, 104), (196, 70, 84));
-colour!(/// A third light for the background's glows: an amber.
-        GLOW3, (236, 184, 72), (196, 146, 44));
+type Rgb = (u8, u8, u8);
+
+/// A main colour and its family, in the dark theme and in the light one:
+/// the colour, under the pointer, its neighbour where gradients end, a third
+/// light for the background's glows, and the words on a neon box.
+pub struct Accent {
+    pub id: &'static str,
+    pub label: &'static str,
+    dark: [Rgb; 5],
+    light: [Rgb; 5],
+}
+
+/// The main colours the player can choose in the settings; the first is the usual one.
+pub const ACCENTS: [Accent; 8] = [
+    Accent { id: "orange", label: "Orange", dark: [(255, 138, 61), (255, 158, 92), (240, 92, 104), (236, 184, 72), (255, 238, 226)],
+             light: [(204, 98, 30), (220, 114, 44), (196, 70, 84), (196, 146, 44), (150, 66, 16)] },
+    Accent { id: "bleu", label: "Bleu", dark: [(108, 140, 255), (128, 158, 255), (160, 116, 255), (64, 196, 196), (232, 236, 255)],
+             light: [(84, 112, 214), (100, 128, 226), (132, 98, 222), (70, 170, 178), (64, 84, 186)] },
+    Accent { id: "violet", label: "Violet", dark: [(168, 120, 255), (186, 146, 255), (236, 96, 190), (96, 140, 255), (244, 236, 255)],
+             light: [(128, 84, 220), (144, 104, 232), (196, 70, 150), (70, 106, 214), (96, 52, 180)] },
+    Accent { id: "rose", label: "Rose", dark: [(255, 98, 150), (255, 128, 172), (255, 150, 90), (190, 110, 255), (255, 232, 240)],
+             light: [(208, 62, 112), (222, 82, 130), (204, 104, 50), (140, 80, 210), (150, 30, 74)] },
+    Accent { id: "rouge", label: "Rouge", dark: [(240, 72, 72), (248, 104, 104), (255, 140, 60), (220, 70, 140), (255, 232, 232)],
+             light: [(196, 48, 48), (210, 66, 66), (204, 98, 30), (176, 50, 110), (140, 28, 28)] },
+    Accent { id: "or", label: "Or", dark: [(232, 186, 64), (240, 202, 100), (240, 128, 60), (200, 214, 110), (255, 246, 220)],
+             light: [(170, 124, 20), (184, 138, 32), (196, 92, 30), (130, 140, 40), (120, 84, 10)] },
+    Accent { id: "vert", label: "Vert", dark: [(72, 200, 130), (100, 216, 152), (60, 190, 200), (190, 214, 90), (226, 255, 238)],
+             light: [(40, 150, 90), (52, 166, 104), (36, 140, 152), (130, 150, 40), (24, 100, 58)] },
+    Accent { id: "cyan", label: "Cyan", dark: [(56, 200, 230), (96, 216, 240), (90, 130, 255), (90, 220, 170), (226, 250, 255)],
+             light: [(24, 146, 176), (40, 160, 190), (64, 96, 214), (40, 160, 120), (16, 96, 120)] },
+];
+
+static ACCENT_AT: AtomicUsize = AtomicUsize::new(0);
+
+/// The main colour in use: its id in ACCENTS.
+pub fn accent_id() -> &'static str {
+    ACCENTS[ACCENT_AT.load(Ordering::Relaxed)].id
+}
+
+fn family(at: usize) -> Color32 {
+    let accent = &ACCENTS[ACCENT_AT.load(Ordering::Relaxed)];
+    let (r, g, b) = if is_light() { accent.light[at] } else { accent.dark[at] };
+    Color32::from_rgb(r, g, b)
+}
+
+/// A main colour and its neighbour, shown in the settings to choose from.
+pub fn swatch(id: &str) -> (Color32, Color32) {
+    let accent = ACCENTS.iter().find(|a| a.id == id).unwrap_or(&ACCENTS[0]);
+    let pick = |rgb: Rgb| Color32::from_rgb(rgb.0, rgb.1, rgb.2);
+    if is_light() { (pick(accent.light[0]), pick(accent.light[2])) } else { (pick(accent.dark[0]), pick(accent.dark[2])) }
+}
+
+/// The one colour that says "here": the main buttons, the selection, the session in use.
+#[allow(non_snake_case)]
+pub fn ACCENT() -> Color32 {
+    family(0)
+}
+
+#[allow(non_snake_case)]
+pub fn ACCENT_HOVER() -> Color32 {
+    family(1)
+}
+
+/// The accent's neighbour, where a gradient ends.
+#[allow(non_snake_case)]
+pub fn ACCENT2() -> Color32 {
+    family(2)
+}
+
+/// A third light for the background's glows.
+#[allow(non_snake_case)]
+pub fn GLOW3() -> Color32 {
+    family(3)
+}
 colour!(TEXT, (234, 229, 223), (52, 47, 42));
 colour!(WEAK, (152, 144, 135), (112, 105, 97));
 colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark, darker in the light.
@@ -253,7 +320,7 @@ pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32
 #[allow(non_snake_case)]
 /// The words on a neon box: light in the dark, the accent in the light.
 pub fn NEON_INK() -> Color32 {
-    if is_light() { Color32::from_rgb(150, 66, 16) } else { Color32::from_rgb(255, 238, 226) }
+    family(4)
 }
 
 /// A soft round light, strongest in its middle, gone at `radius`.
@@ -323,9 +390,30 @@ pub fn set_light(ctx: &egui::Context, light: bool) {
     ctx.all_styles_mut(style);
 }
 
+/// Takes another main colour, by its id; an unknown one is the usual one.
+pub fn set_accent(ctx: &egui::Context, id: &str) {
+    ACCENT_AT.store(ACCENTS.iter().position(|a| a.id == id).unwrap_or(0), Ordering::Relaxed);
+    ctx.all_styles_mut(style);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_main_colour_has_its_own_id_and_reads_on_its_neon_box() {
+        let mut ids: Vec<&str> = ACCENTS.iter().map(|a| a.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), ACCENTS.len(), "no two with the same id");
+        assert_eq!(ACCENTS[0].id, "orange", "the usual one first");
+        // The words of a neon box stand out from its fill: far in brightness.
+        let bright = |c: Rgb| 0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32;
+        for accent in &ACCENTS {
+            assert!(bright(accent.dark[4]) > 200.0, "{}: light words in the dark", accent.id);
+            assert!(bright(accent.light[4]) < 130.0, "{}: dark words in the light", accent.id);
+        }
+    }
 
     #[test]
     fn the_drifting_colour_passes_through_each_light_and_never_jumps() {

@@ -2478,3 +2478,28 @@ fn a_game_s_page_shows_its_tests_commits_docs_numbers_map_and_art() {
     assert!(window.query_by_label("Discussions").is_some());
     world.atelier.shutdown();
 }
+
+#[test]
+fn the_main_colour_is_chosen_in_the_settings_and_kept() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert_eq!(atelier::theme::accent_id(), "orange", "the usual one");
+    let orange = atelier::theme::ACCENT();
+    click(&mut window, "Paramètres");
+    for accent in &atelier::theme::ACCENTS {
+        assert!(window.query_by_label(&format!("Couleur : {}", accent.label)).is_some(), "{} offered", accent.label);
+    }
+    click(&mut window, "Couleur : Violet");
+    frames(&mut window);
+    assert_eq!(atelier::theme::accent_id(), "violet");
+    assert_ne!(atelier::theme::ACCENT(), orange, "the window's colour changed");
+    assert_eq!(world.atelier.state()["settings"]["accent"], "violet", "kept for next time");
+    assert!(world.atelier.change_setting("accent", "plaid").is_err(), "only a known colour");
+    world.atelier.change_setting("accent", "orange").unwrap();
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    assert_eq!(atelier::theme::accent_id(), "orange");
+    assert_eq!(atelier::theme::ACCENT(), orange);
+}
