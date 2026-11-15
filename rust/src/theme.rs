@@ -15,8 +15,8 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
-/// One colour, in the dark theme and in the light one. The light one is soft: grey
-/// blues, never a white that dazzles.
+/// One colour, in the dark theme and in the light one. The light one is soft:
+/// warm greys, never a white that dazzles.
 macro_rules! colour {
     ($(#[$doc:meta])* $name:ident, $dark:expr, $light:expr) => {
         $(#[$doc])*
@@ -29,26 +29,26 @@ macro_rules! colour {
 }
 
 colour!(/// Backgrounds, from the deepest to the nearest.
-        DEEP, (14, 16, 20), (214, 219, 227));
-colour!(PANEL, (20, 23, 29), (226, 230, 236));
-colour!(SIDE, (17, 19, 24), (218, 223, 230));
-colour!(CARD, (26, 30, 38), (236, 239, 243));
-colour!(EDGE, (40, 45, 56), (200, 206, 216));
+        DEEP, (15, 14, 13), (200, 197, 192));
+colour!(PANEL, (22, 20, 19), (214, 211, 206));
+colour!(SIDE, (18, 17, 16), (206, 203, 197));
+colour!(CARD, (29, 27, 25), (223, 220, 214));
+colour!(EDGE, (46, 42, 39), (188, 184, 177));
 colour!(/// What can be clicked, at rest, under the pointer, held.
-        IDLE, (34, 39, 50), (209, 215, 224));
-colour!(HOVER, (44, 50, 64), (198, 205, 216));
-colour!(HELD, (54, 61, 78), (186, 194, 207));
+        IDLE, (38, 35, 32), (202, 198, 191));
+colour!(HOVER, (50, 46, 42), (192, 188, 180));
+colour!(HELD, (62, 56, 51), (180, 175, 167));
 colour!(/// The one colour that says "here": the main buttons, the selection, the session in use.
-        ACCENT, (108, 140, 255), (84, 112, 214));
-colour!(ACCENT_HOVER, (128, 158, 255), (100, 128, 226));
-colour!(/// The accent's neighbour, where a gradient ends: a violet.
-        ACCENT2, (160, 116, 255), (132, 98, 222));
-colour!(/// A third light for the background's glows: a sea green.
-        GLOW3, (64, 196, 196), (70, 170, 178));
-colour!(TEXT, (226, 230, 237), (44, 50, 63));
-colour!(WEAK, (138, 145, 160), (104, 112, 128));
+        ACCENT, (255, 138, 61), (204, 98, 30));
+colour!(ACCENT_HOVER, (255, 158, 92), (220, 114, 44));
+colour!(/// The accent's neighbour, where a gradient ends: a coral.
+        ACCENT2, (240, 92, 104), (196, 70, 84));
+colour!(/// A third light for the background's glows: an amber.
+        GLOW3, (236, 184, 72), (196, 146, 44));
+colour!(TEXT, (234, 229, 223), (52, 47, 42));
+colour!(WEAK, (152, 144, 135), (112, 105, 97));
 colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark, darker in the light.
-        STRONG, (255, 255, 255), (22, 26, 36));
+        STRONG, (255, 252, 248), (30, 26, 22));
 
 /// Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10: the same code points.
 pub mod icon {
@@ -190,7 +190,7 @@ fn style(style: &mut egui::Style) {
         state.corner_radius = radius;
         state.expansion = 0.0;
     }
-    widgets.hovered.bg_stroke = Stroke::new(1.0, if is_light() { Color32::from_rgb(170, 178, 192) } else { Color32::from_rgb(70, 78, 98) });
+    widgets.hovered.bg_stroke = Stroke::new(1.0, if is_light() { Color32::from_rgb(170, 164, 155) } else { Color32::from_rgb(88, 78, 70) });
     if is_light() {
         visuals.window_shadow.color = Color32::from_black_alpha(40);
         visuals.popup_shadow.color = Color32::from_black_alpha(30);
@@ -231,7 +231,7 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// A box with a thin neon edge, from the accent to its violet, over a dark fill
+/// A box with a thin neon edge, from the accent to its coral, over a dark fill
 /// barely tinted, and a glow around it: `lit` from 0 at rest to 1 under the pointer.
 pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32) {
     let glow = egui::Shadow { offset: [0, 0], blur: (10.0 + 10.0 * lit) as u8, spread: 0,
@@ -253,7 +253,7 @@ pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32
 #[allow(non_snake_case)]
 /// The words on a neon box: light in the dark, the accent in the light.
 pub fn NEON_INK() -> Color32 {
-    if is_light() { Color32::from_rgb(64, 84, 186) } else { Color32::from_rgb(232, 236, 255) }
+    if is_light() { Color32::from_rgb(150, 66, 16) } else { Color32::from_rgb(255, 238, 226) }
 }
 
 /// A soft round light, strongest in its middle, gone at `radius`.

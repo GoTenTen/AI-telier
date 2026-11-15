@@ -73,9 +73,9 @@ pub fn paste(terminal: &Terminal, text: &str) {
 }
 
 const FONT_SIZE: f32 = 13.0;
-pub const BACKGROUND: Color32 = Color32::from_rgb(16, 18, 24);
-const FOREGROUND: Color32 = Color32::from_rgb(220, 222, 228);
-const SELECTED: Color32 = Color32::from_rgb(60, 80, 130);
+pub const BACKGROUND: Color32 = Color32::from_rgb(18, 17, 16);
+const FOREGROUND: Color32 = Color32::from_rgb(226, 222, 216);
+const SELECTED: Color32 = Color32::from_rgb(112, 70, 40);
 
 const ANSI: [(u8, u8, u8); 16] = [
     (29, 31, 38), (224, 108, 117), (152, 195, 121), (229, 192, 123),
