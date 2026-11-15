@@ -222,6 +222,58 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         egui_tiles::UiResponse::None
     }
 
+    /// As egui_tiles draws a tab, but the open one is edged with the background's
+    /// lights, faint and drifting, from one end of the tab to the other.
+    fn tab_ui(&mut self, tiles: &mut egui_tiles::Tiles<Pane>, ui: &mut egui::Ui, id: egui::Id, tile_id: egui_tiles::TileId,
+              state: &egui_tiles::TabState) -> egui::Response {
+        let text = self.tab_title_for_tile(tiles, tile_id);
+        let close_size = vec2(self.close_button_outer_size(), self.close_button_outer_size());
+        let close_padding = 4.0;
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font);
+        let margin = self.tab_title_spacing(ui.visuals());
+        let width = galley.size().x + 2.0 * margin + f32::from(state.closable) * (close_padding + close_size.x);
+        let (_, rect) = ui.allocate_space(vec2(width, ui.available_height()));
+        let draggable = self.is_tile_draggable(tiles, tile_id);
+        let response = ui.interact(rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
+        let response = if draggable { response.on_hover_cursor(self.tab_hover_cursor_icon()) } else { response };
+        if ui.is_rect_visible(rect) && !state.is_being_dragged {
+            let fill = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);
+            let painter = ui.painter();
+            if state.active {
+                let moving = self.app.state["settings"]["motion"] != "off";
+                let time = if moving { ui.ctx().input(|i| i.time) } else { 0.0 };
+                let strength = if theme::is_light() { 0.75 } else { 0.6 };
+                let (left, right) = (theme::drifting(time, 0.0).gamma_multiply(strength), theme::drifting(time, 9.0).gamma_multiply(strength));
+                // The edge: the lights, then the tab's own fill one point inside, open at the bottom onto its session.
+                theme::gradient_box(painter, rect, 0.0, left, right);
+                painter.rect_filled(egui::Rect::from_min_max(rect.min + vec2(1.0, 1.0), egui::pos2(rect.right() - 1.0, rect.bottom() + 1.0)), 0.0, fill);
+                if moving {
+                    // A colour that turns in forty seconds: ten pictures a second are plenty.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            } else {
+                painter.rect_filled(rect.shrink(0.5), 0.0, fill);
+            }
+            let ink = self.tab_text_color(ui.visuals(), tiles, tile_id, state);
+            let at = egui::Align2::LEFT_CENTER.align_size_within_rect(galley.size(), rect.shrink(margin)).min;
+            ui.painter().galley(at, galley, ink);
+            if state.closable {
+                let close_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(close_size, rect.shrink(margin));
+                let close = ui.interact(close_rect, ui.auto_id_with("tab_close_btn"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Default);
+                let visuals = ui.style().interact(&close);
+                let cross = close_rect.shrink(self.close_button_inner_margin()).expand(visuals.expansion);
+                let stroke = visuals.fg_stroke;
+                ui.painter().line_segment([cross.left_top(), cross.right_bottom()], stroke);
+                ui.painter().line_segment([cross.right_top(), cross.left_bottom()], stroke);
+                if (close.clicked() || response.clicked_by(egui::PointerButton::Middle)) && self.on_tab_close(tiles, tile_id) {
+                    tiles.remove(tile_id);
+                }
+            }
+        }
+        self.on_tab_button(tiles, tile_id, response)
+    }
+
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
         let title = self.title(pane);
         let project = match pane {

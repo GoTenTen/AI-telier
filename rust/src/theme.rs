@@ -297,6 +297,19 @@ pub fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f64) {
     }
 }
 
+/// The background's three lights as one colour drifting from each to the next,
+/// at `time`, `offset` seconds along: what the sessions' tabs are edged with.
+pub fn drifting(time: f64, offset: f32) -> Color32 {
+    let lights = [ACCENT(), ACCENT2(), GLOW3()];
+    // A full turn of the three in about forty seconds.
+    let turn = ((time as f32 + offset) / 13.0).rem_euclid(3.0);
+    let (at, between) = (turn.floor() as usize, turn.fract());
+    let smooth = between * between * (3.0 - 2.0 * between);
+    let (from, to) = (lights[at % 3], lights[(at + 1) % 3]);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * smooth).round() as u8;
+    Color32::from_rgb(mix(from.r(), to.r()), mix(from.g(), to.g()), mix(from.b(), to.b()))
+}
+
 /// Dresses the window. Called once, before the first frame.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
@@ -308,4 +321,25 @@ pub fn set_light(ctx: &egui::Context, light: bool) {
     LIGHT.store(light, Ordering::Relaxed);
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drifting_colour_passes_through_each_light_and_never_jumps() {
+        assert_eq!(drifting(0.0, 0.0), ACCENT());
+        assert_eq!(drifting(13.0, 0.0), ACCENT2());
+        assert_eq!(drifting(0.0, 26.0), GLOW3());
+        assert_eq!(drifting(39.0, 0.0), ACCENT(), "a full turn comes back");
+        assert_eq!(drifting(-13.0, 0.0), GLOW3(), "before the start, the turn goes on backwards");
+        let mut last = drifting(0.0, 0.0);
+        for step in 1..=4000 {
+            let now = drifting(step as f64 * 0.01, 0.0);
+            let gap = [now.r().abs_diff(last.r()), now.g().abs_diff(last.g()), now.b().abs_diff(last.b())];
+            assert!(gap.iter().all(|g| *g <= 2), "a jump at {step}: {last:?} to {now:?}");
+            last = now;
+        }
+    }
 }
