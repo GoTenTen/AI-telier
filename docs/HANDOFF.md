@@ -1,7 +1,7 @@
 # Handoff — où en est l'Ai-telier
 
 À lire en reprenant le travail sur un autre PC (ou dans une nouvelle session
-Claude Code). Mis à jour le 2026-11-13.
+Claude Code). Mis à jour le 2026-11-20.
 
 ## Reprendre sur un autre PC
 
@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (256 tests au 2026-11-14, plus 6 « vrais » essais
+- `cargo test` doit passer (293 tests au 2026-11-20, plus 7 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -199,6 +199,36 @@ que dans les sessions (Whisper une fois fini), le texte s'ajoute après ce qui
 est déjà écrit, sans rien lancer. « Lancer » attend la fin de la dictée ;
 fermer la fenêtre arrête le micro.
 
+**Nouvelle fenêtre** (`d5eab5d` à `6db63b4`). Une barre de côté avec les
+lieux (Travail, Mes projets, Modèles 3D, Connexions, Modèle local,
+Paramètres) et ce qui tourne. Les projets ont des catégories et une page
+chacun, avec ses discussions ; les tâches reçoivent un titre court (Haiku).
+Une bibliothèque des modèles 3D, une recherche rapide (Ctrl+K), un thème
+clair doux, et la fenêtre rouvre là où on l'a laissée.
+
+**Thème chaud et couleur au choix** (`fc871be` à `c945313`). Des lueurs qui
+dérivent derrière les pages, les boutons principaux en néon sobre, le
+contour de l'onglet ouvert qui suit ces lueurs. Orange par défaut, gris
+chauds en sombre, gris cassé en clair. Paramètres > Apparence > « Couleur
+principale » : huit familles (`theme::ACCENTS`), gardées dans
+`settings.accent`.
+
+**Les onglets d'un projet** (`93895da`). Sur la page d'un projet : Tests &
+diagnostics, Commits (le journal de git, lisible, jour par jour), Docs (les
+`.md` du projet, rendus), Métriques. Pour un jeu en plus : Carte du code
+(les scripts Luau et leurs `require`, placés par une disposition à ressorts,
+à glisser et zoomer), Miniatures, Animations et Écrans (`art/miniatures`,
+`art/animations`, `art/ecrans` ; les consignes des agents disent où les
+ranger). Tout est lu en arrière-plan (`insights.rs`, `ui/insight.rs`).
+
+**Sessions libres gardées** (`8a7a009`). Une session libre a un nom
+(« Session libre N », à renommer d'un clic droit) et sa propre conversation,
+dans `free_sessions.json`. Fermer son onglet la met en pause ; la barre de
+côté liste celles en pause, un clic la reprend. Claude la reprend par son id
+(`--session-id`, puis `--resume` une fois la conversation écrite) ;
+Antigravity a un dossier par session et n'y passe `--continue` que si son
+historique (`~/.gemini/antigravity-cli/history.jsonl`) y a un message.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
@@ -216,6 +246,9 @@ fermer la fenêtre arrête le micro.
   - un export FBX importé dans Roblox Studio.
 
   Couverts par `cargo test --test real the_real_blender -- --ignored`.
+
+- Reprendre une session libre Antigravity : le dossier propre à chaque
+  session peut demander une autorisation au joueur la première fois.
 
 ## Idées pour la suite (non commencées)
 
