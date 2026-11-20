@@ -446,6 +446,9 @@ pub struct Atelier {
     wake: Mutex<Wake>,
     pub port: AtomicU16,
     pub show: AtomicBool,
+    /// Whether the window is in front, as it last saw. Behind other windows, or
+    /// folded away, nothing moves for show and the sessions are drawn less often.
+    pub front: AtomicBool,
     exe: PathBuf,
 }
 
@@ -565,6 +568,7 @@ impl Atelier {
                 wake: Mutex::new(Arc::new(|| {})),
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
+                front: AtomicBool::new(true),
                 exe: options.exe,
                 mission_settings: options.mission_settings,
                 sound: options.sound,
@@ -581,6 +585,12 @@ impl Atelier {
 
     pub fn config(&self) -> Value {
         self.config.lock().unwrap().clone()
+    }
+
+    /// How soon news from the background is drawn. egui takes a frame's time off
+    /// any wait, so 50 ms come to about thirty frames a second; seven behind.
+    pub fn wake_delay(&self) -> Duration {
+        Duration::from_millis(if self.front.load(Ordering::Relaxed) { 50 } else { 150 })
     }
 
     pub fn set_wake(&self, wake: Wake) {
@@ -2997,13 +3007,14 @@ impl Atelier {
                 me.deliver_reports(&mut me.unread_reports.lock().unwrap());
                 if tick % 3 == 0 {
                     me.refresh_stats();
+                }
+                // nvidia-smi is a program started each time: every ten seconds is enough.
+                if tick % 5 == 0 {
                     if has_gpu {
                         let reading = read_gpu();
                         has_gpu = reading.is_some();
                         *me.gpu.lock().unwrap() = (now(), reading);
                     }
-                }
-                if tick % 5 == 0 {
                     me.read_models();
                 }
                 if tick % 30 == 0 {

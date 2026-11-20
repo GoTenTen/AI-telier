@@ -251,7 +251,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
                 // The edge: the lights, then the tab's own fill one point inside, open at the bottom onto its session.
                 theme::gradient_box(painter, rect, 0.0, left, right);
                 painter.rect_filled(egui::Rect::from_min_max(rect.min + vec2(1.0, 1.0), egui::pos2(rect.right() - 1.0, rect.bottom() + 1.0)), 0.0, fill);
-                if moving {
+                if moving && self.app.atelier.front.load(Ordering::Relaxed) {
                     // A colour that turns in forty seconds: ten pictures a second are plenty.
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
@@ -339,6 +339,10 @@ pub struct Probe {
     pub asked: bool,
     pub tab: Option<String>,
 }
+
+/// How long a moving picture waits for its next frame: the aurora drifts so
+/// slowly that fifteen a second are enough (egui takes a frame off the wait).
+pub const DRIFT_FRAME: std::time::Duration = std::time::Duration::from_millis(80);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -451,6 +455,10 @@ pub struct App {
     blender_view: BlenderView,
     waiting: Vec<String>,
     probe: Option<Probe>,
+    /// Frames drawn since the start: a probe writes how many beside its picture.
+    frames: u64,
+    /// What asked for those frames, and how often: a probe writes it too.
+    causes: std::collections::BTreeMap<String, u64>,
     done_tx: Sender<Result<(), String>>,
     done_rx: Receiver<Result<(), String>>,
 }
@@ -1127,7 +1135,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, done_tx, done_rx }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -3559,6 +3567,10 @@ impl App {
         });
         if let Some(image) = shot {
             let _ = std::fs::write(&probe.out, view::encode_png(&image));
+            let causes: Vec<String> = self.causes.iter().map(|(cause, times)| format!("{times} {cause}")).collect();
+            let _ = std::fs::write(probe.out.with_extension("frames"), format!("{}
+{}", self.frames, causes.join("
+")));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if !probe.asked && Instant::now() >= probe.until {
             probe.asked = true;
@@ -3602,6 +3614,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frames += 1;
+        if self.probe.is_some() {
+            for cause in ui.ctx().repaint_causes() {
+                *self.causes.entry(cause.to_string()).or_default() += 1;
+            }
+        }
         self.draw(ui);
     }
 
@@ -3613,6 +3631,10 @@ impl eframe::App for App {
 impl App {
     /// What happens between frames: news from the background, the title, the probe's picture.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        let front = ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false));
+        // A probe's window is never in front: it can be told to act as if it were.
+        let told = self.probe.is_some() && std::env::var("ATELIER_PROBE_AWAKE").is_ok();
+        self.atelier.front.store(front || told, Ordering::Relaxed);
         let light = self.state["settings"]["theme"] == "light";
         if light != theme::is_light() {
             theme::set_light(ctx, light);
@@ -3734,8 +3756,10 @@ impl App {
             if (self.tab != Tab::Work || !sessions) && self.state["settings"]["motion"] != "off" {
                 let place = ui.max_rect().expand(8.0);
                 theme::aurora(ui.painter(), place, ctx.input(|i| i.time));
-                // Thirty pictures a second at most: enough for so slow a drift.
-                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                // Behind other windows it waits where it is.
+                if self.atelier.front.load(Ordering::Relaxed) {
+                    ctx.request_repaint_after(DRIFT_FRAME);
+                }
             }
             let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
             if shown < 1.0 && self.tab != Tab::Work {

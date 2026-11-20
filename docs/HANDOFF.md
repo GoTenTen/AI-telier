@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (301 tests au 2026-11-20, plus 8 « vrais » essais
+- `cargo test` doit passer (303 tests au 2026-11-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -250,6 +250,15 @@ joueur validait chaque jour des dizaines de commandes.
   bout de 5 minutes avec ce qu'il a lancé. Case par projet, décochée au
   départ. Vrai Python et vrai Blender vérifiés :
   `cargo test --test real the_real_python -- --ignored`.
+- Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
+  retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
+  et plus du tout quand la fenêtre n'est pas devant ou est réduite
+  (`Atelier::front`, mis à jour à chaque image). Les nouvelles des sessions
+  (`wake`) sont dessinées environ 30 fois par seconde devant, 7 derrière.
+  `nvidia-smi` toutes les 10 s. Pour mesurer : une sonde écrit
+  `<image>.frames` (le nombre d'images et ce qui les a demandées) ;
+  `ATELIER_PROBE_AWAKE=1` la fait se croire devant. Page Paramètres, 15 s,
+  en release : 8 % d'un cœur avant, 4 % devant, 3 % derrière.
 
 ## À vérifier en vrai (les tests ne le couvrent pas)
 

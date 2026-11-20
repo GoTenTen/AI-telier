@@ -83,8 +83,13 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation| {
             atelier::theme::apply(&creation.egui_ctx);
-            let ctx = creation.egui_ctx.clone();
-            atelier.set_wake(Arc::new(move || ctx.request_repaint()));
+            let (ctx, me) = (creation.egui_ctx.clone(), Arc::downgrade(&atelier));
+            // News from the sessions comes in bursts: one frame for the lot, a little later.
+            atelier.set_wake(Arc::new(move || {
+                if let Some(me) = me.upgrade() {
+                    ctx.request_repaint_after(me.wake_delay());
+                }
+            }));
             Ok(Box::new(App::new(atelier, probe)))
         }),
     )

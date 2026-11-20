@@ -2591,3 +2591,64 @@ fn the_main_colour_is_chosen_in_the_settings_and_kept() {
     assert_eq!(atelier::theme::accent_id(), "orange");
     assert_eq!(atelier::theme::ACCENT(), orange);
 }
+
+/// What the window asked to be drawn again for, from its own code, in the last frame.
+fn own_repaints(window: &Harness<'_, App>) -> std::collections::BTreeSet<String> {
+    window.ctx.repaint_causes().iter().map(|c| c.to_string()).filter(|c| c.contains("ui.rs")).collect()
+}
+
+fn put_in_front(window: &mut Harness<'_, App>, front: bool) {
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(front);
+    // Past a new page's short fade in, which asks for frames of its own.
+    std::thread::sleep(Duration::from_millis(250));
+    for _ in 0..30 {
+        window.step();
+    }
+}
+
+/// Behind other windows the aurora stops moving, so the window is not drawn
+/// for it, and news from the sessions waits a little longer to be drawn.
+#[test]
+fn a_window_behind_the_others_stops_its_aurora_and_draws_news_less_often() {
+    let world = World::new();
+    let mut window = world.window();
+    click(&mut window, "Paramètres");
+    put_in_front(&mut window, true);
+    assert!(world.atelier.front.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(world.atelier.wake_delay(), Duration::from_millis(50));
+    let moving = own_repaints(&window);
+
+    put_in_front(&mut window, false);
+    assert!(!world.atelier.front.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(world.atelier.wake_delay(), Duration::from_millis(150));
+    let still = own_repaints(&window);
+    assert!(still.is_subset(&moving), "behind, nothing new asks for frames: {still:?} / {moving:?}");
+    assert_eq!(moving.difference(&still).count(), 1, "only the aurora stops: {moving:?} / {still:?}");
+
+    // In front again, it moves again.
+    put_in_front(&mut window, true);
+    assert_eq!(own_repaints(&window), moving);
+
+    // Folded away it is behind too, even with the focus.
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+    put_in_front(&mut window, true);
+    assert!(!world.atelier.front.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(own_repaints(&window), still);
+}
+
+/// With motion off, the aurora never asks for frames, in front or not.
+#[test]
+fn without_motion_the_aurora_asks_for_no_frames() {
+    let world = World::new();
+    world.atelier.change_setting("motion", "off").unwrap();
+    let mut window = world.window();
+    click(&mut window, "Paramètres");
+    put_in_front(&mut window, true);
+    let front = own_repaints(&window);
+    assert!(front.iter().all(|c| c.contains("ui.rs:")), "{front:?}");
+    put_in_front(&mut window, false);
+    assert_eq!(own_repaints(&window), front);
+    world.atelier.change_setting("motion", "on").unwrap();
+    put_in_front(&mut window, true);
+    assert_eq!(own_repaints(&window).len(), front.len() + 1, "the aurora is back with motion");
+}
