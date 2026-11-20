@@ -805,6 +805,35 @@ fn whole_on_rest(response: &egui::Response, text: &str) {
     }
 }
 
+/// How long the lights take to go once round a main button.
+const SPIN: f64 = 0.9;
+
+/// Where the lights of a main button's edge stand: once round, fast and
+/// slowing to a stop, when the pointer comes onto it and again at each press;
+/// still after that.
+fn spin(ui: &egui::Ui, id: egui::Id, hovered: bool, held: bool) -> f32 {
+    let key = id.with("spin");
+    let now = ui.input(|i| i.time);
+    let pressed = held && ui.input(|i| i.pointer.any_pressed());
+    let started: Option<f64> = ui.ctx().data(|d| d.get_temp(key));
+    let started = match (hovered || held, started) {
+        (false, _) => {
+            ui.ctx().data_mut(|d| d.remove::<f64>(key));
+            return 0.0;
+        }
+        (true, Some(start)) if !pressed => start,
+        _ => {
+            ui.ctx().data_mut(|d| d.insert_temp(key, now));
+            now
+        }
+    };
+    let along = ((now - started) / SPIN).clamp(0.0, 1.0) as f32;
+    if along < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    egui::emath::easing::cubic_out(along)
+}
+
 fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, width: Option<f32>) -> egui::Response {
     let icon_font = icon.and(theme::icon_font(15.0));
     let lead = if icon_font.is_some() { 24.0 } else { 0.0 };
@@ -830,8 +859,9 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         let painter = ui.painter();
         let ink = if look == Look::Main && enabled { theme::NEON_INK() } else { ink };
         if look == Look::Main && enabled {
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, 0.15);
-            theme::neon_box(painter, rect, 7.0, if held { 0.4 } else { lit });
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
+            let turn = spin(ui, response.id, hovered, held);
+            theme::neon_box(painter, rect, 7.0, if held { 1.0 } else { lit * 0.8 }, lit, turn);
         } else {
             painter.rect_filled(rect, 7.0, fill);
         }
@@ -2484,7 +2514,7 @@ impl App {
             let rect = rect.translate(vec2(0.0, -3.0 * lit));
             let painter = ui.painter();
             if lit > 0.0 {
-                theme::neon_box(painter, rect, 12.0, lit);
+                theme::neon_box(painter, rect, 12.0, lit, lit, 0.0);
                 painter.rect_filled(rect.shrink(1.5), 10.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
             } else {
                 painter.rect(rect, 12.0, theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
@@ -3555,6 +3585,18 @@ fn add_images(images: &mut Vec<(String, Vec<u8>)>, files: &[PathBuf], notice: &m
 const NO_IMAGE: &str = "pas d'image dans le presse-papiers : fais ta capture (Win+Maj+S), puis réessaie";
 
 impl eframe::App for App {
+    /// A probe can put the pointer somewhere, to see what lights up under it:
+    /// ATELIER_PROBE_HOVER="x,y,s", from s seconds before the picture.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some(probe) = &self.probe else { return };
+        let Ok(place) = std::env::var("ATELIER_PROBE_HOVER") else { return };
+        let numbers: Vec<f32> = place.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let [x, y, before] = numbers[..] else { return };
+        if probe.until.saturating_duration_since(Instant::now()).as_secs_f32() <= before {
+            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick(ctx);
     }

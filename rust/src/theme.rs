@@ -298,23 +298,84 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// A box with a thin neon edge, from the accent to its coral, over a dark fill
-/// barely tinted, and a glow around it: `lit` from 0 at rest to 1 under the pointer.
-pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32) {
-    let glow = egui::Shadow { offset: [0, 0], blur: (10.0 + 10.0 * lit) as u8, spread: 0,
-                              color: ACCENT().gamma_multiply(if is_light() { 0.10 + 0.20 * lit } else { 0.16 + 0.30 * lit }) };
-    painter.add(glow.as_shape(rect, radius));
-    // The edge: the gradient, then the fill one point and a half inside it.
-    let edge = 0.7 + 0.3 * lit;
-    gradient_box(painter, rect, radius, ACCENT().gamma_multiply(edge), ACCENT2().gamma_multiply(edge));
+/// The three lights around a ring: where `turn` (0 to 1) of the way round falls between them.
+fn lights_at(turn: f32) -> Color32 {
+    let lights = [ACCENT(), ACCENT2(), GLOW3()];
+    let along = turn.rem_euclid(1.0) * 3.0;
+    let (at, between) = (along.floor() as usize % 3, along.fract());
+    let smooth = between * between * (3.0 - 2.0 * between);
+    Color32::from(egui::lerp(egui::Rgba::from(lights[at])..=egui::Rgba::from(lights[(at + 1) % 3]), smooth))
+}
+
+/// A ring along a rounded box's edge, inside it: as thick everywhere, its two
+/// sides smoothed over one screen pixel. `colour_at` colours each point of it.
+pub fn ring(painter: &egui::Painter, rect: egui::Rect, radius: f32, width: f32, colour_at: impl Fn(egui::Pos2) -> Color32) {
+    use std::f32::consts::FRAC_PI_2;
+    let pixel = 1.0 / painter.pixels_per_point();
+    let radius = radius.min(rect.height() / 2.0).min(rect.width() / 2.0).max(width + pixel);
+    let corners = [
+        (egui::pos2(rect.right() - radius, rect.top() + radius), -FRAC_PI_2),
+        (egui::pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (egui::pos2(rect.left() + radius, rect.bottom() - radius), FRAC_PI_2),
+        (egui::pos2(rect.left() + radius, rect.top() + radius), 2.0 * FRAC_PI_2),
+    ];
+    // Four loops at the same angles: faded outside, the ring's two sides, faded inside.
+    let reaches = [radius + pixel * 0.5, radius - pixel * 0.5, radius - width + pixel * 0.5, radius - width - pixel * 0.5];
+    let steps = 12;
+    let mut mesh = egui::Mesh::default();
+    let mut count = 0u32;
+    for (middle, start) in corners {
+        for step in 0..=steps {
+            let angle = start + FRAC_PI_2 * step as f32 / steps as f32;
+            let out = egui::vec2(angle.cos(), angle.sin());
+            let colour = colour_at(middle + radius * out);
+            for (at, reach) in reaches.iter().enumerate() {
+                let seen = if at == 0 || at == 3 { Color32::TRANSPARENT } else { colour };
+                mesh.colored_vertex(middle + reach.max(0.0) * out, seen);
+            }
+            count += 1;
+        }
+    }
+    for point in 0..count {
+        let (a, b) = (point * 4, ((point + 1) % count) * 4);
+        for band in 0..3 {
+            mesh.add_triangle(a + band, b + band, a + band + 1);
+            mesh.add_triangle(b + band, b + band + 1, a + band + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A box over a dark fill tinted with the accent, under a thin edge. `edge` from
+/// 0 to 1 turns that edge from a quiet line of the accent into the three lights
+/// all the way round; `turn` turns those lights round the box (1 is once round);
+/// `lit` from 0 at rest to 1 under the pointer brings a soft glow around it.
+pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, edge: f32, turn: f32) {
+    // On whole screen pixels: the edge falls the same on every side.
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if lit > 0.0 {
+        let glow = egui::Shadow { offset: [0, 0], blur: (8.0 + 12.0 * lit) as u8, spread: 0,
+                                  color: ACCENT().gamma_multiply(lit * if is_light() { 0.25 } else { 0.38 }) };
+        painter.add(glow.as_shape(rect, radius));
+    }
     let base = if is_light() { CARD() } else { DEEP() };
     // Mixed as the eye sees colours (sRGB), so a little accent stays a little.
-    let tint = |colour: Color32, amount: f32| {
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-        Color32::from_rgb(mix(base.r(), colour.r()), mix(base.g(), colour.g()), mix(base.b(), colour.b()))
+    let mix = |colour: Color32, amount: f32| {
+        let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+        Color32::from_rgb(blend(base.r(), colour.r()), blend(base.g(), colour.g()), blend(base.b(), colour.b()))
     };
-    let amount = if is_light() { 0.08 + 0.07 * lit } else { 0.13 + 0.09 * lit };
-    gradient_box(painter, rect.shrink(1.5), (radius - 1.5).max(0.0), tint(ACCENT(), amount), tint(ACCENT2(), amount));
+    let amount = if is_light() { 0.10 + 0.06 * lit } else { 0.17 + 0.08 * lit };
+    painter.rect_filled(rect, radius, mix(ACCENT(), amount));
+    let quiet = mix(ACCENT(), if is_light() { 0.55 } else { 0.5 });
+    let centre = rect.center();
+    let (half_w, half_h) = (rect.width() / 2.0, rect.height() / 2.0);
+    let width = 1.0 + 0.5 * edge;
+    ring(painter, rect, radius, width, |point| {
+        // Round the box as round a circle: the lights spread evenly on a long button too.
+        let angle: f32 = ((point.y - centre.y) / half_h).atan2((point.x - centre.x) / half_w);
+        let lights = lights_at(angle / std::f32::consts::TAU - turn);
+        Color32::from(egui::lerp(egui::Rgba::from(quiet)..=egui::Rgba::from(lights), edge))
+    });
 }
 
 #[allow(non_snake_case)]

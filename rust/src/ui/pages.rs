@@ -129,7 +129,7 @@ pub(super) fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Respon
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
     if chosen {
-        theme::neon_box(ui.painter(), rect, 13.0, 0.0);
+        theme::neon_box(ui.painter(), rect, 13.0, 0.0, 0.85, 0.0);
     } else {
         ui.painter().rect_filled(rect, 13.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() });
     }
