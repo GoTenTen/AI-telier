@@ -497,6 +497,7 @@ impl App {
                     }
                 });
             });
+            ui.add_space(16.0);
         });
     }
 
@@ -516,7 +517,7 @@ impl App {
         let models = self.library.models();
         let views = self.project_views.lock().unwrap().clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 8 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 16 }).show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -719,7 +720,7 @@ impl App {
         let agents: Vec<Value> = self.state["agents"].as_array().into_iter().flatten().filter(|a| a["project"] == name).cloned().collect();
         let models: Vec<Value> = self.library.models().into_iter().filter(|m| m["project"] == name).collect();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 10, bottom: 8 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 10, bottom: 16 }).show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     if chip(ui, "‹  Mes projets", false).on_hover_text("Retour (Échap, Alt+←)").clicked() {
@@ -861,7 +862,7 @@ impl App {
         let chosen = self.library.chosen.clone()
             .and_then(|(project, name)| shown.iter().find(|m| m["project"] == project.as_str() && m["name"] == name.as_str()).cloned())
             .or_else(|| shown.first().cloned());
-        egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 8 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 16 }).show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {

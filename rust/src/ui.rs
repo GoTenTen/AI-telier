@@ -3685,7 +3685,9 @@ impl App {
             }
         });
         self.keys(&ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8)).show(ui, |ui| {
+        // A page scrolls down to the window's edge: its fade, where more is below, ends there too.
+        let margin = if self.tab == Tab::Work { egui::Margin::same(8) } else { egui::Margin { left: 8, right: 8, top: 8, bottom: 0 } };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(margin)).show(ui, |ui| {
             let sessions = !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty() || self.atelier.blender_pane();
             if (self.tab != Tab::Work || !sessions) && self.state["settings"]["motion"] != "off" {
                 let place = ui.max_rect().expand(8.0);
