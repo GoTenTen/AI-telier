@@ -15,8 +15,12 @@ const MISSION_COMMANDS: [&str; 13] = ["git status", "git diff", "git log", "git 
 /// Refused in every mode, whatever else allows them.
 const MISSION_DENIED: [&str; 11] = ["git push", "git merge", "git rebase", "git reset", "git clean", "git checkout", "git switch",
                                     "git worktree", "git remote", "git config", "rm"];
-/// In a line of shell, these run or write something the start of the line does not say.
-const NOT_PLAIN: &str = ";&|`$<>\r\n";
+/// Outside quotes, these run or write something the start of the line does not say.
+const NOT_PLAIN: &str = ";&|<>\r\n";
+/// Anywhere, even in quotes: they run something inside the line (bash's and PowerShell's `$(...)`, backquotes).
+const NEVER: &str = "$`";
+/// What may read an allowed command's output after a `|`: they only read and print.
+const FILTERS: [&str; 8] = ["tail", "head", "grep", "wc", "sort", "findstr", "Select-String", "Select-Object"];
 const ASK_INSTEAD: &str = "Not allowed directly. Use the ask_chief tool with this exact command and your reason.";
 
 /// One line of `agy models`: "gemini-4-argon-medium\tGemini 4 Argon (Medium)".
@@ -132,14 +136,79 @@ pub fn hook_answer(input: &Value, settings: &Value) -> Value {
     json!({"decision": "deny", "reason": ASK_INSTEAD})
 }
 
-/// Whether a mission runs this command without asking: plain, and on its list.
+/// Whether a mission runs this command without asking: on its list, and plain,
+/// or only read by filters after it.
 fn runs_alone(command: &str, settings: &Value) -> bool {
-    let command = command.trim();
+    let Some(parts) = plain_parts(command) else { return false };
+    let Some((first, filters)) = parts.split_first() else { return false };
     let allowed = settings["permissions"]["allow"].as_array().into_iter().flatten()
         .filter_map(|rule| rule.as_str()?.strip_prefix("command(")?.strip_suffix(')'))
-        .any(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(' ')));
-    // Git writes wherever --output says, and the shell splits on quotes as it likes.
-    allowed && !command.contains(|c| NOT_PLAIN.contains(c)) && !command.contains("--output")
+        .any(|prefix| allowed_by(first, prefix));
+    // Git writes wherever --output says.
+    allowed && !first.contains("--output") && filters.iter().all(|filter| only_reads(filter))
+}
+
+/// A command matches a rule when it is the rule, or the rule and more words.
+fn allowed_by(command: &str, rule: &str) -> bool {
+    let rule = rule.trim();
+    !rule.is_empty() && (command == rule || command.strip_prefix(rule).is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+}
+
+/// A line cut at its pipes, each part trimmed; None when anything in it would
+/// run or write more than its words say. Quotes may hold anything but `$` and
+/// backquotes: a commit message on several lines, a `|` in a pattern.
+/// Only `2>&1`, alone, sends anything anywhere: the errors with the rest.
+pub fn plain_parts(command: &str) -> Option<Vec<String>> {
+    // A quote after a backslash opens or closes nothing in bash: where quotes
+    // end would then be read wrong, so none.
+    if command.contains(|c| NEVER.contains(c)) || command.contains("\\\"") || command.contains("\\'") {
+        return None;
+    }
+    let chars: Vec<char> = command.trim().chars().collect();
+    let mut parts = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                }
+                parts.last_mut()?.push(c);
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                parts.last_mut()?.push(c);
+            }
+            None if chars[at..].starts_with(&['2', '>', '&', '1'])
+                && (at == 0 || chars[at - 1].is_whitespace())
+                && chars.get(at + 4).is_none_or(|next| next.is_whitespace() || *next == '|') => {
+                at += 4;
+                continue;
+            }
+            None if c == '|' => parts.push(String::new()),
+            None if NOT_PLAIN.contains(c) => return None,
+            None => parts.last_mut()?.push(c),
+        }
+        at += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let parts: Vec<String> = parts.iter().map(|part| part.trim().to_owned()).collect();
+    if parts.iter().any(String::is_empty) { None } else { Some(parts) }
+}
+
+/// A filter after a `|`: one that only reads what comes in, and never writes a file.
+fn only_reads(filter: &str) -> bool {
+    let mut words = filter.split_whitespace();
+    let Some(name) = words.next() else { return false };
+    if !FILTERS.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    // sort writes where -o says.
+    !(name.eq_ignore_ascii_case("sort") && words.any(|word| word.starts_with("-o") || word.starts_with("--output")))
 }
 
 /// The same guard, for a mission in Claude Code: its Bash tool, its words for yes and no.
@@ -233,6 +302,49 @@ mod tests {
         assert_eq!(hook_answer(&Value::Null, &settings)["decision"], "deny", "no answer it cannot read");
         assert_eq!(hook_answer(&command("git status"), &Value::Null)["decision"], "deny", "no settings, nothing allowed");
     }
+    #[test]
+    fn quotes_hold_a_long_message_and_filters_only_read() {
+        let settings = mission_settings(&["bash".to_owned(), "tools/test.sh".to_owned()]);
+        let decide = |line: &str| hook_answer(&command(line), &settings)["decision"].as_str().unwrap().to_owned();
+        for line in [
+            "bash tools/test.sh 2>&1 | tail -40",
+            "bash tools/test.sh 2>&1 | tail -n 40",
+            "bash tools/test.sh | grep -E \"FAIL|PASS\" | head -20",
+            "bash tools/test.sh 2>&1",
+            "git commit -m \"Add the shop\n\nIt sells swords; and shields.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\"",
+            "git commit --amend -m 'Fix the shop > the old one'",
+            "git log --oneline | Select-Object -First 5",
+            "git diff --stat | wc -l",
+            "  git status  ",
+            "git status\n",
+        ] {
+            assert_eq!(decide(line), "auto_approve", "{line}");
+        }
+        for line in [
+            "bash tools/test.sh | sh",
+            "bash tools/test.sh | tee out.txt",
+            "bash tools/test.sh | sort -o out.txt",
+            "bash tools/test.sh | sort --output=out.txt",
+            "bash tools/test.sh 2>&1 > out.txt",
+            "bash tools/test.sh 2>out.txt",
+            "bash tools/test.sh 2>&1x",
+            "bash tools/test.sh |",
+            "| tail",
+            "bash tools/test.sh || rm x",
+            "git commit -m \"$(rm x)\"",
+            "git commit -m \"`rm x`\"",
+            "git commit -m 'unclosed",
+            "git commit -m \"a\" ; rm x",
+            "git status \\\" ; rm x \\\"",
+            "git commit -m \"a\\\" ; rm x ; echo \\\"\"",
+            "tail -5",
+            "git log | grep x | rm y",
+        ] {
+            assert_eq!(decide(line), "deny", "{line}");
+        }
+        assert_eq!(plain_parts("git log | grep \"a|b\""), Some(vec!["git log".to_owned(), "grep \"a|b\"".to_owned()]), "a pipe in quotes stays");
+    }
+
     #[test]
     fn a_claude_mission_has_the_same_guard_in_its_own_words() {
         let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
