@@ -333,3 +333,9 @@ joueur validait chaque jour des dizaines de commandes.
    (dans l'historique de git). Reste `mcp_server.py` : le `.mcp.json` du
    dépôt s'en sert (il parle à l'API de l'app sur 7878, Rust compris) ; les
    réglages MCP ne se changent qu'avec le joueur.
+
+- Historique des terminaux : 5 000 lignes par session (`SCROLLBACK`), le
+  joueur veut les garder (2026-11-20). Si la mémoire de l'app explose un
+  jour, afficher plutôt un message qui propose de passer à une nouvelle
+  conversation. Une session Claude Code coûte déjà environ 100 Mo hors de
+  l'app : le gros de la mémoire est là, pas dans l'Ai-telier.
