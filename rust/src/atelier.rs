@@ -79,6 +79,33 @@ pub fn forbidden(command: &str) -> Option<&'static str> {
     None
 }
 
+/// Why a command cannot be allowed for good, if it cannot: what a mission
+/// must never do, a line that runs more than its words, or a program alone
+/// or with its own way to run any code.
+pub fn too_wide(rule: &str) -> Option<String> {
+    const PROGRAMS: [&str; 16] = ["bash", "sh", "zsh", "python", "python3", "py", "node", "deno", "powershell", "pwsh", "cmd", "blender",
+                                  "git", "npx", "lua", "luau"];
+    const ANY_CODE: [&str; 7] = ["-c", "-e", "--eval", "-command", "-encodedcommand", "--python-expr", "--python"];
+    if rule.is_empty() {
+        return Some("une commande vide autoriserait tout".to_owned());
+    }
+    if let Some(reason) = forbidden(rule) {
+        return Some(format!("jamais pour une mission : {reason}"));
+    }
+    if antigravity::plain_parts(rule).is_none_or(|parts| parts.len() != 1) {
+        return Some("une seule commande, sans ; & | > ni $ : elle lancerait autre chose que ce qu'elle dit".to_owned());
+    }
+    let words: Vec<String> = rule.split_whitespace().map(str::to_lowercase).collect();
+    let program = words[0].trim_end_matches(".exe");
+    if words.len() == 1 && PROGRAMS.contains(&program) {
+        return Some(format!("« {} » seul autoriserait n'importe quoi : écris aussi ce qu'il lance (par exemple « bash tools/test.sh »)", words[0]));
+    }
+    if PROGRAMS.contains(&program) && words[1..].iter().any(|word| ANY_CODE.iter().any(|flag| word == flag || word.starts_with(&format!("{flag}=")))) {
+        return Some("cela lancerait n'importe quel code : c'est la case « Python et Blender » qui le permet, dans un cadre fermé".to_owned());
+    }
+    None
+}
+
 /// Antigravity's files in a copy stay out of its commits.
 fn keep_agents_out_of_git(folder: &Path) {
     let exclude = git_value(&["rev-parse", "--git-path", "info/exclude"], folder);
@@ -1312,7 +1339,7 @@ impl Atelier {
         let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
         let place = self.paths.data.join("policies");
         let rules = place.join(format!("{ident}.json"));
-        config::write(&rules, &antigravity::mission_settings(&test)).map_err(|e| e.to_string())?;
+        config::write(&rules, &antigravity::mission_settings(&test, &self.always_allowed(task["project"].as_str().unwrap_or("")))).map_err(|e| e.to_string())?;
         // Claude Code runs its hooks in Git Bash: forward slashes, in quotes.
         let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
         let guard = format!("\"{}\" --mission-hook \"{}\" --claude", slashes(&self.exe), slashes(&rules));
@@ -1685,7 +1712,7 @@ impl Atelier {
                 servers["atelier"]["args"].as_array_mut().expect("written as a list").push(json!("--mission"));
                 let test = command_of(config["projects"][task["project"].as_str().unwrap_or("")].get("test"));
                 let rules = self.paths.data.join("policies").join(format!("{ident}.json"));
-                let mut settings = antigravity::mission_settings(&test);
+                let mut settings = antigravity::mission_settings(&test, &self.always_allowed(task["project"].as_str().unwrap_or("")));
                 // The player's choice for this project, from the window only. Its own copy, nothing wider; the rules above still hold.
                 if config["projects"][task["project"].as_str().unwrap_or("")]["trust_missions"] == true {
                     settings["trustedWorkspaces"] = json!([folder.to_string_lossy()]);
@@ -1866,7 +1893,8 @@ impl Atelier {
             }
             return Ok(known.clone());
         }
-        let mut request = json!({"id": new_ident(), "task": ident, "title": task["title"], "command": command, "why": why, "status": "waiting"});
+        let mut request = json!({"id": new_ident(), "task": ident, "title": task["title"], "project": task["project"], "command": command, "why": why,
+                                 "status": "waiting", "asked": now()});
         self.tell_chief(&mut request);
         requests.push(request.clone());
         Ok(request)
@@ -1884,6 +1912,11 @@ impl Atelier {
             request["delivered"] = json!(true);
         }
         Ok(request.clone())
+    }
+
+    /// The requests of this session, the newest first: for the player to read, and to allow some for good.
+    pub fn recent_requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().iter().rev().take(40).cloned().collect()
     }
 
     pub fn waiting_requests(&self) -> Vec<Value> {
@@ -2359,6 +2392,60 @@ impl Atelier {
     }
 
     /// Whether this project's missions start without asking to trust their copy.
+    /// The commands the player lets this project's missions run without asking.
+    pub fn always_allowed(&self, project: &str) -> Vec<String> {
+        self.config()["projects"][project]["always_allow"].as_array().into_iter().flatten()
+            .filter_map(|rule| rule.as_str().map(str::to_owned)).collect()
+    }
+
+    /// The player lets this project's missions run a command, and the same with
+    /// more words, without asking anyone. From the window only: no agent can
+    /// reach this. Refused when it would let through what a mission must never
+    /// do, or any code at all.
+    pub fn always_allow(&self, project: &str, rule: &str) -> Answer<String> {
+        if !self.has_project(project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(reason) = too_wide(&rule) {
+            return bad(reason);
+        }
+        let mut rules = self.always_allowed(project);
+        if !rules.contains(&rule) {
+            rules.push(rule.clone());
+        }
+        self.set_always_allowed(project, rules);
+        Ok(rule)
+    }
+
+    pub fn forget_allowed(&self, project: &str, rule: &str) -> Answer<()> {
+        if !self.has_project(project) {
+            return bad(format!("unknown project: {project}"));
+        }
+        let rules = self.always_allowed(project).into_iter().filter(|known| known != rule).collect();
+        self.set_always_allowed(project, rules);
+        Ok(())
+    }
+
+    /// Keeps the list, and gives it at once to the missions of the project at work:
+    /// their guard reads its rules before each command.
+    fn set_always_allowed(&self, project: &str, rules: Vec<String>) {
+        self.config.lock().unwrap()["projects"][project]["always_allow"] = json!(rules);
+        self.save_config();
+        let config = self.config();
+        let test = command_of(config["projects"][project].get("test"));
+        let allow = antigravity::mission_settings(&test, &rules)["permissions"]["allow"].clone();
+        let missions: Vec<Value> = self.tasks.lock().unwrap().iter().filter(|t| t["super"] == true && t["project"] == project).cloned().collect();
+        for mission in missions {
+            let file = self.paths.data.join("policies").join(format!("{}.json", mission["id"].as_str().unwrap_or("")));
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let Ok(mut settings) = serde_json::from_str::<Value>(&text) else { continue };
+            settings["permissions"]["allow"] = allow.clone();
+            let _ = config::write(&file, &settings);
+        }
+        self.wake();
+    }
+
     pub fn set_project_trust(&self, name: &str, trusted: bool) -> Answer<()> {
         if !self.has_project(name) {
             return bad(format!("unknown project: {name}"));

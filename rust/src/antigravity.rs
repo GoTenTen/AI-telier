@@ -108,12 +108,34 @@ pub fn usage(agy: &str, folder: &Path) -> Vec<Value> {
 
 /// The settings a mission starts with. Everything not allowed here asks, so
 /// without the hook below a command waits for the player: it never just runs.
-pub fn mission_settings(test: &[String]) -> Value {
+pub fn mission_settings(test: &[String], always: &[String]) -> Value {
     let mut allow: Vec<String> = MISSION_COMMANDS.iter().map(|c| format!("command({c})")).collect();
     if !test.is_empty() {
-        allow.push(format!("command({})", test.join(" ")));
+        // The same script, with or without its "./", and started directly.
+        let other = |word: &str| word.strip_prefix("./").map(str::to_owned).unwrap_or_else(|| format!("./{word}"));
+        let mut forms = vec![test.to_vec()];
         if test[0] == "bash" && test.len() > 1 {
-            allow.push(format!("command({})", test[1..].join(" "))); // the same script, started directly
+            forms.push(test[1..].to_vec());
+            let mut bare = test.to_vec();
+            bare[1] = other(&test[1]);
+            forms.push(bare);
+        } else if test[0].contains('/') {
+            let mut bare = test.to_vec();
+            bare[0] = other(&test[0]);
+            forms.push(bare);
+        }
+        for form in forms {
+            let rule = format!("command({})", form.join(" "));
+            if !allow.contains(&rule) {
+                allow.push(rule);
+            }
+        }
+    }
+    // What the player allowed for good, from the window: a mission never adds to it.
+    for rule in always {
+        let rule = format!("command({})", rule.trim());
+        if rule != "command()" && !allow.contains(&rule) {
+            allow.push(rule);
         }
     }
     for tool in crate::mcp::AGENT_TOOLS.iter().chain(&crate::mcp::MISSION_TOOLS) {
@@ -276,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_mission_is_allowed_little_and_nothing_wide() {
-        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()], &[]);
         let allow = settings["permissions"]["allow"].to_string();
         assert!(allow.contains("command(bash ./tools/test.sh)") && allow.contains("command(./tools/test.sh)") && allow.contains("mcp(atelier/ask_chief)") && allow.contains("mcp(atelier/tell_chief)"));
         assert!(!allow.contains("(*)") && !allow.contains("git push"), "{allow}");
@@ -284,12 +306,12 @@ mod tests {
         assert!(deny.contains("command(git push)") && deny.contains("command(rm)"));
         assert!(deny.contains("write_file(.agents)"), "its own limits are not its to edit");
         assert!(settings.get("toolPermission").is_none(), "the prompts stay for what is not allowed");
-        assert!(!mission_settings(&[])["permissions"]["allow"].to_string().contains("command()"), "no test command, no empty prefix");
+        assert!(!mission_settings(&[], &[])["permissions"]["allow"].to_string().contains("command()"), "no test command, no empty prefix");
     }
 
     #[test]
     fn the_hook_lets_only_plain_allowed_commands_through() {
-        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()], &[]);
         for line in ["git status", "git diff --stat", "git log -n 1", "git add -A", "git commit -m \"Add the shop\"", "git branch --show-current", "bash ./tools/test.sh", "./tools/test.sh --fast", "ls -la"] {
             assert_eq!(hook_answer(&command(line), &settings)["decision"], "auto_approve", "{line}");
         }
@@ -304,7 +326,7 @@ mod tests {
     }
     #[test]
     fn quotes_hold_a_long_message_and_filters_only_read() {
-        let settings = mission_settings(&["bash".to_owned(), "tools/test.sh".to_owned()]);
+        let settings = mission_settings(&["bash".to_owned(), "tools/test.sh".to_owned()], &[]);
         let decide = |line: &str| hook_answer(&command(line), &settings)["decision"].as_str().unwrap().to_owned();
         for line in [
             "bash tools/test.sh 2>&1 | tail -40",
@@ -347,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_claude_mission_has_the_same_guard_in_its_own_words() {
-        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()]);
+        let settings = mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()], &[]);
         let bash = |line: &str| json!({"tool_name": "Bash", "tool_input": {"command": line}});
         let decision = |input: &Value| claude_hook_answer(input, &settings)["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().to_owned();
         for line in ["git status", "git commit -m \"Add the shop\"", "bash ./tools/test.sh"] {

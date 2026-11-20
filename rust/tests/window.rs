@@ -755,6 +755,40 @@ fn a_request_makes_its_sound_in_the_window() {
     atelier.shutdown();
 }
 
+#[test]
+fn a_request_is_allowed_for_good_from_the_window() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    world.atelier.change_setting("super_account", "claude").unwrap();
+    let mission = world.atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let asked = world.atelier.ask_chief(mission["id"].as_str().unwrap(), "whoami", "to see").unwrap();
+    wait_for(&mut window, "the waiting request", |w| w.query_by_label_contains("demande(s) en attente du chef").is_some());
+    window.get_by_label_contains("demande(s) en attente du chef").click();
+    frames(&mut window);
+    assert!(window.query_by_label("Demandes des super agents").is_some());
+    assert!(window.query_by_label("whoami").is_some(), "its command, to read");
+    click(&mut window, "Toujours autoriser…");
+    assert!(window.query_by_label_contains("Toujours autorisé : Demo").is_some());
+    click(&mut window, "Toujours autoriser");
+    assert_eq!(world.atelier.always_allowed("Demo"), vec!["whoami"]);
+    assert_ne!(world.atelier.request_status(asked["id"].as_str().unwrap()).unwrap()["status"], "waiting", "the request goes on at once");
+    assert!(window.query_by_label("Retirer : whoami").is_some(), "listed, to take back");
+
+    // A rule that lets anything through is refused, and says why.
+    let field = window.get_by_label("Commande à toujours autoriser");
+    field.focus();
+    field.type_text("python -c x");
+    frames(&mut window);
+    click(&mut window, "Toujours autoriser");
+    assert!(window.query_by_label_contains("n'importe quel code").is_some());
+    assert_eq!(world.atelier.always_allowed("Demo").len(), 1);
+    click(&mut window, "Retirer : whoami");
+    assert!(world.atelier.always_allowed("Demo").is_empty());
+    world.atelier.shutdown();
+}
+
 fn copying_window(world: &World, copied: Arc<Mutex<atelier::view::Copied>>) -> (Arc<Atelier>, Harness<'static, App>) {
     let paths = Paths::under(&world.top.join("home"));
     let options = Options {

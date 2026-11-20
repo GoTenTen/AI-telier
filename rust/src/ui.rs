@@ -390,6 +390,10 @@ enum Dialog {
     /// A few letters to go anywhere: a page, a project, a discussion, a model.
     Search { text: String, chosen: usize },
     RenameSession { ident: String, name: String },
+    /// What the super agents asked their chief, this session.
+    Requests,
+    /// A project's commands its missions run without asking; `request` is the one it came from, still waiting.
+    Allowed { project: String, rule: String, request: Option<String> },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
     /// Its branches are read in the background: `reading` until they come.
     NewMission { project: String, from: String, branches: Vec<(String, String)>, mission: String, reading: Option<Branches> },
@@ -1277,7 +1281,10 @@ impl App {
         }
         let requests = self.state["requests"].as_u64().unwrap_or(0);
         if requests > 0 {
-            ui.colored_label(sound_colour(Sound::Request), format!("{requests} demande(s) en attente du chef"));
+            let link = ui.add(egui::Label::new(RichText::new(format!("{requests} demande(s) en attente du chef ›")).color(sound_colour(Sound::Request))).sense(Sense::click()));
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Les voir, et en autoriser pour de bon").clicked() {
+                self.dialog = Dialog::Requests;
+            }
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
@@ -1343,7 +1350,12 @@ impl App {
                     self.setting("super_limit", &value);
                 }
             });
-            ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
+            ui.horizontal(|ui| {
+                ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
+                if ui.button("Leurs demandes").on_hover_text("Ce qu'ils ont demandé à leur chef, et ce que tu autorises pour de bon").clicked() {
+                    self.dialog = Dialog::Requests;
+                }
+            });
             let named = |id: &str| self.state["terminals"].as_array().and_then(|all| all.iter().find(|v| v["id"] == id)?["title"].as_str().map(str::to_owned));
             let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), named(&t.id).unwrap_or_else(|| t.spec.title.clone()))).collect();
             if chiefs.is_empty() {
@@ -1597,6 +1609,10 @@ impl App {
                 if ui.checkbox(&mut trusted, "Super agents : faire confiance à leur copie").on_hover_text(hint).changed()
                     && let Err(problem) = self.atelier.set_project_trust(&current, trusted) {
                     self.notice = problem.to_string();
+                }
+                let count = self.atelier.always_allowed(&current).len();
+                if ui.button(format!("Commandes toujours autorisées ({count})")).on_hover_text("Ce que les super agents de ce projet lancent sans rien demander").clicked() {
+                    self.dialog = Dialog::Allowed { project: current.clone(), rule: String::new(), request: None };
                 }
                 if view["roblox"] == true {
                     let rojo = &view["rojo"];
@@ -3182,6 +3198,102 @@ impl App {
                         if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Créer")).clicked() || (enter && !name.trim().is_empty()) {
                             match self.atelier.set_project_category(project, name) {
                                 Ok(_) => keep = false,
+                                Err(problem) => self.notice = problem.to_string(),
+                            }
+                        }
+                    });
+                }
+                Dialog::Requests => {
+                    ui.heading("Demandes des super agents");
+                    ui.weak("Ce qu'ils ont demandé à leur chef depuis l'ouverture. « Toujours autoriser » laisse passer la commande sans plus rien demander, pour ce projet.");
+                    ui.add_space(6.0);
+                    let requests = self.atelier.recent_requests();
+                    if requests.is_empty() {
+                        ui.label("Aucune demande pour l'instant.");
+                    }
+                    egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                        for request in &requests {
+                            let (ident, command) = (request["id"].as_str().unwrap_or("").to_owned(), request["command"].as_str().unwrap_or("").to_owned());
+                            let project = request["project"].as_str().unwrap_or("").to_owned();
+                            let waiting = request["status"] == "waiting";
+                            let status = match request["status"].as_str().unwrap_or("") {
+                                "waiting" => "en attente",
+                                "running" => "lancée",
+                                "done" => "faite",
+                                "refused" => "refusée",
+                                other => other,
+                            };
+                            card(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(request["title"].as_str().unwrap_or("")).strong());
+                                    ui.label(RichText::new(format!("{project} · {status}")).small().color(theme::WEAK()));
+                                });
+                                ui.add(egui::Label::new(RichText::new(elide_plain(&command, 300).0).monospace().small()).wrap());
+                                if let Some(why) = request["why"].as_str().filter(|w| !w.is_empty()) {
+                                    ui.label(RichText::new(elide_plain(why, 200).0).small().color(theme::WEAK()));
+                                }
+                                ui.horizontal(|ui| {
+                                    if waiting && ui.button("Autoriser une fois").clicked()
+                                        && let Err(problem) = self.atelier.answer_request(&ident, true, "allowed by the player") {
+                                        self.notice = problem.to_string();
+                                    }
+                                    if waiting && ui.button("Refuser").clicked()
+                                        && let Err(problem) = self.atelier.answer_request(&ident, false, "refused by the player") {
+                                        self.notice = problem.to_string();
+                                    }
+                                    if !project.is_empty() && ui.button("Toujours autoriser…").clicked() {
+                                        self.dialog = Dialog::Allowed { project: project.clone(), rule: command.clone(), request: waiting.then(|| ident.clone()) };
+                                        keep = false;
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    if ui.button("Fermer").clicked() {
+                        keep = false;
+                    }
+                }
+                Dialog::Allowed { project, rule, request } => {
+                    ui.heading(format!("Toujours autorisé : {project}"));
+                    ui.weak("Les super agents de ce projet lancent ces commandes, et les mêmes avec d'autres mots après, sans rien demander. Jamais push, merge, rm ni ce qui change git, quoi qu'on écrive ici ; une commande ne peut pas en enchaîner une autre.");
+                    ui.add_space(6.0);
+                    let rules = self.atelier.always_allowed(project);
+                    if rules.is_empty() {
+                        ui.label(RichText::new("Rien pour l'instant : seuls git status, diff, log, add, commit et les tests du projet passent seuls.").color(theme::WEAK()));
+                    }
+                    for known in &rules {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(known.as_str()).monospace());
+                            let remove = ui.small_button("Retirer");
+                            remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Retirer : {known}")));
+                            if remove.clicked()
+                                && let Err(problem) = self.atelier.forget_allowed(project, known) {
+                                self.notice = problem.to_string();
+                            }
+                        });
+                    }
+                    ui.add_space(8.0);
+                    ui.label("Ajouter : garde le début qui compte (par exemple « python tools/check.py »).");
+                    let field = ui.add(egui::TextEdit::multiline(rule).desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+                    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Commande à toujours autoriser"));
+                    ui.horizontal(|ui| {
+                        if ui.button("Fermer").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Toujours autoriser").clicked() {
+                            match self.atelier.always_allow(project, rule) {
+                                Ok(kept) => {
+                                    // The request it came from goes on at once, if its command is now allowed.
+                                    if let Some(ident) = request.take() {
+                                        let asked = self.atelier.recent_requests().into_iter().find(|r| r["id"] == ident.as_str());
+                                        let command = asked.and_then(|r| r["command"].as_str().map(str::to_owned)).unwrap_or_default();
+                                        if command == kept || command.starts_with(&format!("{kept} ")) {
+                                            let _ = self.atelier.answer_request(&ident, true, "allowed for good by the player");
+                                        }
+                                    }
+                                    rule.clear();
+                                    self.notice.clear();
+                                }
                                 Err(problem) => self.notice = problem.to_string(),
                             }
                         }

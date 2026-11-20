@@ -961,6 +961,68 @@ fn the_processor_is_read_and_reported() {
     assert!((0.0..=100.0).contains(&load), "{load}");
 }
 
+#[test]
+fn the_player_allows_a_command_for_good_and_a_running_mission_obeys_at_once() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let atelier = &world.atelier;
+    let mission = a_mission(&world);
+    let runs = world.wait_cli_runs(1);
+    let argv: Vec<&str> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let file = PathBuf::from(argv[argv.iter().position(|a| *a == "--settings").unwrap() + 1]);
+    let guard = |line: &str| {
+        let rules: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        atelier::antigravity::hook_answer(&json!({"toolCall": {"args": {"CommandLine": line}}}), &rules)["decision"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(guard("python tools/check.py --fast"), "deny", "not yet");
+
+    // Never what a mission must not do, nor any code at all.
+    for wide in ["", "   ", "bash", "python", "git", "Python.exe", "git push origin main", "git reset --hard", "rm -rf x", "python -c print(1)",
+                 "blender -b --python-expr x", "node -e x", "pwsh -Command x", "python tools/a.py; rm x", "python tools/a.py | sh", "python $(x)", "python a.py > out"] {
+        assert!(atelier.always_allow("Demo", wide).is_err(), "{wide:?}");
+    }
+    assert!(atelier.always_allow("Nope", "python tools/check.py").is_err(), "a known project");
+    assert!(atelier.always_allowed("Demo").is_empty());
+
+    assert_eq!(atelier.always_allow("Demo", "  python   tools/check.py ").unwrap(), "python tools/check.py", "tidied");
+    atelier.always_allow("Demo", "python tools/check.py").unwrap();
+    assert_eq!(atelier.always_allowed("Demo"), vec!["python tools/check.py"], "once");
+    assert_eq!(guard("python tools/check.py --fast"), "auto_approve", "the running mission, at once");
+    assert_eq!(guard("python tools/check.py 2>&1 | tail -20"), "auto_approve");
+    for line in ["python tools/check.py; rm x", "python tools/check.pyx", "python tools/other.py", "python tools/check.py > x"] {
+        assert_eq!(guard(line), "deny", "{line}");
+    }
+    let stored = config::load(&atelier.paths);
+    assert_eq!(stored["projects"]["Demo"]["always_allow"], json!(["python tools/check.py"]), "kept for the next start");
+
+    // The next mission starts with it.
+    atelier.always_allow("Demo", "cargo build").unwrap();
+    atelier.change_setting("super_limit", "3").unwrap();
+    atelier.start_mission("Another", Some("Demo"), None).unwrap();
+    let runs = world.wait_cli_runs(2);
+    let next = runs[1]["argv"].as_array().unwrap();
+    let at = next.iter().position(|a| a == "--settings").unwrap();
+    let rules = fs::read_to_string(next[at + 1].as_str().unwrap()).unwrap();
+    assert!(rules.contains("command(cargo build)") && rules.contains("command(python tools/check.py)"), "{rules}");
+
+    atelier.forget_allowed("Demo", "python tools/check.py").unwrap();
+    assert_eq!(guard("python tools/check.py --fast"), "deny", "taken back at once");
+    assert_eq!(atelier.always_allowed("Demo"), vec!["cargo build"]);
+
+    // The request it is asked for keeps its project, for the window.
+    let asked = atelier.ask_chief(mission["id"].as_str().unwrap(), "make all", "to build").unwrap();
+    assert_eq!(asked["project"], "Demo");
+    assert_eq!(atelier.recent_requests()[0]["command"], "make all");
+}
+
+#[test]
+fn a_test_script_passes_with_or_without_its_dot_slash() {
+    let settings = atelier::antigravity::mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()], &[]);
+    for line in ["bash ./tools/test.sh", "bash tools/test.sh", "./tools/test.sh", "bash tools/test.sh 2>&1 | tail -30"] {
+        assert_eq!(atelier::antigravity::hook_answer(&json!({"toolCall": {"args": {"CommandLine": line}}}), &settings)["decision"], "auto_approve", "{line}");
+    }
+}
+
 fn a_mission(world: &World) -> Value {
     world.atelier.start_mission("Build the shop", Some("Demo"), None).unwrap()
 }
