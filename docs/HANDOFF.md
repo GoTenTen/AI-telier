@@ -334,6 +334,10 @@ joueur validait chaque jour des dizaines de commandes.
    dépôt s'en sert (il parle à l'API de l'app sur 7878, Rust compris) ; les
    réglages MCP ne se changent qu'avec le joueur.
 
+- Découper `ui.rs` et `atelier.rs` (plusieurs milliers de lignes chacun)
+  par thème : rien ne change pour le joueur, mais chaque session lit moins
+  de code. Gardé pour plus tard (2026-11-20), à faire si les sessions sur
+  l'Ai-telier deviennent lentes ou chères.
 - Historique des terminaux : 5 000 lignes par session (`SCROLLBACK`), le
   joueur veut les garder (2026-11-20). Si la mémoire de l'app explose un
   jour, afficher plutôt un message qui propose de passer à une nouvelle
