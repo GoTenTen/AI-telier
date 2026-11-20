@@ -2020,6 +2020,12 @@ impl App {
         let mut s = self.blender_view.shared.lock().unwrap();
         s.size = size;
         if ready {
+            // A hand over the scene, closed on it while it turns, as in 3D programs.
+            if response.dragged() || response.is_pointer_button_down_on() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if response.hovered() && serial > 0 {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
             if response.dragged() {
                 let moved = response.drag_delta();
                 s.eye = s.eye.turned(moved.x, moved.y);

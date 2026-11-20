@@ -1888,9 +1888,27 @@ fn the_blender_panel_shows_the_scene_and_follows_it() {
     let changed = newer_picture(&mut window, "the change", first);
     assert_eq!(fs::read_to_string(&scene).unwrap(), "1", "saved after the change");
 
-    // Turned with the pointer, then put back.
+    // Turned with the pointer, then put back. An open hand over it, closed while it turns.
     assert!(window.query_by_label("Recentrer").is_none(), "seen from its usual side");
-    drag(&mut window, place.center(), place.center() + egui::vec2(60.0, 20.0));
+    let cursor = |w: &Harness<'_, App>| w.output().platform_output.cursor_icon;
+    let (from, to) = (place.center(), place.center() + egui::vec2(60.0, 20.0));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    window.event(egui::Event::PointerMoved(from));
+    window.step();
+    window.step();
+    assert_eq!(cursor(&window), egui::CursorIcon::Grab, "a hand, ready to take it");
+    window.event(button(from, true));
+    window.step();
+    assert_eq!(cursor(&window), egui::CursorIcon::Grabbing, "taken as soon as pressed");
+    for part in [0.1, 0.5, 0.9, 1.0] {
+        window.event(egui::Event::PointerMoved(from + (to - from) * part));
+        window.step();
+        assert_eq!(cursor(&window), egui::CursorIcon::Grabbing, "held while it turns");
+    }
+    window.event(button(to, false));
+    window.step();
+    window.step();
+    assert_eq!(cursor(&window), egui::CursorIcon::Grab, "let go: open again");
     let turned = newer_picture(&mut window, "the turned scene", changed);
     click(&mut window, "Recentrer");
     newer_picture(&mut window, "the usual side again", turned);
