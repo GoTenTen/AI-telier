@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (308 tests au 2026-11-20, plus 8 « vrais » essais
+- `cargo test` doit passer (313 tests au 2026-11-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -271,6 +271,16 @@ joueur validait chaque jour des dizaines de commandes.
   il est assez grand. Forme des points : module rond, serveur carré, client
   losange, test triangle. Un module nommé `…Tests`, `…Test` ou `…Spec` est
   un test (LaMenace : 64).
+- Ménage et mémoire (2026-11-20) : au démarrage, `sweep_leftovers` retire
+  les fichiers d'une tâche qui n'existe plus (`policies`, `mcp`, `prompts`,
+  noms de tâche seulement) ; supprimer une tâche emporte ses règles. Les
+  lectures des onglets d'un projet sont partagées (`Arc`) au lieu d'être
+  copiées à chaque image. Les images d'art sont réduites à 1024 px au plus,
+  leurs pixels quittent la mémoire une fois sur la carte graphique, 64
+  images gardées au plus. Le halo des points de la carte est une petite
+  image dessinée une fois par point (au lieu de trois cercles) : environ
+  10 Mo de moins sur la carte. Recherche sur la carte : les scripts trouvés
+  brillent 10 % de plus, les autres 10 % de moins (`search_shine`).
 - Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
   retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
   et plus du tout quand la fenêtre n'est pas devant ou est réduite
@@ -319,6 +329,7 @@ joueur validait chaque jour des dizaines de commandes.
 5. Ménage des branches distantes déjà fusionnées ou abandonnées :
    `claude/chief-subagents-2`, `claude/model-on-demand`, `claude/rust-native`,
    `claude/blender`, `claude/blender-view` (demander avant de supprimer).
-6. Retirer l'ancienne version Python (`Atelier.pyw`, `atelier/`,
-   `mcp_server.py`) une fois la version Rust seule utilisée : moins de code
-   à entretenir.
+6. Fait le 2026-11-20 : l'ancienne version Python est retirée du dépôt
+   (dans l'historique de git). Reste `mcp_server.py` : le `.mcp.json` du
+   dépôt s'en sert (il parle à l'API de l'app sur 7878, Rust compris) ; les
+   réglages MCP ne se changent qu'avec le joueur.

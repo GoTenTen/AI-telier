@@ -5,7 +5,7 @@
 //! The only trace it leaves in a project is one git branch per task or agent,
 //! atelier/<id>.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -2283,6 +2283,9 @@ impl Atelier {
         }
         let _ = fs::remove_file(self.task_tools_file(ident));
         let _ = fs::remove_file(self.paths.data.join("prompts").join(format!("{ident}.md")));
+        for rules in [format!("{ident}.json"), format!("{ident}-claude.json"), format!("{ident}.cmd")] {
+            let _ = fs::remove_file(self.paths.data.join("policies").join(rules));
+        }
         let repo = self.project_path(task["project"].as_str().unwrap_or(""));
         remove_copy(&repo, Path::new(task["folder"].as_str().unwrap_or("")));
         if let Some(branch) = task["branch"].as_str()
@@ -3011,7 +3014,27 @@ impl Atelier {
 
     /// The slow readings, in the background, so the window never waits: task
     /// stats, the card, each panel's real model, the plan's limits.
+    /// The files a task leaves beside the app (its tools, its rules, its first
+    /// words), once the task itself is gone: left by an older version, or by a
+    /// task removed while the app was closing. Only files named after a task.
+    pub fn sweep_leftovers(&self) -> usize {
+        let known: HashSet<String> = self.tasks.lock().unwrap().iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect();
+        let mut swept = 0;
+        for (folder, ends) in [("policies", &["-claude.json", ".json", ".cmd"][..]), ("mcp", &[".json"][..]), ("prompts", &[".md"][..])] {
+            let Ok(entries) = fs::read_dir(self.paths.data.join(folder)) else { continue };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(ident) = ends.iter().find_map(|end| name.strip_suffix(end)) else { continue };
+                if entry.path().is_file() && looks_like_a_task(ident) && !known.contains(ident) && fs::remove_file(entry.path()).is_ok() {
+                    swept += 1;
+                }
+            }
+        }
+        swept
+    }
+
     pub fn start_monitor(self: &Arc<Self>) {
+        self.sweep_leftovers();
         // Its own updater stays off (system::keep_updaters_quiet): it is updated here instead.
         self.update_antigravity();
         let me = self.clone();
@@ -3173,6 +3196,13 @@ fn save_agent(paths: &Paths, agent: &Agent) {
         let _ = fs::create_dir_all(folder);
     }
     let _ = fs::write(path, view.to_string());
+}
+
+/// A task's id, as new_ident makes them ("1120-153637-ff39"): nothing else is swept.
+fn looks_like_a_task(ident: &str) -> bool {
+    let parts: Vec<&str> = ident.split('-').collect();
+    parts.len() == 3 && parts[0].len() == 4 && parts[1].len() == 6 && !parts[2].is_empty()
+        && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// How many of the super agents' requests are kept from one opening to the next.

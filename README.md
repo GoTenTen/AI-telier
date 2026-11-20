@@ -1,16 +1,15 @@
-# Atelier
+# Ai-telier
 
-> **Version Rust, sans navigateur** : le dossier `rust/` contient l'app native
-> (un seul `Ai-telier.exe`, environ 100 Mo de mémoire avec deux terminaux, contre
-> environ 700 Mo pour la version Python et sa fenêtre Edge). Elle fait tout ce
-> que décrit ce fichier, gère Claude Code et Antigravity CLI, et plusieurs comptes.
-> Compiler : `cd rust && cargo build --release`. Tests : `cargo test`, et le
-> vrai essai de bout en bout : `cargo test --test real -- --ignored --nocapture`.
-> Où en est le travail et la suite : [`docs/HANDOFF.md`](docs/HANDOFF.md).
-> Ses données sont dans `.atelier\app` du profil ; au premier lancement elle
-> reprend les projets et les tâches de la version Python.
->
-> **Installer sur un autre PC, à la main : voir [INSTALL.md](INSTALL.md).**
+Une app Windows native (un seul `Ai-telier.exe`, dans `rust/`) pour faire
+travailler des sessions Claude Code, des super agents (Antigravity ou Claude)
+et des agents locaux sur tes projets, chacun dans sa copie et sa branche.
+
+- Compiler : `cd rust && cargo build --release`.
+- Tests : `cargo test`, et le vrai essai de bout en bout :
+  `cargo test --test real -- --ignored --nocapture`.
+- Où en est le travail et la suite : [`docs/HANDOFF.md`](docs/HANDOFF.md).
+- Installer sur un autre PC, à la main : [INSTALL.md](INSTALL.md).
+- Les données sont dans `.atelier\app` du profil.
 
 Des agents locaux (OpenCode avec le modèle Bonsai 2 27B, sur ta carte
 graphique) qui travaillent sur un projet, chacun dans sa copie et sa
@@ -18,15 +17,9 @@ branche, avec Claude Code comme chef d'orchestre.
 
 ## Lancer
 
-**Clic sur l'icône épinglée, ou double-clic sur `Atelier.pyw`.** L'Atelier
-s'ouvre dans sa propre fenêtre (http://127.0.0.1:7878). S'il tourne déjà,
-le clic rouvre juste la fenêtre. **Nouvel agent** : une tâche, et
-l'agent part ; chaque colonne montre ce qu'il fait, sa vitesse et ses
-changements. Fermer la fenêtre arrête l'Atelier (au bout de 2 min 30), le
-bouton **Arrêter** tout de suite. Journal : `data/atelier.log`.
-
-**Barre des tâches** : clic droit sur `Atelier.lnk` (dans ce dossier), puis
-« Épingler à la barre des tâches ».
+**Clic sur l'icône épinglée** (le raccourci `Ai-telier` du menu Démarrer,
+voir [INSTALL.md](INSTALL.md)). S'il tourne déjà, le clic ramène sa fenêtre.
+**Arrêter**, en bas de la barre, ferme tout.
 
 - **Le modèle se choisit dans l'onglet Modèle** (« Changer de modèle ») : un
   fichier `.gguf` et le `llama-server.exe` qui le lance, ou à défaut le nom
@@ -79,7 +72,7 @@ Chaque session te pose ses questions dans son panneau.
   branche.
 - Les copies des tâches sont dans `.atelier` de ton profil (hors du
   dossier de l'Atelier, sinon Claude y lirait les consignes du chef
-  d'orchestre) ; `uninstall.py` les enlève aussi.
+  d'orchestre).
 - Chaque session compte sur ton abonnement Claude, comme une session
   normale.
 
@@ -125,7 +118,7 @@ tâches et les nouveaux agents travaillent dessus. Puis trois onglets :
     Tester ; clic sur le résultat pour tout lire). Pour un projet Roblox,
     **Rojo** (bouton Lancer / Arrêter ; un Rojo lancé ailleurs est juste
     signalé ; celui lancé d'ici s'arrête avec l'Atelier, journal
-    `data/rojo.log`) et si **Studio** est ouvert ;
+    `.atelier\app\rojo.log`) et si **Studio** est ouvert ;
   - tous les projets : un clic en fait le projet en cours ; **Retirer**
     l'enlève de l'Atelier sans toucher à son dossier ;
   - **Ajouter un dossier** : n'importe quel dossier de travail (un jeu, un
@@ -162,19 +155,19 @@ rien. Puis **Terminal** (un Git Bash) et **Arrêter** l'Atelier. Chaque panneau 
 qu'il utilise **vraiment** (par exemple Opus 5.5), lu dans sa
 conversation, même après un `/model`.
 
-Les choix sont gardés pour la prochaine fois (`data/config.json`).
+Les choix sont gardés pour la prochaine fois (`.atelier\app\config.json`).
 
 ## Terminaux dans la fenêtre
 
 Claude Code et les terminaux s'ouvrent dans des panneaux, à côté des
 colonnes des agents. Plusieurs à la fois si tu veux ; « Fermer » sur un
 panneau l'arrête. Ils s'arrêtent tous avec l'Atelier.
-(pywinpty et xterm.js, rangés dans `vendor/` et `atelier/static/`.)
 
 ## Avec Claude Code
 
-**Session libre** dans l'Atelier : il s'ouvre dans ce dossier, avec ses
-consignes (`CLAUDE.md`) et ses outils (`.mcp.json`) : lancer un agent, lire
+**Session libre** dans l'Atelier : il s'ouvre dans le dossier du chef
+(`.atelier\app\conductor`), avec ses consignes (`CLAUDE.md`) et ses outils
+(`.mcp.json`), que l'app y écrit : lancer un agent, lire
 son journal, voir ses changements, l'arrêter, le supprimer. La première fois,
 il demande de se connecter à ton compte Claude, puis de faire confiance au
 dossier et à l'outil `atelier` : réponds oui.
@@ -184,8 +177,8 @@ dossier et à l'outil `atelier` : réponds oui.
 C'est OpenCode (`vendor/opencode`) qui fait le travail. Il ne peut lire et
 écrire que dans sa copie de travail (dans `.atelier\agents` de ton profil),
 et ne lance qu'une commande : les tests du projet. Avant de commencer, il
-lit une fiche de consignes (`atelier/notes/agent.md`, plus
-`atelier/notes/luau.md` pour un projet Roblox) : les pièges vus pendant les
+lit une fiche de consignes (`rust/assets/agent.md`, plus
+`rust/assets/luau.md` pour un projet Roblox) : les pièges vus pendant les
 essais.
 
 **Quand il bloque**, l'Atelier le met en pause et pose **une** question
@@ -207,17 +200,9 @@ si elle le garde.
 
 ## Désinstaller
 
-```bash
-python uninstall.py           # copies de travail, branches atelier/*, données
-python uninstall.py --ollama  # en plus : le réglage OLLAMA_NUM_PARALLEL
-```
-
-Puis détacher l'Atelier de la barre des tâches (clic droit, « Détacher ») et
-supprimer le dossier `C:\Dev\Atelier`. Un modèle choisi dans Ollama y reste :
-`ollama rm <nom>` pour l'enlever. Les
-modèles et les llama.cpp sont dans `C:\Dev\tools-ext` : supprime ce dossier
-si plus rien ne s'en sert. Rien d'autre n'a été installé pour l'Atelier :
-pas de paquet, pas de registre.
+Voir la fin d'[INSTALL.md](INSTALL.md). Un modèle choisi dans Ollama y reste :
+`ollama rm <nom>` pour l'enlever. Les modèles et les llama.cpp sont dans
+`C:\Dev	ools-ext` : supprime ce dossier si plus rien ne s'en sert.
 
 Claude Code a son propre installeur (dans `.local\bin` de ton profil) : le
 garder ou non ne change rien à l'Atelier. Ne supprime pas le dossier

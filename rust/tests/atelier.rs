@@ -2266,3 +2266,37 @@ fn only_the_newest_requests_are_kept() {
     broken.shutdown();
     assert_eq!(atelier::atelier::KEPT_REQUESTS, 200);
 }
+
+#[test]
+fn the_files_of_tasks_that_are_gone_are_swept_and_nothing_else() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("Kept", Some("Demo"), Vec::new(), None).unwrap();
+    let kept = task["id"].as_str().unwrap().to_owned();
+    let data = world.atelier.paths.data.clone();
+    for folder in ["policies", "mcp", "prompts"] {
+        fs::create_dir_all(data.join(folder)).unwrap();
+    }
+    let gone = "1107-015949-c2c1";
+    let leftovers = [format!("policies/{gone}.json"), format!("policies/{gone}-claude.json"), format!("policies/{gone}.cmd"), format!("mcp/{gone}.json"), format!("prompts/{gone}.md")];
+    let mine = [format!("policies/{kept}.json"), format!("policies/{kept}.cmd"), format!("mcp/{kept}.json")];
+    // Not named after a task, or not of a known kind: never touched.
+    let others = ["policies/notes.json".to_owned(), format!("policies/{gone}.txt"), "mcp/chief.json".to_owned(), "prompts/readme.md".to_owned()];
+    for file in leftovers.iter().chain(&mine).chain(&others) {
+        fs::write(data.join(file), "x").unwrap();
+    }
+    fs::create_dir_all(data.join(format!("policies/{gone}.json.d"))).unwrap();
+    assert_eq!(world.atelier.sweep_leftovers(), leftovers.len());
+    for file in &leftovers {
+        assert!(!data.join(file).exists(), "{file} swept");
+    }
+    for file in mine.iter().chain(&others) {
+        assert!(data.join(file).exists(), "{file} kept");
+    }
+    assert_eq!(world.atelier.sweep_leftovers(), 0, "nothing more the second time");
+    // A task removed takes its rules along.
+    world.atelier.remove_task(&kept).unwrap();
+    for file in &mine {
+        assert!(!data.join(file).exists(), "{file} gone with its task");
+    }
+}

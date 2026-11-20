@@ -64,7 +64,8 @@ type Reading = Result<Value, String>;
 #[derive(Default)]
 pub(super) struct Insights {
     pub shown: Shown,
-    read: Arc<Mutex<HashMap<String, (Instant, Reading)>>>,
+    /// Shared, not copied: a frame reads it without cloning a whole map or history.
+    read: Arc<Mutex<HashMap<String, (Instant, Arc<Reading>)>>>,
     asked: Arc<Mutex<HashSet<String>>>,
     /// The note read, the commit opened, the piece of art chosen.
     doc: Option<String>,
@@ -121,6 +122,43 @@ pub(super) fn nearness(depth: f32) -> f32 {
 fn neon(colour: Color32, strength: f32) -> Color32 {
     let lit = colour.gamma_multiply(strength);
     if theme::is_light() { lit } else { Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0) }
+}
+
+/// How much more a point shines while a search is typed: the scripts found a
+/// tenth more, all the others a tenth less.
+pub(super) fn search_shine(searching: bool, found: bool) -> f32 {
+    match (searching, found) {
+        (false, _) => 1.0,
+        (true, true) => 1.1,
+        (true, false) => 0.9,
+    }
+}
+
+/// How strong a point's glow is at `t` of its reach (0 the middle, 1 the edge):
+/// soft, and nothing at the edge, so no square shows round it.
+pub(super) fn halo_at(t: f32) -> f32 {
+    ((-t * t * 2.4).exp() * (1.0 - t * t)).clamp(0.0, 1.0)
+}
+
+/// One small picture of a glow, made once and drawn under every point: four
+/// corners each, where three circles took hundreds of points.
+fn halo_texture(ctx: &egui::Context) -> egui::TextureId {
+    let key = egui::Id::new("map-halo");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return texture.id();
+    }
+    const SIDE: usize = 64;
+    let pixels: Vec<Color32> = (0..SIDE * SIDE).map(|i| {
+        let (x, y) = ((i % SIDE) as f32 + 0.5, (i / SIDE) as f32 + 0.5);
+        let t = ((x - SIDE as f32 / 2.0).hypot(y - SIDE as f32 / 2.0) / (SIDE as f32 / 2.0)).min(1.0);
+        // Stored as the screen shows it: a texture is read back in light, not in shades.
+        let a = (halo_at(t).powf(1.0 / 2.2) * 255.0).round() as u8;
+        Color32::from_rgba_premultiplied(a, a, a, a)
+    }).collect();
+    let texture = ctx.load_texture("map-halo", egui::ColorImage::new([SIDE, SIDE], pixels), egui::TextureOptions::LINEAR);
+    let id = texture.id();
+    ctx.data_mut(|d| d.insert_temp(key, texture));
+    id
 }
 
 /// The kinds of script, as the map and its legend name them.
@@ -200,25 +238,67 @@ fn script_point(painter: &egui::Painter, centre: egui::Pos2, size: f32, kind: &s
 }
 
 /// Pictures read from files in the background, then drawn: path → when it changed.
+/// Once on the graphics card, a picture's pixels leave the memory; the pictures
+/// not seen for a while leave the card too, past PICTURES_KEPT.
 #[derive(Default)]
 struct Pictures {
     decoded: Arc<Mutex<HashMap<String, (f64, u32, u32, Vec<u8>)>>>,
     asked: Arc<Mutex<HashSet<String>>>,
-    textures: HashMap<String, (f64, egui::TextureHandle)>,
+    textures: HashMap<String, (f64, egui::TextureHandle, Instant)>,
+}
+
+/// How many pictures stay on the graphics card at most.
+const PICTURES_KEPT: usize = 64;
+
+/// The longest side a picture keeps: more is never seen on the page, and a big
+/// render would hold four bytes a pixel for nothing.
+pub(super) const PICTURE_SIDE: u32 = 1024;
+
+/// Halved (each pixel the mean of four) until its longest side is PICTURE_SIDE or less.
+pub(super) fn shrunk(mut width: u32, mut height: u32, mut pixels: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    while width.max(height) > PICTURE_SIDE && width >= 2 && height >= 2 {
+        let (half_w, half_h) = (width / 2, height / 2);
+        let mut half = vec![0u8; (half_w * half_h * 4) as usize];
+        for y in 0..half_h {
+            for x in 0..half_w {
+                for c in 0..4 {
+                    let at = |dx: u32, dy: u32| pixels[(((y * 2 + dy) * width + x * 2 + dx) * 4 + c) as usize] as u32;
+                    half[((y * half_w + x) * 4 + c) as usize] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                }
+            }
+        }
+        (width, height, pixels) = (half_w, half_h, half);
+    }
+    (width, height, pixels)
 }
 
 impl Pictures {
     fn get(&mut self, ctx: &egui::Context, path: &str, updated: f64) -> Option<egui::TextureHandle> {
-        if let Some((at, texture)) = self.textures.get(path)
+        if let Some((at, texture, seen)) = self.textures.get_mut(path)
             && *at == updated {
+            *seen = Instant::now();
             return Some(texture.clone());
         }
-        let decoded = self.decoded.lock().unwrap().get(path).filter(|d| d.0 == updated).cloned();
+        let decoded = {
+            let mut decoded = self.decoded.lock().unwrap();
+            match decoded.get(path) {
+                Some(d) if d.0 == updated => decoded.remove(path),
+                _ => None,
+            }
+        };
         match decoded {
             Some((at, width, height, pixels)) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels);
+                drop(pixels);
                 let texture = ctx.load_texture(format!("art:{path}"), image, egui::TextureOptions::LINEAR);
-                self.textures.insert(path.to_owned(), (at, texture.clone()));
+                self.textures.insert(path.to_owned(), (at, texture.clone(), Instant::now()));
+                while self.textures.len() > PICTURES_KEPT {
+                    let Some(oldest) = self.textures.iter().min_by_key(|(_, (_, _, seen))| *seen).map(|(p, _)| p.clone()) else { break };
+                    // Read again from its file if it is wanted later.
+                    if let Some((at, _, _)) = self.textures.remove(&oldest) {
+                        self.asked.lock().unwrap().remove(&format!("{oldest}\u{1f}{at}"));
+                    }
+                }
                 Some(texture)
             }
             None => {
@@ -227,6 +307,7 @@ impl Pictures {
                     let (decoded, path, ctx) = (self.decoded.clone(), path.to_owned(), ctx.clone());
                     std::thread::spawn(move || {
                         if let Some((width, height, pixels)) = std::fs::read(&path).ok().and_then(|b| crate::blender::rgba(&b).ok()) {
+                            let (width, height, pixels) = shrunk(width, height, pixels);
                             decoded.lock().unwrap().insert(path, (updated, width, height, pixels));
                             ctx.request_repaint();
                         }
@@ -241,7 +322,7 @@ impl Pictures {
 impl Insights {
     /// What the Atelier answers about a project, read in the background; again once
     /// `fresh` seconds old. Nothing until the first answer.
-    fn get(&self, atelier: &Arc<Atelier>, ctx: &egui::Context, project: &str, what: &str, detail: &str, fresh: u64) -> Option<Reading> {
+    fn get(&self, atelier: &Arc<Atelier>, ctx: &egui::Context, project: &str, what: &str, detail: &str, fresh: u64) -> Option<Arc<Reading>> {
         let key = format!("{project}\u{1f}{what}\u{1f}{detail}");
         let known = self.read.lock().unwrap().get(&key).cloned();
         let stale = known.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= fresh);
@@ -250,7 +331,7 @@ impl Insights {
             let (project, what, detail) = (project.to_owned(), what.to_owned(), detail.to_owned());
             std::thread::spawn(move || {
                 let answer = atelier.insight(&project, &what, &detail).map_err(|p| p.to_string());
-                read.lock().unwrap().insert(key.clone(), (Instant::now(), answer));
+                read.lock().unwrap().insert(key.clone(), (Instant::now(), Arc::new(answer)));
                 asked.lock().unwrap().remove(&key);
                 ctx.request_repaint();
             });
@@ -575,8 +656,9 @@ impl App {
 
     fn commits_tab(&mut self, ui: &mut egui::Ui, name: &str) {
         let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "history", "", 20) else { return waiting(ui) };
-        let commits = match answer {
-            Ok(list) => list.as_array().cloned().unwrap_or_default(),
+        let none = Vec::new();
+        let commits = match answer.as_ref() {
+            Ok(list) => list.as_array().unwrap_or(&none),
             Err(_) => {
                 ui.label(RichText::new("Ce projet n'est pas sous git : il n'a pas d'historique.").color(theme::WEAK()));
                 return;
@@ -670,7 +752,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(body).size(12.5).color(theme::TEXT())).wrap());
                     ui.add_space(6.0);
                 }
-                match self.insights.get(&self.atelier, ui.ctx(), name, "commit", &hash, 3600) {
+                match self.insights.get(&self.atelier, ui.ctx(), name, "commit", &hash, 3600).as_deref() {
                     None => {
                         ui.spinner();
                     }
@@ -702,7 +784,8 @@ impl App {
 
     fn docs_tab(&mut self, ui: &mut egui::Ui, name: &str) {
         let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "docs", "", 30) else { return waiting(ui) };
-        let notes = answer.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let none = Vec::new();
+        let notes = answer.as_ref().as_ref().ok().and_then(|v| v.as_array()).unwrap_or(&none);
         if notes.is_empty() {
             ui.label(RichText::new("Aucune note : les fichiers .md à la racine du projet et dans docs/ apparaîtront ici.").color(theme::WEAK()));
             return;
@@ -769,7 +852,7 @@ impl App {
                 });
             });
             egui::ScrollArea::vertical().id_salt(("note", &place)).auto_shrink([false, false]).show(ui, |ui| {
-                match self.insights.get(&self.atelier, ui.ctx(), name, "doc", &place, 10) {
+                match self.insights.get(&self.atelier, ui.ctx(), name, "doc", &place, 10).as_deref() {
                     None => {
                         ui.spinner();
                     }
@@ -786,7 +869,7 @@ impl App {
 
     fn metrics_tab(&mut self, ui: &mut egui::Ui, name: &str) {
         let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "metrics", "", 60) else { return waiting(ui) };
-        let Ok(numbers) = answer else { return };
+        let Ok(numbers) = answer.as_ref() else { return };
         let number = |key: &str| numbers[key].as_u64().unwrap_or(0);
         let width = ui.available_width();
         let columns = ((width + 10.0) / 200.0).floor().clamp(2.0, 4.0);
@@ -863,7 +946,7 @@ impl App {
 
     fn map_tab(&mut self, ui: &mut egui::Ui, name: &str) {
         let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "map", "", 60) else { return waiting(ui) };
-        let map = match answer {
+        let map = match answer.as_ref() {
             Ok(map) => map,
             Err(_) => {
                 ui.label(RichText::new("Pas de carte : ce projet n'a pas de default.project.json (Rojo).").color(theme::WEAK()));
@@ -882,8 +965,12 @@ impl App {
                     self.insights.map.zoom = *zoom;
                 }
             }
+            if self.probe.is_some() && let Ok(wanted) = std::env::var("ATELIER_PROBE_MAP_SEARCH") {
+                self.insights.map.search = wanted;
+            }
         }
-        let nodes = map["nodes"].as_array().cloned().unwrap_or_default();
+        let none = Vec::new();
+        let nodes = map["nodes"].as_array().unwrap_or(&none);
         let edges: Vec<(usize, usize)> = map["edges"].as_array().into_iter().flatten()
             .filter_map(|e| Some((e[0].as_u64()? as usize, e[1].as_u64()? as usize))).filter(|(a, b)| *a < nodes.len() && *b < nodes.len()).collect();
         let mut services: Vec<String> = nodes.iter().map(|n| n["service"].as_str().unwrap_or("").to_owned()).collect();
@@ -1040,6 +1127,7 @@ impl App {
                 painter.add(egui::Shape::convex_polygon(vec![tip, tip - way * 7.0 + side, tip - way * 7.0 - side], colour, egui::Stroke::NONE));
             }
         }
+        let halo = halo_texture(ui.ctx());
         // The farthest first, so the nearest cover them.
         let mut order: Vec<usize> = (0..nodes.len()).collect();
         order.sort_by(|a, b| spots[*a].1.total_cmp(&spots[*b].1));
@@ -1051,15 +1139,16 @@ impl App {
                 continue;
             }
             let found = !wanted.is_empty() && node["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted);
-            let dim = (focus.is_some() && focus != Some(at) && !near.contains(&at)) || (!wanted.is_empty() && !found && focus.is_none());
-            let light = if dim { 0.25 } else { fog(spots[at].1) };
+            // A script found by the search is never dimmed, even beside the one looked at.
+            let dim = focus.is_some() && focus != Some(at) && !near.contains(&at) && !found;
+            let shine = search_shine(!wanted.is_empty(), found);
+            let light = if dim { 0.25 } else { fog(spots[at].1) } * shine;
             let colour = colour_of(node).gamma_multiply(light);
             let size = radius(at);
             // A soft glow round each point, brighter round the one looked at.
-            let glow = if Some(at) == focus || found || view.held.contains(&at) { 1.6 } else { 1.0 };
-            for (wide, strength) in [(3.0, 0.035), (2.2, 0.06), (1.55, 0.11)] {
-                painter.circle_filled(place, size * wide, neon(colour, strength * glow));
-            }
+            let glow = if Some(at) == focus || view.held.contains(&at) { 1.6 } else { 1.0 } * shine;
+            painter.image(halo, egui::Rect::from_center_size(place, vec2(size * 6.0, size * 6.0)),
+                          egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), neon(colour, 0.36 * glow));
             script_point(&painter, place, size, kind_of(node), colour);
             if size >= 9.0 {
                 // Big enough, it shows its symbol, dark on its light.
@@ -1165,7 +1254,8 @@ impl App {
         ui.label(RichText::new(format!("{what} Rangé dans art/{kind} du projet.")).size(12.0).color(theme::WEAK()));
         ui.add_space(8.0);
         let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "art", kind, 5) else { return waiting(ui) };
-        let pieces = answer.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let none = Vec::new();
+        let pieces = answer.as_ref().as_ref().ok().and_then(|v| v.as_array()).unwrap_or(&none);
         if pieces.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
@@ -1300,6 +1390,42 @@ mod tests {
         assert_eq!(day_title(951_825_600.0, 0.0), "mardi 29 février 2000");
         assert_eq!(thousands(1234567), "1\u{202f}234\u{202f}567");
         assert_eq!(thousands(12), "12");
+    }
+
+    #[test]
+    fn a_big_picture_is_shrunk_by_halves_and_a_small_one_kept_as_it_is() {
+        let small = vec![7u8; 4 * 300 * 200];
+        assert_eq!(shrunk(300, 200, small.clone()), (300, 200, small));
+        let (width, height) = (4096u32, 2050u32);
+        let pixels: Vec<u8> = (0..width * height).flat_map(|i| if (i % width) % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+        let (w, h, out) = shrunk(width, height, pixels);
+        assert_eq!((w, h), (1024, 512), "halved twice: the longest side is no more than {PICTURE_SIDE}");
+        assert_eq!(out.len(), (w * h * 4) as usize);
+        // Red and blue side by side become their mean.
+        assert_eq!(&out[0..4], &[128, 0, 128, 255]);
+        assert!(out.chunks(4).all(|p| p == [128, 0, 128, 255]));
+        let (w, h, _) = shrunk(1025, 1, vec![0; 1025 * 4]);
+        assert_eq!((w, h), (1025, 1), "a line one pixel high cannot be halved");
+    }
+
+    #[test]
+    fn a_glow_fades_from_its_middle_to_nothing_at_its_edge() {
+        assert_eq!(halo_at(0.0), 1.0);
+        assert_eq!(halo_at(1.0), 0.0, "no edge to see");
+        let mut before = 1.0;
+        for step in 1..=20 {
+            let now = halo_at(step as f32 / 20.0);
+            assert!(now < before, "always fading: {now} after {before}");
+            before = now;
+        }
+    }
+
+    #[test]
+    fn a_search_lights_what_it_finds_a_tenth_more_and_the_rest_a_tenth_less() {
+        assert_eq!(search_shine(false, false), 1.0);
+        assert_eq!(search_shine(false, true), 1.0, "no search, no difference");
+        assert_eq!(search_shine(true, true), 1.1);
+        assert_eq!(search_shine(true, false), 0.9);
     }
 
     #[test]
