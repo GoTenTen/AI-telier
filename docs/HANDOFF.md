@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (306 tests au 2026-11-20, plus 8 « vrais » essais
+- `cargo test` doit passer (308 tests au 2026-11-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -256,6 +256,14 @@ joueur validait chaque jour des dizaines de commandes.
   son agent s'est arrêté avec l'app, elle ne peut plus être lancée, et une
   même commande redemandée est une nouvelle question. Sonde :
   `ATELIER_PROBE_OPEN=requests`.
+- Carte du code en 3D : `insights::layout` place les points dans l'espace
+  (x, y, z dans -1..1). On la tourne en glissant dans le vide (`turned`,
+  `unturned`, perspective `nearness`), on se déplace au clic droit glissé.
+  Un point glissé est porté ; avec Maj, tout son dossier ; avec Ctrl, toute
+  sa couleur. Ces déplacements ne sont pas gardés (`MapView::moved`,
+  « Remettre les points »). Les points brillent : halos additifs en thème
+  sombre, plus pâles au loin. Rien ne bouge seul, donc rien n'est redessiné
+  sans geste. Sonde : `ATELIER_PROBE_TURN="0.9,0.35"`.
 - Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
   retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
   et plus du tout quand la fenêtre n'est pas devant ou est réduite

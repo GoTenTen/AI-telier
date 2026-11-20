@@ -278,9 +278,10 @@ pub fn code_map(folder: &Path) -> Result<Value, String> {
         }
     }
     let spots = layout(nodes.len(), &edges, &nodes.iter().map(|n| n["group"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>());
-    for (node, (x, y)) in nodes.iter_mut().zip(spots) {
+    for (node, [x, y, z]) in nodes.iter_mut().zip(spots) {
         node["x"] = json!(x);
         node["y"] = json!(y);
+        node["z"] = json!(z);
     }
     Ok(json!({"nodes": nodes, "edges": edges.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
               "places": places.iter().map(|(place, path)| json!({"place": place, "path": path})).collect::<Vec<_>>()}))
@@ -349,63 +350,72 @@ pub fn required_names(text: &str) -> Vec<String> {
     names
 }
 
-/// Where each point sits, in -1..1: those that require each other close, all others
-/// apart, each group starting on its own side. The same input always gives the same map.
-pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<(f32, f32)> {
+/// Where each point sits in space, in -1..1 on each side: those that require each
+/// other close, all others apart, each group starting on its own side. The same
+/// input always gives the same map. Seen from the front (z towards the viewer),
+/// it reads as the flat map did; it can be turned to see what hides behind.
+pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<[f32; 3]> {
     if count == 0 {
         return Vec::new();
     }
     let mut names: Vec<&String> = groups.iter().collect();
     names.sort();
     names.dedup();
-    let mut spots: Vec<(f32, f32)> = (0..count).map(|i| {
+    let mut spots: Vec<[f32; 3]> = (0..count).map(|i| {
         let side = names.iter().position(|g| *g == &groups[i]).unwrap_or(0) as f32 / names.len() as f32 * std::f32::consts::TAU;
         let spread = (i as f32 * 2.399_963).sin_cos(); // the golden angle: no two on the same spot
-        (side.cos() * 0.6 + spread.0 * 0.25, side.sin() * 0.6 + spread.1 * 0.25)
+        let deep = (i as f32 * 0.618_034).fract() * 2.0 - 1.0;
+        [side.cos() * 0.6 + spread.0 * 0.25, side.sin() * 0.6 + spread.1 * 0.25, deep * 0.3]
     }).collect();
-    let ideal = (1.0 / count as f32).sqrt() * 1.8;
+    let ideal = (1.0 / count as f32).cbrt() * 1.5;
     let mut heat = 0.12;
+    let apart = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let length = |d: [f32; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     for _ in 0..300 {
-        let mut push = vec![(0.0f32, 0.0f32); count];
+        let mut push = vec![[0.0f32; 3]; count];
         for a in 0..count {
             for b in a + 1..count {
-                let (dx, dy) = (spots[a].0 - spots[b].0, spots[a].1 - spots[b].1);
-                let far = (dx * dx + dy * dy).sqrt().max(0.002);
+                let d = apart(spots[a], spots[b]);
+                let far = length(d).max(0.002);
                 let force = ideal * ideal / far;
-                let (fx, fy) = (dx / far * force, dy / far * force);
-                push[a].0 += fx;
-                push[a].1 += fy;
-                push[b].0 -= fx;
-                push[b].1 -= fy;
+                for k in 0..3 {
+                    push[a][k] += d[k] / far * force;
+                    push[b][k] -= d[k] / far * force;
+                }
             }
         }
         for &(a, b) in edges {
-            let (dx, dy) = (spots[a].0 - spots[b].0, spots[a].1 - spots[b].1);
-            let far = (dx * dx + dy * dy).sqrt().max(0.002);
+            let d = apart(spots[a], spots[b]);
+            let far = length(d).max(0.002);
             let force = far * far / ideal;
-            let (fx, fy) = (dx / far * force, dy / far * force);
-            push[a].0 -= fx;
-            push[a].1 -= fy;
-            push[b].0 += fx;
-            push[b].1 += fy;
+            for k in 0..3 {
+                push[a][k] -= d[k] / far * force;
+                push[b][k] += d[k] / far * force;
+            }
         }
-        for (spot, (px, py)) in spots.iter_mut().zip(push) {
+        for (spot, push) in spots.iter_mut().zip(push) {
             // A pull to the middle keeps the lone ones in sight.
-            let (px, py) = (px - spot.0 * 0.6, py - spot.1 * 0.6);
-            let strength = (px * px + py * py).sqrt().max(1e-6);
+            let pull = [push[0] - spot[0] * 0.6, push[1] - spot[1] * 0.6, push[2] - spot[2] * 0.6];
+            let strength = length(pull).max(1e-6);
             let step = strength.min(heat);
-            spot.0 += px / strength * step;
-            spot.1 += py / strength * step;
+            for k in 0..3 {
+                spot[k] += pull[k] / strength * step;
+            }
         }
         heat *= 0.985;
     }
     // Fitted to -1..1 by the most of them: a few loners far out sit on the edge
     // rather than squeezing all the others into the middle.
-    let middle = (spots.iter().map(|s| s.0).sum::<f32>() / count as f32, spots.iter().map(|s| s.1).sum::<f32>() / count as f32);
-    let mut reaches: Vec<f32> = spots.iter().map(|s| (s.0 - middle.0).abs().max((s.1 - middle.1).abs())).collect();
+    let mut middle = [0.0f32; 3];
+    for spot in &spots {
+        for k in 0..3 {
+            middle[k] += spot[k] / count as f32;
+        }
+    }
+    let mut reaches: Vec<f32> = spots.iter().map(|s| (0..3).map(|k| (s[k] - middle[k]).abs()).fold(0.0, f32::max)).collect();
     reaches.sort_by(f32::total_cmp);
     let reach = reaches[((count as f32 * 0.92) as usize).min(count - 1)].max(1e-6);
-    spots.into_iter().map(|(x, y)| (((x - middle.0) / reach).clamp(-1.0, 1.0), ((y - middle.1) / reach).clamp(-1.0, 1.0))).collect()
+    spots.into_iter().map(|s| [0, 1, 2].map(|k| ((s[k] - middle[k]) / reach).clamp(-1.0, 1.0))).collect()
 }
 
 // --- Art ---------------------------------------------------------------------
@@ -584,8 +594,9 @@ mod tests {
         wanted.sort();
         assert_eq!(edges, wanted, "a require to nothing known draws nothing");
         for node in nodes {
-            let (x, y) = (node["x"].as_f64().unwrap(), node["y"].as_f64().unwrap());
-            assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+            for side in ["x", "y", "z"] {
+                assert!((-1.0..=1.0).contains(&node[side].as_f64().unwrap()), "{node}");
+            }
         }
         assert!(code_map(&scratch("notrojo")).is_err());
         let _ = fs::remove_dir_all(&place);
@@ -597,7 +608,7 @@ mod tests {
         let edges: Vec<(usize, usize)> = (1..15).map(|i| (0, i)).collect();
         let one = layout(30, &edges, &groups);
         assert_eq!(one, layout(30, &edges, &groups), "the same map every time");
-        let far = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let far = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         for a in 0..30 {
             for b in a + 1..30 {
                 assert!(far(one[a], one[b]) > 0.01, "{a} and {b} on top of each other");
@@ -606,6 +617,9 @@ mod tests {
         let linked: f32 = (1..15).map(|i| far(one[0], one[i])).sum::<f32>() / 14.0;
         let apart: f32 = (15..30).map(|i| far(one[0], one[i])).sum::<f32>() / 15.0;
         assert!(linked < apart, "linked {linked} should be closer than the others {apart}");
+        let depth: Vec<f32> = one.iter().map(|s| s[2]).collect();
+        let (low, high) = depth.iter().fold((f32::MAX, f32::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
+        assert!(high - low > 0.5, "the points spread in depth too, to be seen turning: {low}..{high}");
         assert!(layout(0, &[], &[]).is_empty());
         assert_eq!(layout(1, &[], &["a".into()]).len(), 1);
     }

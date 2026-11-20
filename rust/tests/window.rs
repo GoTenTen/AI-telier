@@ -2683,3 +2683,109 @@ fn the_requests_of_before_a_restart_are_still_listed() {
     assert!(window.query_by_label("Autoriser une fois").is_none(), "nothing to answer any more");
     again.shutdown();
 }
+
+fn tap(window: &mut Harness<'_, App>, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    window.event(egui::Event::PointerMoved(at));
+    window.step();
+    window.event(button(true));
+    window.step();
+    window.event(button(false));
+    frames(window);
+}
+
+/// A drag with keys held down (Maj, Ctrl), as the player does it.
+fn drag_holding(window: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2, modifiers: egui::Modifiers) {
+    window.input_mut().modifiers = modifiers;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    window.event(egui::Event::PointerMoved(from));
+    window.step();
+    window.event(button(from, true));
+    window.step();
+    for part in [0.1, 0.5, 0.9, 1.0] {
+        window.event(egui::Event::PointerMoved(from + (to - from) * part));
+        window.step();
+    }
+    window.event(button(to, false));
+    window.step();
+    window.input_mut().modifiers = egui::Modifiers::NONE;
+    frames(window);
+}
+
+/// The points of the map can be carried by hand, one or a whole folder, and put
+/// back; the map turns round under the pointer and comes back with Recentrer.
+#[test]
+fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
+    let _guard = one_at_a_time();
+    let world = World::roblox();
+    fs::write(world.repo.join("default.project.json"), r#"{"name": "Demo", "tree": {"$className": "DataModel",
+        "ReplicatedStorage": {"Shared": {"$path": "src/shared"}}, "ServerScriptService": {"Server": {"$path": "src/server"}}}}"#).unwrap();
+    fs::create_dir_all(world.repo.join("src/shared")).unwrap();
+    fs::create_dir_all(world.repo.join("src/server")).unwrap();
+    fs::write(world.repo.join("src/shared/Arena.luau"), "return {}\n").unwrap();
+    fs::write(world.repo.join("src/shared/Combat.luau"), "local Arena = require(script.Parent.Arena)\nreturn {}\n").unwrap();
+    fs::write(world.repo.join("src/server/Main.server.luau"), "local Arena = require(ReplicatedStorage.Shared.Arena)\nlocal Combat = require(ReplicatedStorage.Shared.Combat)\n").unwrap();
+    let map = atelier::insights::code_map(&world.repo).unwrap();
+
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    wait_for(&mut window, "the cards", |w| w.query_by_label("Ouvrir le projet Demo").is_some());
+    click(&mut window, "Ouvrir le projet Demo");
+    click(&mut window, "Carte du code");
+    wait_for(&mut window, "the map", |w| w.query_by_label("Carte du code : 3 scripts").is_some());
+    let rect = window.get_by_label("Carte du code : 3 scripts").rect();
+    // Where each script is drawn, unturned: as the map lays it out, nearer ones bigger.
+    let spot = |name: &str| {
+        let node = map["nodes"].as_array().unwrap().iter().find(|n| n["name"] == name).unwrap();
+        let [x, y, z] = ["x", "y", "z"].map(|side| node[side].as_f64().unwrap() as f32);
+        let near = 3.5 / (3.5 - z).max(0.8);
+        rect.center() + egui::vec2(x, y) * rect.width().min(rect.height()) / 2.0 * 0.82 * near
+    };
+    let empty = rect.left_top() + egui::vec2(30.0, 30.0);
+    let card = |w: &Harness<'_, App>, name: &str| w.query_by_label(name).is_some() && w.query_by_label("Ouvrir le fichier").is_some();
+    let (arena, combat, main) = (spot("Arena"), spot("Combat"), spot("Main"));
+    for (name, at) in [("Arena", arena), ("Combat", combat), ("Main", main)] {
+        tap(&mut window, at);
+        assert!(card(&window, name), "{name} is drawn where the map says, at {at:?}");
+        tap(&mut window, empty);
+        assert!(window.query_by_label("Ouvrir le fichier").is_none(), "a tap on nothing closes the card");
+    }
+    assert!(window.query_by_label("Remettre les points").is_none(), "nothing moved yet");
+
+    // One point carried: it is where it was put, and only it.
+    let step = egui::vec2(-90.0, 70.0);
+    drag_holding(&mut window, arena, arena + step, egui::Modifiers::NONE);
+    assert!(window.query_by_label("Ouvrir le fichier").is_none(), "carrying is no click");
+    tap(&mut window, arena + step);
+    assert!(card(&window, "Arena"), "Arena where it was put");
+    tap(&mut window, empty);
+    tap(&mut window, combat);
+    assert!(card(&window, "Combat"), "the others stay");
+    tap(&mut window, empty);
+    click(&mut window, "Remettre les points");
+    assert!(window.query_by_label("Remettre les points").is_none());
+    tap(&mut window, arena);
+    assert!(card(&window, "Arena"), "back where the map put it");
+    tap(&mut window, empty);
+
+    // With Maj, its whole folder comes along; the server script stays.
+    drag_holding(&mut window, arena, arena + step, egui::Modifiers::SHIFT);
+    for (name, at) in [("Arena", arena + step), ("Combat", combat + step), ("Main", main)] {
+        tap(&mut window, at);
+        assert!(card(&window, name), "{name} at {at:?}");
+        tap(&mut window, empty);
+    }
+    click(&mut window, "Remettre les points");
+
+    // Dragged on nothing, the map turns: Main is no longer where it was, and
+    // Recentrer brings it back.
+    drag_holding(&mut window, empty, empty + egui::vec2(160.0, 60.0), egui::Modifiers::NONE);
+    tap(&mut window, main);
+    assert!(!card(&window, "Main"), "turned, the map moved under the pointer");
+    tap(&mut window, empty);
+    click(&mut window, "Recentrer");
+    tap(&mut window, main);
+    assert!(card(&window, "Main"), "Recentrer turns it back");
+    world.atelier.shutdown();
+}

@@ -81,8 +81,46 @@ struct MapView {
     project: String,
     offset: egui::Vec2,
     zoom: f32,
+    /// How far the map is turned round, left and right, then up and down.
+    turn: f32,
+    tilt: f32,
     chosen: Option<usize>,
     search: String,
+    /// Points the player put elsewhere, by hand: for this time only.
+    moved: HashMap<usize, [f32; 3]>,
+    /// The points being carried, while the pointer is down.
+    held: Vec<usize>,
+}
+
+/// How far the eye stands from the middle of the map: nearer points look bigger.
+const EYE: f32 = 3.5;
+
+/// A point of the map once turned: x to the right, y down, z towards the viewer.
+pub(super) fn turned(p: [f32; 3], turn: f32, tilt: f32) -> [f32; 3] {
+    let (s, c) = turn.sin_cos();
+    let (x, z) = (p[0] * c + p[2] * s, -p[0] * s + p[2] * c);
+    let (s, c) = tilt.sin_cos();
+    [x, p[1] * c - z * s, p[1] * s + z * c]
+}
+
+/// The other way round: a move seen on the screen, back into the map.
+pub(super) fn unturned(p: [f32; 3], turn: f32, tilt: f32) -> [f32; 3] {
+    let (s, c) = tilt.sin_cos();
+    let (y, z) = (p[1] * c + p[2] * s, -p[1] * s + p[2] * c);
+    let (s, c) = turn.sin_cos();
+    [p[0] * c - z * s, y, p[0] * s + z * c]
+}
+
+/// How much bigger a point at this depth looks.
+pub(super) fn nearness(depth: f32) -> f32 {
+    EYE / (EYE - depth).max(0.8)
+}
+
+/// A light that adds to what is under it, as neon does on a dark wall; on a
+/// light theme, a plain see-through colour.
+fn neon(colour: Color32, strength: f32) -> Color32 {
+    let lit = colour.gamma_multiply(strength);
+    if theme::is_light() { lit } else { Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0) }
 }
 
 /// Pictures read from files in the background, then drawn: path → when it changed.
@@ -758,6 +796,13 @@ impl App {
         };
         if self.insights.map.project != name {
             self.insights.map = MapView { project: name.to_owned(), zoom: 1.0, ..Default::default() };
+            // A probe can show the map turned: ATELIER_PROBE_TURN="turn,tilt".
+            if self.probe.is_some() && let Ok(angles) = std::env::var("ATELIER_PROBE_TURN") {
+                let angles: Vec<f32> = angles.split(',').filter_map(|a| a.trim().parse().ok()).collect();
+                if let [turn, tilt] = angles[..] {
+                    (self.insights.map.turn, self.insights.map.tilt) = (turn, tilt);
+                }
+            }
         }
         let nodes = map["nodes"].as_array().cloned().unwrap_or_default();
         let edges: Vec<(usize, usize)> = map["edges"].as_array().into_iter().flatten()
@@ -785,8 +830,11 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Recentrer").clicked() {
-                    self.insights.map.offset = egui::Vec2::ZERO;
-                    self.insights.map.zoom = 1.0;
+                    let view = &mut self.insights.map;
+                    (view.offset, view.zoom, view.turn, view.tilt) = (egui::Vec2::ZERO, 1.0, 0.0, 0.0);
+                }
+                if !self.insights.map.moved.is_empty() && ui.small_button("Remettre les points").clicked() {
+                    self.insights.map.moved.clear();
                 }
                 let field = ui.add(egui::TextEdit::singleline(&mut self.insights.map.search).hint_text("Chercher un script").desired_width(180.0));
                 if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -800,12 +848,57 @@ impl App {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("Carte du code : {} scripts", nodes.len())));
         let view = &mut self.insights.map;
-        if response.dragged() {
-            view.offset += response.drag_delta();
+        view.moved.retain(|at, _| *at < nodes.len());
+        let place_of = |view: &MapView, at: usize| view.moved.get(&at).copied().unwrap_or_else(|| {
+            let node = &nodes[at];
+            ["x", "y", "z"].map(|side| node[side].as_f64().unwrap_or(0.0) as f32)
+        });
+        let scale = rect.width().min(rect.height()) / 2.0 * 0.82 * view.zoom;
+        // Each point on the screen: where, how deep, how much nearer it looks.
+        let project = |view: &MapView| -> Vec<(egui::Pos2, f32, f32)> {
+            (0..nodes.len()).map(|at| {
+                let p = turned(place_of(view, at), view.turn, view.tilt);
+                let near = nearness(p[2]);
+                (rect.center() + view.offset + vec2(p[0], p[1]) * scale * near, p[2], near)
+            }).collect()
+        };
+        let radius = |at: usize, near: f32, zoom: f32| (3.0 + (nodes[at]["lines"].as_f64().unwrap_or(0.0) as f32).sqrt() / 4.0).clamp(3.0, 13.0) * zoom.sqrt() * near;
+        let zoom = view.zoom;
+        let under = |spots: &[(egui::Pos2, f32, f32)], p: egui::Pos2| (0..nodes.len()).filter(|at| spots[*at].0.distance(p) <= radius(*at, spots[*at].2, zoom) + 4.0)
+            .min_by(|a, b| spots[*a].0.distance(p).total_cmp(&spots[*b].0.distance(p)));
+        let spots = project(view);
+        // Pressed on a point, it is carried; with Maj, its whole folder; with Ctrl, all of its colour.
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let (origin, modifiers) = ui.input(|i| (i.pointer.press_origin(), i.modifiers));
+            view.held = match origin.and_then(|p| under(&spots, p)) {
+                Some(at) if modifiers.shift => (0..nodes.len()).filter(|o| nodes[*o]["group"] == nodes[at]["group"]).collect(),
+                Some(at) if modifiers.command => (0..nodes.len()).filter(|o| nodes[*o]["service"] == nodes[at]["service"]).collect(),
+                Some(at) => vec![at],
+                None => Vec::new(),
+            };
+        }
+        let delta = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) && delta != egui::Vec2::ZERO {
+            if view.held.is_empty() {
+                view.turn += delta.x * 0.008;
+                view.tilt = (view.tilt + delta.y * 0.008).clamp(-1.4, 1.4);
+            } else {
+                for at in view.held.clone() {
+                    let near = spots[at].2;
+                    let step = unturned([delta.x / (scale * near), delta.y / (scale * near), 0.0], view.turn, view.tilt);
+                    let was = place_of(view, at);
+                    view.moved.insert(at, [was[0] + step[0], was[1] + step[1], was[2] + step[2]]);
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
+            view.offset += delta;
+        }
+        if response.drag_stopped() {
+            view.held.clear();
         }
         if response.double_clicked() {
-            view.offset = egui::Vec2::ZERO;
-            view.zoom = 1.0;
+            (view.offset, view.zoom, view.turn, view.tilt) = (egui::Vec2::ZERO, 1.0, 0.0, 0.0);
         }
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -820,27 +913,33 @@ impl App {
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
-        let scale = rect.width().min(rect.height()) / 2.0 * 0.88 * view.zoom;
-        let spot = |node: &Value| rect.center() + view.offset + vec2(node["x"].as_f64().unwrap_or(0.0) as f32 * scale * rect.width() / rect.width().min(rect.height()) * 0.95,
-                                                                     node["y"].as_f64().unwrap_or(0.0) as f32 * scale);
-        let radius = |at: usize| (3.0 + (nodes[at]["lines"].as_f64().unwrap_or(0.0) as f32).sqrt() / 4.0).clamp(3.0, 13.0) * view.zoom.sqrt();
+        let scale = rect.width().min(rect.height()) / 2.0 * 0.82 * view.zoom;
+        let spots: Vec<(egui::Pos2, f32, f32)> = (0..nodes.len()).map(|at| {
+            let p = turned(place_of(view, at), view.turn, view.tilt);
+            let near = nearness(p[2]);
+            (rect.center() + view.offset + vec2(p[0], p[1]) * scale * near, p[2], near)
+        }).collect();
+        let zoom = view.zoom;
+        let radius = |at: usize| radius(at, spots[at].2, zoom);
         let pointer = response.hover_pos();
-        let hovered = pointer.and_then(|p| (0..nodes.len()).filter(|at| spot(&nodes[*at]).distance(p) <= radius(*at) + 4.0)
-            .min_by(|a, b| spot(&nodes[*a]).distance(p).total_cmp(&spot(&nodes[*b]).distance(p))));
+        let hovered = if view.held.is_empty() { pointer.and_then(|p| under(&spots, p)) } else { view.held.first().copied() };
         if response.clicked() {
             view.chosen = hovered;
         }
         let focus = hovered.or(view.chosen);
         let near: HashSet<usize> = focus.map(|f| edges.iter().filter(|(a, b)| *a == f || *b == f).flat_map(|(a, b)| [*a, *b]).collect()).unwrap_or_default();
         let wanted = view.search.trim().to_lowercase();
+        // Far points fade into the dark, as in fog.
+        let fog = |depth: f32| (0.35 + 0.65 * ((depth + 1.6) / 3.2)).clamp(0.3, 1.0);
         let painter = ui.painter_at(rect);
         painter.rect(rect, 10.0, theme::DEEP(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         for (a, b) in &edges {
             let lit = focus.is_some_and(|f| f == *a || f == *b);
-            let colour = if lit { colour_of(&nodes[*a]).gamma_multiply(0.85) } else if focus.is_some() { theme::EDGE().gamma_multiply(0.35) } else { theme::WEAK().gamma_multiply(0.22) };
-            let (from, to) = (spot(&nodes[*a]), spot(&nodes[*b]));
+            let depth = fog((spots[*a].1 + spots[*b].1) / 2.0);
+            let colour = if lit { colour_of(&nodes[*a]).gamma_multiply(0.85) } else if focus.is_some() { theme::EDGE().gamma_multiply(0.35 * depth) } else { theme::WEAK().gamma_multiply(0.22 * depth) };
+            let (from, to) = (spots[*a].0, spots[*b].0);
             painter.line_segment([from, to], egui::Stroke::new(if lit { 1.6 } else { 0.8 }, colour));
-            if lit {
+            if lit && from.distance(to) > radius(*b) + 8.0 {
                 // An arrow head at the script that is used.
                 let way = (to - from).normalized();
                 let tip = to - way * (radius(*b) + 1.0);
@@ -848,17 +947,25 @@ impl App {
                 painter.add(egui::Shape::convex_polygon(vec![tip, tip - way * 7.0 + side, tip - way * 7.0 - side], colour, egui::Stroke::NONE));
             }
         }
-        for (at, node) in nodes.iter().enumerate() {
-            let place = spot(node);
-            if !rect.expand(20.0).contains(place) {
+        // The farthest first, so the nearest cover them.
+        let mut order: Vec<usize> = (0..nodes.len()).collect();
+        order.sort_by(|a, b| spots[*a].1.total_cmp(&spots[*b].1));
+        let mut names = Vec::new();
+        for &at in &order {
+            let node = &nodes[at];
+            let place = spots[at].0;
+            if !rect.expand(30.0).contains(place) {
                 continue;
             }
             let found = !wanted.is_empty() && node["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted);
             let dim = (focus.is_some() && focus != Some(at) && !near.contains(&at)) || (!wanted.is_empty() && !found && focus.is_none());
-            let colour = if dim { colour_of(node).gamma_multiply(0.25) } else { colour_of(node) };
+            let light = if dim { 0.25 } else { fog(spots[at].1) };
+            let colour = colour_of(node).gamma_multiply(light);
             let size = radius(at);
-            if Some(at) == focus || found {
-                painter.circle_filled(place, size + 5.0, colour.gamma_multiply(0.25));
+            // A soft glow round each point, brighter round the one looked at.
+            let glow = if Some(at) == focus || found || view.held.contains(&at) { 1.6 } else { 1.0 };
+            for (wide, strength) in [(3.0, 0.035), (2.2, 0.06), (1.55, 0.11)] {
+                painter.circle_filled(place, size * wide, neon(colour, strength * glow));
             }
             match node["kind"].as_str() {
                 // A script that runs on its own is a square; a module, a circle.
@@ -869,20 +976,35 @@ impl App {
                     painter.circle_filled(place, size, colour);
                 }
             }
+            // Its heart, near white: the neon tube itself.
+            if !dim {
+                painter.circle_filled(place, size * 0.4, neon(Color32::WHITE, 0.4 * light));
+            }
             let named = Some(at) == focus || near.contains(&at) || found || view.zoom >= 2.2 || (landmarks.contains(&at) && focus.is_none());
             if named && !(dim && focus.is_some()) {
-                let font = if Some(at) == focus { theme::bold(13.0) } else { egui::FontId::proportional(11.5) };
-                let galley = painter.layout_no_wrap(node["name"].as_str().unwrap_or("").to_owned(), font, theme::TEXT());
-                let at_text = place + vec2(size + 4.0, -galley.size().y / 2.0);
-                painter.rect_filled(egui::Rect::from_min_size(at_text - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0)), 4.0, theme::DEEP().gamma_multiply(0.85));
-                painter.galley(at_text, galley, theme::TEXT());
+                names.push((at, place, size));
             }
         }
+        // The names over all the points, so none hides behind one nearer.
+        for (at, place, size) in names {
+            let font = if Some(at) == focus { theme::bold(13.0) } else { egui::FontId::proportional(11.5) };
+            let galley = painter.layout_no_wrap(nodes[at]["name"].as_str().unwrap_or("").to_owned(), font, theme::TEXT());
+            let at_text = place + vec2(size + 4.0, -galley.size().y / 2.0);
+            painter.rect_filled(egui::Rect::from_min_size(at_text - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0)), 4.0, theme::DEEP().gamma_multiply(0.85));
+            painter.galley(at_text, galley, theme::TEXT());
+        }
+        if view.held.len() > 1 {
+            // What is carried, when it is more than one point.
+            let first = &nodes[view.held[0]];
+            let what = if ui.input(|i| i.modifiers.command) { first["service"].as_str().unwrap_or("") } else { first["group"].as_str().unwrap_or("") };
+            painter.text(rect.left_top() + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("{what} · {} scripts", view.held.len()),
+                         theme::bold(12.5), theme::TEXT());
+        }
         painter.text(rect.left_bottom() + vec2(12.0, -10.0), egui::Align2::LEFT_BOTTOM,
-                     "Glisse pour te déplacer · molette pour zoomer · clic sur un point pour le détail · carré = script lancé, rond = module",
+                     "Glisse pour tourner · clic droit glissé pour te déplacer · molette pour zoomer · glisse un point pour le bouger, avec Maj tout son dossier, avec Ctrl toute sa couleur",
                      egui::FontId::proportional(11.0), theme::WEAK());
         if hovered.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.ctx().set_cursor_icon(if view.held.is_empty() { egui::CursorIcon::Grab } else { egui::CursorIcon::Grabbing });
         }
         // The chosen script's card, over the map's corner.
         let Some(chosen) = view.chosen.filter(|c| *c < nodes.len()) else { return };
@@ -1086,6 +1208,26 @@ mod tests {
         assert_eq!(day_title(951_825_600.0, 0.0), "mardi 29 février 2000");
         assert_eq!(thousands(1234567), "1\u{202f}234\u{202f}567");
         assert_eq!(thousands(12), "12");
+    }
+
+    #[test]
+    fn the_map_turns_and_turns_back_and_near_points_look_bigger() {
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+        let p = [0.3, -0.7, 0.5];
+        assert!(close(turned(p, 0.0, 0.0), p), "unturned, the map is as laid out");
+        for (turn, tilt) in [(0.4, 0.0), (0.0, -1.2), (2.5, 0.9), (-6.0, 1.4)] {
+            assert!(close(unturned(turned(p, turn, tilt), turn, tilt), p), "{turn} {tilt}");
+            let length = |q: [f32; 3]| (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+            assert!((length(turned(p, turn, tilt)) - length(p)).abs() < 1e-5, "turning keeps sizes");
+        }
+        // A quarter turn brings the right side to the front.
+        assert!(close(turned([1.0, 0.0, 0.0], std::f32::consts::FRAC_PI_2, 0.0), [0.0, 0.0, -1.0]));
+        assert!(close(turned([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2, 0.0), [1.0, 0.0, 0.0]));
+        // Tilted forward, the top comes towards the viewer.
+        assert!(turned([0.0, -1.0, 0.0], 0.0, -0.5)[2] > 0.4);
+        assert_eq!(nearness(0.0), 1.0);
+        assert!(nearness(1.0) > 1.0 && nearness(-1.0) < 1.0);
+        assert!(nearness(50.0).is_finite() && nearness(50.0) <= EYE / 0.8, "a point pulled very near stays drawable");
     }
 
     #[test]
