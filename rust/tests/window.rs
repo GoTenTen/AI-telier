@@ -2652,3 +2652,34 @@ fn without_motion_the_aurora_asks_for_no_frames() {
     put_in_front(&mut window, true);
     assert_eq!(own_repaints(&window).len(), front.len() + 1, "the aurora is back with motion");
 }
+
+/// After a restart the requests are still there to read: one left waiting says it went unanswered.
+#[test]
+fn the_requests_of_before_a_restart_are_still_listed() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.shutdown();
+    let kept = json!([
+        {"id": "a", "title": "Fix the shop", "project": "Demo", "command": "make shop", "why": "", "status": "done", "asked": 1.0},
+        {"id": "b", "title": "Fix the shop", "project": "Demo", "command": "make check", "why": "", "status": "waiting", "asked": 2.0}
+    ]);
+    fs::write(world.atelier.paths.data.join("requests.json"), kept.to_string()).unwrap();
+    let again = Atelier::new(world.atelier.paths.clone(), atelier::atelier::Options { opencode: Some(vec![]), ..Default::default() });
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_ui_state(
+        |ui, app: &mut App| {
+            app.tick(ui.ctx());
+            app.draw(ui);
+        },
+        App::new(again.clone(), None),
+    );
+    frames(&mut window);
+    assert!(window.query_by_label_contains("demande(s) en attente du chef").is_none(), "nothing waits");
+    click(&mut window, "Paramètres");
+    click(&mut window, "Leurs demandes");
+    assert!(window.query_by_label("make shop").is_some() && window.query_by_label("make check").is_some());
+    assert!(window.query_by_label("Demo · faite").is_some());
+    assert!(window.query_by_label("Demo · sans suite").is_some());
+    assert!(window.query_by_label_contains("fermé avant la réponse").is_some());
+    assert!(window.query_by_label("Autoriser une fois").is_none(), "nothing to answer any more");
+    again.shutdown();
+}

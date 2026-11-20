@@ -511,6 +511,7 @@ impl Atelier {
         let opencode = options.opencode.unwrap_or_else(|| vec![config["opencode"].as_str().unwrap_or("").to_owned()]);
         let tasks = load_tasks(&paths);
         let free_sessions = load_free_sessions(&paths);
+        let requests = load_requests(&paths);
         for (name, text) in [("agent.md", AGENT_NOTES), ("luau.md", LUAU_NOTES)] {
             let folder = paths.data.join("notes");
             let _ = fs::create_dir_all(&folder);
@@ -550,7 +551,7 @@ impl Atelier {
                 usage_now: AtomicBool::new(false),
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
-                requests: Mutex::new(Vec::new()),
+                requests: Mutex::new(requests),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
                 logins: Mutex::new(HashMap::new()),
@@ -1903,12 +1904,15 @@ impl Atelier {
             if known["status"] == "done" || known["status"] == "refused" {
                 known["delivered"] = json!(true);
             }
-            return Ok(known.clone());
+            let known = known.clone();
+            self.save_requests(&requests);
+            return Ok(known);
         }
         let mut request = json!({"id": new_ident(), "task": ident, "title": task["title"], "project": task["project"], "command": command, "why": why,
                                  "status": "waiting", "asked": now()});
         self.tell_chief(&mut request);
         requests.push(request.clone());
+        self.save_requests(&requests);
         Ok(request)
     }
 
@@ -1923,7 +1927,15 @@ impl Atelier {
         if request["status"] == "done" || request["status"] == "refused" {
             request["delivered"] = json!(true);
         }
-        Ok(request.clone())
+        let request = request.clone();
+        self.save_requests(&requests);
+        Ok(request)
+    }
+
+    /// Kept on disk, the newest KEPT_REQUESTS, so the player reads them after a restart.
+    fn save_requests(&self, requests: &[Value]) {
+        let kept = &requests[requests.len().saturating_sub(KEPT_REQUESTS)..];
+        let _ = config::write(&self.paths.data.join("requests.json"), &Value::Array(kept.to_vec()));
     }
 
     /// The requests of this session, the newest first: for the player to read, and to allow some for good.
@@ -1951,20 +1963,26 @@ impl Atelier {
                 request["reason"] = json!(refusal);
             }
             request["status"] = json!("refused");
-            return Ok(request.clone());
+            let request = request.clone();
+            self.save_requests(&requests);
+            return Ok(request);
         }
         let me = self.clone();
         let folder = PathBuf::from(self.task(request["task"].as_str().unwrap_or(""))?["folder"].as_str().unwrap_or(""));
         request["status"] = json!("running");
         let view = request.clone();
+        self.save_requests(&requests);
         let ident = ident.to_owned();
         std::thread::spawn(move || {
             let (status, output) = run_request(&me.paths.data.join("requests"), &ident, &command, &folder);
-            if let Some(request) = me.requests.lock().unwrap().iter_mut().find(|r| r["id"] == ident.as_str()) {
+            let mut requests = me.requests.lock().unwrap();
+            if let Some(request) = requests.iter_mut().find(|r| r["id"] == ident.as_str()) {
                 request["status"] = json!("done");
                 request["exit"] = json!(status);
                 request["output"] = json!(output);
             }
+            me.save_requests(&requests);
+            drop(requests);
             me.wake();
         });
         Ok(view)
@@ -3155,6 +3173,35 @@ fn save_agent(paths: &Paths, agent: &Agent) {
         let _ = fs::create_dir_all(folder);
     }
     let _ = fs::write(path, view.to_string());
+}
+
+/// How many of the super agents' requests are kept from one opening to the next.
+pub const KEPT_REQUESTS: usize = 200;
+
+/// The requests of the last openings. Their agents stopped with the app: one
+/// still waiting, or still running, is left without an answer, and none goes
+/// back to an agent that asks the same again.
+fn load_requests(paths: &Paths) -> Vec<Value> {
+    let read: Vec<Value> = fs::read_to_string(paths.data.join("requests.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut kept: Vec<Value> = read.into_iter().filter(|r| r["id"].is_string() && r["command"].is_string()).collect();
+    kept.drain(..kept.len().saturating_sub(KEPT_REQUESTS));
+    for request in &mut kept {
+        let reason = match request["status"].as_str() {
+            Some("waiting") => Some("l'Ai-telier a été fermé avant la réponse"),
+            Some("running") => Some("l'Ai-telier a été fermé pendant qu'elle tournait"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            request["status"] = json!("lapsed");
+            request["reason"] = json!(reason);
+        }
+        request["delivered"] = json!(true);
+        request["told"] = json!(true);
+    }
+    kept
 }
 
 fn load_free_sessions(paths: &Paths) -> Vec<Value> {

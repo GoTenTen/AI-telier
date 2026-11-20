@@ -2204,3 +2204,65 @@ fn models_are_saved_in_the_project_listed_and_opened() {
     assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), fs::read_to_string(world.repo.join("art/3d/banc/banc.blend")).unwrap());
     world.atelier.hide_blender();
 }
+
+#[test]
+fn the_requests_are_kept_after_a_restart_and_none_still_waits() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let mission = a_mission(&world);
+    let task = mission["id"].as_str().unwrap();
+    let done = world.atelier.ask_chief(task, "echo kept", "to see").unwrap()["id"].as_str().unwrap().to_owned();
+    world.atelier.answer_request(&done, true, "fine").unwrap();
+    wait_request(&world, &done, "done");
+    let refused = world.atelier.ask_chief(task, "echo no", "because").unwrap()["id"].as_str().unwrap().to_owned();
+    world.atelier.answer_request(&refused, false, "out of scope").unwrap();
+    let waiting = world.atelier.ask_chief(task, "echo later", "soon").unwrap()["id"].as_str().unwrap().to_owned();
+    // One that was running when the app closed: the file says so.
+    let file = world.atelier.paths.data.join("requests.json");
+    let mut written: Vec<Value> = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written.len(), 3, "each one on disk as soon as it is asked");
+    written.push(json!({"id": "was-running", "task": task, "title": "x", "project": "Demo", "command": "make", "why": "", "status": "running", "asked": 1.0}));
+    // And nonsense, dropped.
+    written.push(json!({"status": "waiting"}));
+    fs::write(&file, serde_json::to_string(&written).unwrap()).unwrap();
+
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    let seen = again.recent_requests();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert_eq!(seen[0]["id"], "was-running", "the newest first");
+    let find = |id: &str| seen.iter().find(|r| r["id"] == id).unwrap().clone();
+    assert_eq!(find(&done)["status"], "done");
+    assert!(find(&done)["output"].as_str().unwrap().contains("kept"));
+    assert_eq!((&find(&refused)["status"], &find(&refused)["reason"]), (&json!("refused"), &json!("out of scope")));
+    assert_eq!(find(&waiting)["status"], "lapsed");
+    assert!(find(&waiting)["reason"].as_str().unwrap().contains("fermé avant la réponse"));
+    assert_eq!(find("was-running")["status"], "lapsed");
+    assert!(find("was-running")["reason"].as_str().unwrap().contains("pendant qu'elle tournait"));
+    assert!(again.waiting_requests().is_empty(), "nothing waits for agents that stopped");
+    assert_eq!(again.state()["requests"], 0);
+    assert!(again.answer_request(&waiting, true, "late").is_err(), "a lapsed one never runs");
+    // The same command asked again is a new question, not the old answer.
+    let asked = again.ask_chief(task, "echo kept", "again").unwrap();
+    assert_eq!(asked["status"], "waiting");
+    assert_ne!(asked["id"], done.as_str());
+    again.shutdown();
+}
+
+#[test]
+fn only_the_newest_requests_are_kept() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let file = world.atelier.paths.data.join("requests.json");
+    let many: Vec<Value> = (0..250).map(|n| json!({"id": format!("r{n}"), "command": "ls", "status": "done", "asked": n})).collect();
+    fs::write(&file, serde_json::to_string(&many).unwrap()).unwrap();
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    let seen = again.recent_requests();
+    assert_eq!((seen.len(), &seen[0]["id"], &seen[39]["id"]), (40, &json!("r249"), &json!("r210")));
+    again.shutdown();
+    // A broken file is no request at all, and no crash.
+    fs::write(&file, "{not json").unwrap();
+    let broken = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    assert!(broken.recent_requests().is_empty());
+    broken.shutdown();
+    assert_eq!(atelier::atelier::KEPT_REQUESTS, 200);
+}

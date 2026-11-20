@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (303 tests au 2026-11-20, plus 8 « vrais » essais
+- `cargo test` doit passer (306 tests au 2026-11-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -250,6 +250,12 @@ joueur validait chaque jour des dizaines de commandes.
   bout de 5 minutes avec ce qu'il a lancé. Case par projet, décochée au
   départ. Vrai Python et vrai Blender vérifiés :
   `cargo test --test real the_real_python -- --ignored`.
+- Demandes des super agents gardées : `data/requests.json` (les 200 plus
+  récentes), écrit à chaque changement. Au démarrage, une demande encore
+  en attente ou en cours devient « sans suite » (`lapsed`, avec la raison) :
+  son agent s'est arrêté avec l'app, elle ne peut plus être lancée, et une
+  même commande redemandée est une nouvelle question. Sonde :
+  `ATELIER_PROBE_OPEN=requests`.
 - Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
   retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
   et plus du tout quand la fenêtre n'est pas devant ou est réduite

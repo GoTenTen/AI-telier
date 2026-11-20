@@ -1123,6 +1123,7 @@ impl App {
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("new-task") => {
                 Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("requests") => Dialog::Requests,
             _ => Dialog::None,
         };
         let project_open = if probe.is_some() {
@@ -3252,7 +3253,7 @@ impl App {
                 }
                 Dialog::Requests => {
                     ui.heading("Demandes des super agents");
-                    ui.weak("Ce qu'ils ont demandé à leur chef depuis l'ouverture. « Toujours autoriser » laisse passer la commande sans plus rien demander, pour ce projet.");
+                    ui.weak("Ce qu'ils ont demandé à leur chef, les plus récentes d'abord, gardées d'une ouverture à l'autre. « Toujours autoriser » laisse passer la commande sans plus rien demander, pour ce projet.");
                     ui.add_space(6.0);
                     let requests = self.atelier.recent_requests();
                     if requests.is_empty() {
@@ -3268,6 +3269,7 @@ impl App {
                                 "running" => "lancée",
                                 "done" => "faite",
                                 "refused" => "refusée",
+                                "lapsed" => "sans suite",
                                 other => other,
                             };
                             card(ui, |ui| {
@@ -3278,6 +3280,9 @@ impl App {
                                 ui.add(egui::Label::new(RichText::new(elide_plain(&command, 300).0).monospace().small()).wrap());
                                 if let Some(why) = request["why"].as_str().filter(|w| !w.is_empty()) {
                                     ui.label(RichText::new(elide_plain(why, 200).0).small().color(theme::WEAK()));
+                                }
+                                if request["status"] == "lapsed" {
+                                    ui.label(RichText::new(request["reason"].as_str().unwrap_or("")).small().color(theme::WEAK()));
                                 }
                                 ui.horizontal(|ui| {
                                     if waiting && ui.button("Autoriser une fois").clicked()
