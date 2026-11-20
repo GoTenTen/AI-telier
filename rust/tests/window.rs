@@ -2735,6 +2735,10 @@ fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
     click(&mut window, "Carte du code");
     wait_for(&mut window, "the map", |w| w.query_by_label("Carte du code : 3 scripts").is_some());
     let rect = window.get_by_label("Carte du code : 3 scripts").rect();
+    // The legend names each kind there is by its symbol, and only those.
+    assert!(window.query_by_label("Symbole : Serveur").is_some() && window.query_by_label("Serveur · 1").is_some());
+    assert!(window.query_by_label("Symbole : Module").is_some() && window.query_by_label("Module · 2").is_some());
+    assert!(window.query_by_label("Symbole : Client").is_none() && window.query_by_label("Symbole : Test").is_none());
     // Where each script is drawn, unturned: as the map lays it out, nearer ones bigger.
     let spot = |name: &str| {
         let node = map["nodes"].as_array().unwrap().iter().find(|n| n["name"] == name).unwrap();

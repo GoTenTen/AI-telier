@@ -242,6 +242,8 @@ pub fn code_map(folder: &Path) -> Result<Value, String> {
                 Some((base, "server")) => (base.to_owned(), "server"),
                 Some((base, "client")) => (base.to_owned(), "client"),
                 Some((base, "spec")) => (base.to_owned(), "test"),
+                // A module named for its tests (ArenaTests, ShopTest) is a test too.
+                _ if stem.ends_with("Tests") || stem.ends_with("Test") || stem.ends_with("Spec") => (stem.clone(), "test"),
                 _ => (stem.clone(), "module"),
             };
             let inner = relative(&root, &file);
@@ -579,10 +581,16 @@ mod tests {
         fs::write(place.join("src/shared/Combat/init.luau"), "local Arena = require(script.Parent.Arena)\nreturn {}\n").unwrap();
         fs::write(place.join("src/server/Main.server.luau"), "require(ReplicatedStorage.Shared.Arena)\nrequire(ReplicatedStorage.Shared.Combat)\nrequire(ReplicatedStorage.Shared.Nowhere)\n").unwrap();
         fs::write(place.join("ServerPackages/Lib.lua"), "return {}").unwrap();
+        fs::write(place.join("src/shared/ArenaTests.luau"), "return {}").unwrap();
+        fs::write(place.join("src/shared/Shop.spec.luau"), "return {}").unwrap();
+        fs::write(place.join("src/shared/Testing.luau"), "return {}").unwrap();
         let map = code_map(&place).unwrap();
         let nodes = map["nodes"].as_array().unwrap();
         let find = |name: &str| nodes.iter().position(|n| n["name"] == name).unwrap();
-        assert_eq!(nodes.len(), 3, "packages are someone else's code: {nodes:?}");
+        assert_eq!(nodes.len(), 6, "packages are someone else's code: {nodes:?}");
+        assert_eq!(nodes[find("ArenaTests")]["kind"], "test", "named for its tests");
+        assert_eq!(nodes[find("Shop")]["kind"], "test", "a .spec file");
+        assert_eq!(nodes[find("Testing")]["kind"], "module", "only the end of the name counts");
         let (arena, combat, main) = (find("Arena"), find("Combat"), find("Main"));
         assert_eq!(nodes[main]["kind"], "server");
         assert_eq!(nodes[main]["group"], "ServerScriptService.Server");

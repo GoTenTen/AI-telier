@@ -263,7 +263,14 @@ joueur validait chaque jour des dizaines de commandes.
   sa couleur. Ces déplacements ne sont pas gardés (`MapView::moved`,
   « Remettre les points »). Les points brillent : halos additifs en thème
   sombre, plus pâles au loin. Rien ne bouge seul, donc rien n'est redessiné
-  sans geste. Sonde : `ATELIER_PROBE_TURN="0.9,0.35"`.
+  sans geste. Sonde : `ATELIER_PROBE_TURN="0.9,0.35"` (et un zoom en
+  troisième nombre).
+- Un symbole par type de script, dessiné en traits (`script_symbol`) :
+  serveur (deux baies), client (écran), module (hexagone), test (fiole).
+  Sur la seconde ligne de la légende, sur la fiche, et dans le point quand
+  il est assez grand. Forme des points : module rond, serveur carré, client
+  losange, test triangle. Un module nommé `…Tests`, `…Test` ou `…Spec` est
+  un test (LaMenace : 64).
 - Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
   retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
   et plus du tout quand la fenêtre n'est pas devant ou est réduite

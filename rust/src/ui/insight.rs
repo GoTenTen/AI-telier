@@ -123,6 +123,82 @@ fn neon(colour: Color32, strength: f32) -> Color32 {
     if theme::is_light() { lit } else { Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0) }
 }
 
+/// The kinds of script, as the map and its legend name them.
+pub(super) const SCRIPT_KINDS: [(&str, &str); 4] = [("server", "Serveur"), ("client", "Client"), ("module", "Module"), ("test", "Test")];
+
+/// A script's kind as the map reads it: anything unknown is a module.
+fn kind_of(node: &Value) -> &'static str {
+    match node["kind"].as_str() {
+        Some("server") => "server",
+        Some("client") => "client",
+        Some("test") => "test",
+        _ => "module",
+    }
+}
+
+/// The symbol of a kind of script, in thin lines in a square of `size`:
+/// a server is two stacked racks, a client a screen, a module a hexagon
+/// holding a dot, a test a flask.
+pub(super) fn script_symbol(painter: &egui::Painter, centre: egui::Pos2, size: f32, kind: &str, colour: Color32) {
+    let at = |x: f32, y: f32| centre + vec2(x, y) * size;
+    let stroke = egui::Stroke::new((size * 0.085).max(1.1), colour);
+    let line = |points: Vec<egui::Pos2>, closed: bool| {
+        if closed {
+            painter.add(egui::Shape::closed_line(points, stroke));
+        } else {
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    };
+    let round = (size * 0.08).max(1.0);
+    match kind {
+        "server" => {
+            for top in [-0.42, 0.04] {
+                painter.rect_stroke(egui::Rect::from_min_max(at(-0.44, top), at(0.44, top + 0.38)), round, stroke, egui::StrokeKind::Middle);
+                painter.circle_filled(at(-0.24, top + 0.19), (size * 0.06).max(1.0), colour);
+                line(vec![at(0.0, top + 0.19), at(0.27, top + 0.19)], false);
+            }
+        }
+        "client" => {
+            painter.rect_stroke(egui::Rect::from_min_max(at(-0.46, -0.38), at(0.46, 0.2)), round, stroke, egui::StrokeKind::Middle);
+            line(vec![at(0.0, 0.2), at(0.0, 0.38)], false);
+            line(vec![at(-0.22, 0.4), at(0.22, 0.4)], false);
+        }
+        "test" => {
+            line(vec![at(-0.12, -0.42), at(-0.12, -0.1), at(-0.42, 0.4), at(0.42, 0.4), at(0.12, -0.1), at(0.12, -0.42)], false);
+            line(vec![at(-0.22, -0.42), at(0.22, -0.42)], false);
+            line(vec![at(-0.27, 0.15), at(0.27, 0.15)], false);
+        }
+        _ => {
+            let corners: Vec<egui::Pos2> = (0..6).map(|k| {
+                let angle = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+                at(angle.cos() * 0.46, angle.sin() * 0.46)
+            }).collect();
+            line(corners, true);
+            painter.circle_filled(centre, (size * 0.11).max(1.0), colour);
+        }
+    }
+}
+
+/// A point of the map in the shape of its kind: a module round, a server
+/// square, a client a diamond, a test a triangle.
+fn script_point(painter: &egui::Painter, centre: egui::Pos2, size: f32, kind: &str, colour: Color32) {
+    let at = |x: f32, y: f32| centre + vec2(x, y) * size;
+    match kind {
+        "server" => {
+            painter.rect_filled(egui::Rect::from_center_size(centre, vec2(size * 1.8, size * 1.8)), size * 0.3, colour);
+        }
+        "client" => {
+            painter.add(egui::Shape::convex_polygon(vec![at(0.0, -1.25), at(1.25, 0.0), at(0.0, 1.25), at(-1.25, 0.0)], colour, egui::Stroke::NONE));
+        }
+        "test" => {
+            painter.add(egui::Shape::convex_polygon(vec![at(0.0, -1.25), at(1.15, 0.8), at(-1.15, 0.8)], colour, egui::Stroke::NONE));
+        }
+        _ => {
+            painter.circle_filled(centre, size, colour);
+        }
+    }
+}
+
 /// Pictures read from files in the background, then drawn: path → when it changed.
 #[derive(Default)]
 struct Pictures {
@@ -796,11 +872,14 @@ impl App {
         };
         if self.insights.map.project != name {
             self.insights.map = MapView { project: name.to_owned(), zoom: 1.0, ..Default::default() };
-            // A probe can show the map turned: ATELIER_PROBE_TURN="turn,tilt".
+            // A probe can show the map turned, and zoomed: ATELIER_PROBE_TURN="turn,tilt[,zoom]".
             if self.probe.is_some() && let Ok(angles) = std::env::var("ATELIER_PROBE_TURN") {
                 let angles: Vec<f32> = angles.split(',').filter_map(|a| a.trim().parse().ok()).collect();
-                if let [turn, tilt] = angles[..] {
+                if let [turn, tilt, ..] = angles[..] {
                     (self.insights.map.turn, self.insights.map.tilt) = (turn, tilt);
+                }
+                if let Some(zoom) = angles.get(2) {
+                    self.insights.map.zoom = *zoom;
                 }
             }
         }
@@ -842,6 +921,20 @@ impl App {
                     self.insights.map.chosen = nodes.iter().position(|n| n["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted));
                 }
             });
+        });
+        // Under the colours, the shape of each kind of script there is.
+        ui.horizontal(|ui| {
+            for (kind, label) in SCRIPT_KINDS {
+                let count = nodes.iter().filter(|n| kind_of(n) == kind).count();
+                if count == 0 {
+                    continue;
+                }
+                let (place, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                script_symbol(ui.painter(), place.center(), 15.0, kind, theme::TEXT());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("Symbole : {label}")));
+                ui.label(RichText::new(format!("{label} · {count}")).size(12.0).color(theme::TEXT()));
+                ui.add_space(10.0);
+            }
         });
         ui.add_space(6.0);
         let height = (ui.clip_rect().bottom() - ui.cursor().top() - 12.0).max(460.0);
@@ -967,17 +1060,12 @@ impl App {
             for (wide, strength) in [(3.0, 0.035), (2.2, 0.06), (1.55, 0.11)] {
                 painter.circle_filled(place, size * wide, neon(colour, strength * glow));
             }
-            match node["kind"].as_str() {
-                // A script that runs on its own is a square; a module, a circle.
-                Some("server") | Some("client") => {
-                    painter.rect_filled(egui::Rect::from_center_size(place, vec2(size * 1.8, size * 1.8)), 2.0, colour);
-                }
-                _ => {
-                    painter.circle_filled(place, size, colour);
-                }
-            }
-            // Its heart, near white: the neon tube itself.
-            if !dim {
+            script_point(&painter, place, size, kind_of(node), colour);
+            if size >= 9.0 {
+                // Big enough, it shows its symbol, dark on its light.
+                script_symbol(&painter, place, size * 1.15, kind_of(node), theme::DEEP().gamma_multiply(0.9));
+            } else if !dim {
+                // Its heart, near white: the neon tube itself.
                 painter.circle_filled(place, size * 0.4, neon(Color32::WHITE, 0.4 * light));
             }
             let named = Some(at) == focus || near.contains(&at) || found || view.zoom >= 2.2 || (landmarks.contains(&at) && focus.is_none());
@@ -1027,8 +1115,12 @@ impl App {
                             }
                         });
                     });
-                    let kind = match node["kind"].as_str() { Some("server") => "Script serveur", Some("client") => "Script client", Some("test") => "Test", _ => "Module" };
-                    ui.label(RichText::new(format!("{kind} · {} lignes", node["lines"])).size(12.0).color(theme::WEAK()));
+                    let kind = match kind_of(&node) { "server" => "Script serveur", "client" => "Script client", "test" => "Test", _ => "Module" };
+                    ui.horizontal(|ui| {
+                        let (place, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+                        script_symbol(ui.painter(), place.center(), 14.0, kind_of(&node), theme::WEAK());
+                        ui.label(RichText::new(format!("{kind} · {} lignes", node["lines"])).size(12.0).color(theme::WEAK()));
+                    });
                     ui.label(RichText::new(node["group"].as_str().unwrap_or("")).size(11.5).color(theme::WEAK()));
                     ui.label(RichText::new(node["path"].as_str().unwrap_or("")).monospace().size(11.0).color(theme::WEAK()));
                     ui.horizontal(|ui| {
