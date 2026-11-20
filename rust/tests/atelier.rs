@@ -462,11 +462,15 @@ fn deleting_a_task_removes_its_copy_branch_agents_and_images() {
     let ident = task["id"].as_str().unwrap().to_owned();
     let runs = world.wait_cli_runs(1);
     let argv = runs[0]["argv"].to_string();
-    assert!(argv.contains("--add-dir") && argv.contains("image-1.png"), "{argv}");
+    // No folder from outside: Claude Code would ask the player to trust it each time.
+    assert!(!argv.contains("--add-dir"), "{argv}");
     let image = world.atelier.images_folder(&ident).join("image-1.png");
     assert_eq!(fs::read(&image).unwrap(), png);
     let copy = world.repo.parent().unwrap().join("home").join("work").join("tache-1");
-    assert!(!git(&["status", "--porcelain"], &copy).unwrap().contains("image"), "the images stay out of the copy");
+    let seen = copy.join(".agents").join("screens").join("image-1.png");
+    assert_eq!(fs::read(&seen).unwrap(), png, "a copy inside its folder, where it reads without asking");
+    assert!(argv.contains("image-1.png") && argv.contains(".agents"), "the task names that one: {argv}");
+    assert!(!git(&["status", "--porcelain"], &copy).unwrap().contains("image"), "the images stay out of git");
     let agent = world.call("/api/agents", Some(json!({"task": "help", "parent": ident, "title": "Helper"}))).1;
     assert_eq!(agent["parent"], ident.as_str());
     world.wait_agent(agent["id"].as_str().unwrap());
@@ -1673,9 +1677,7 @@ fn a_pasted_picture_stays_with_its_task_and_goes_with_it() {
     let images = world.atelier.images_folder(&ident);
     let root = images.parent().unwrap().to_string_lossy().into_owned();
     let argv: Vec<String> = runs[0]["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
-    let at = argv.iter().position(|a| a == "--add-dir").expect("readable from the start, even with no image yet");
-    assert_eq!(argv[at + 1], root);
-    assert!(std::path::Path::new(&root).is_dir(), "the folder must exist for the session");
+    assert!(!argv.iter().any(|a| a == "--add-dir" || *a == root), "no folder from outside: {argv:?}");
 
     let terminal = world.atelier.terminals()[0].clone();
     let first = world.atelier.attach_image(&terminal, &png).unwrap();

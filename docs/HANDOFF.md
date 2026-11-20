@@ -271,6 +271,13 @@ joueur validait chaque jour des dizaines de commandes.
   il est assez grand. Forme des points : module rond, serveur carré, client
   losange, test triangle. Un module nommé `…Tests`, `…Test` ou `…Spec` est
   un test (LaMenace : 64).
+- Plus de `--add-dir` pour les sessions Claude (2026-11-20) : Claude Code
+  demandait à chaque démarrage de faire confiance au dossier des images.
+  Les images jointes à une tâche sont copiées dans sa copie
+  (`.agents/screens`, hors de git) et la tâche les nomme là. Une image
+  collée dans une session Claude reste dans `.atelier\images` : Claude Code
+  prend le chemin collé comme l'image elle-même, et un chef peut la passer
+  à une mission (qui n'accepte que ce dossier-là).
 - Ménage et mémoire (2026-11-20) : au démarrage, `sweep_leftovers` retire
   les fichiers d'une tâche qui n'existe plus (`policies`, `mcp`, `prompts`,
   noms de tâche seulement) ; supprimer une tâche emporte ses règles. Les

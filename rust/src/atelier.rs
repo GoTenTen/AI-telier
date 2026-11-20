@@ -1465,15 +1465,26 @@ impl Atelier {
         self.paths.images.join(ident)
     }
 
-    /// Lets a Claude session read the pictures without asking. Never for Antigravity:
-    /// a folder added there becomes where its commands run, whatever its own copy is.
-    fn images_readable(&self) -> Answer<[String; 2]> {
-        fs::create_dir_all(&self.paths.images).map_err(|e| e.to_string())?;
-        Ok(["--add-dir".to_owned(), self.paths.images.to_string_lossy().into_owned()])
+    /// The task's pictures, copied into its copy where the session reads them
+    /// without asking: a folder added from outside (--add-dir) makes Claude Code
+    /// ask the player to trust it at every start.
+    fn images_in_copy(&self, folder: &Path, images: &[String]) -> Answer<Vec<String>> {
+        if images.is_empty() {
+            return Ok(Vec::new());
+        }
+        let place = self.session_screens(folder)?;
+        images.iter().map(|image| {
+            let from = Path::new(image);
+            let to = place.join(from.file_name().ok_or("an image without a name")?);
+            if !to.exists() {
+                fs::copy(from, &to).map_err(|e| e.to_string())?;
+            }
+            Ok(to.to_string_lossy().into_owned())
+        }).collect()
     }
 
-    /// Where Antigravity can open pictures: inside its copy, kept out of git.
-    fn antigravity_screens(&self, folder: &Path) -> Answer<PathBuf> {
+    /// Where a session can open pictures: inside its copy, kept out of git.
+    fn session_screens(&self, folder: &Path) -> Answer<PathBuf> {
         let place = folder.join(".agents").join("screens");
         fs::create_dir_all(&place).map_err(|e| e.to_string())?;
         keep_agents_out_of_git(folder);
@@ -1492,7 +1503,7 @@ impl Atelier {
             if !inside || !file.is_file() {
                 continue;
             }
-            let copy = self.antigravity_screens(folder)?.join(format!("{}-{}", crate::system::random_id(), file.file_name().unwrap_or_default().to_string_lossy()));
+            let copy = self.session_screens(folder)?.join(format!("{}-{}", crate::system::random_id(), file.file_name().unwrap_or_default().to_string_lossy()));
             fs::copy(file, &copy).map_err(|e| e.to_string())?;
             shared = shared.replace(&*file.to_string_lossy(), &copy.to_string_lossy());
         }
@@ -1507,8 +1518,10 @@ impl Atelier {
             return bad("cette session est fermée");
         }
         let kind = check_images(std::slice::from_ref(&raw.to_vec()))?[0];
+        // Claude Code takes a pasted picture's path as the picture itself: it can stay
+        // with the Ai-telier's, where a chief may pass it on to a mission.
         let place = if terminal.spec.kind == "antigravity" {
-            self.antigravity_screens(&terminal.spec.folder)?
+            self.session_screens(&terminal.spec.folder)?
         } else {
             self.images_folder(terminal.spec.task.as_deref().unwrap_or("sessions"))
         };
@@ -1669,6 +1682,7 @@ impl Atelier {
         let title = task["title"].as_str().unwrap_or("").to_owned();
         let account = self.account_of(task["account"].as_str().unwrap_or("claude"));
         let images: Vec<String> = task["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect();
+        let images = if account.provider == "claude" { self.images_in_copy(&folder, &images)? } else { images };
         let mut message = task["task"].as_str().unwrap_or("").to_owned();
         if !images.is_empty() {
             message.push_str("\n\nAttached images (look at each one):\n");
@@ -1708,7 +1722,6 @@ impl Atelier {
                 let settings = self.claude_mission_settings(task, &ident)?;
                 extra.extend(["--settings".to_owned(), settings.to_string_lossy().into_owned(), "--permission-mode".to_owned(), "acceptEdits".to_owned()]);
             }
-            extra.extend(self.images_readable()?);
             if resume {
                 extra.push("--continue".to_owned());
             } else {
