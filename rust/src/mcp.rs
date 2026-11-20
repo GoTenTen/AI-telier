@@ -31,7 +31,7 @@ const BLENDER_WAIT: Duration = Duration::from_secs(60);
 /// How long Blender may take to start for the panel.
 const BLENDER_START: Duration = Duration::from_secs(60);
 /// What a super agent has, besides the local agents.
-pub const MISSION_TOOLS: [&str; 2] = ["ask_chief", "tell_chief"];
+pub const MISSION_TOOLS: [&str; 4] = ["ask_chief", "tell_chief", "run_python", "run_blender"];
 const WAITING: [&str; 2] = ["queued", "running"];
 const WAIT_POLL: f64 = 3.0;
 // One call waits at most this long, so a message from the user is not held up
@@ -93,6 +93,12 @@ fn all_tools() -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"command": {"type": "string", "description": "the exact command"},
                    "why": {"type": "string", "description": "why the mission needs it, in one sentence"}},
                    "required": ["command", "why"]}}),
+        json!({"name": "run_python",
+               "description": "Run Python code in your working copy, with low rights: it reads files as the user does, but writes only in art/3d (your copy's, path in env ATELIER_ART, and the project's, ATELIER_PROJECT_ART), and stops after 5 minutes. Use it instead of asking for python -c. Only where the user turned it on for the project; otherwise use ask_chief. Returns the exit code and the end of its output.",
+               "inputSchema": {"type": "object", "properties": {"code": {"type": "string", "description": "the Python program; print what you need back"}}, "required": ["code"]}}),
+        json!({"name": "run_blender",
+               "description": "Run a bpy Python script in Blender without a window (blender -b --factory-startup --python), with the same low rights as run_python: it writes only in art/3d (env ATELIER_ART for your copy's, ATELIER_PROJECT_ART for the project's), and stops after 5 minutes. Open and save .blend files there with bpy. Use it instead of asking for blender --python-expr. Returns the exit code and the end of its output.",
+               "inputSchema": {"type": "object", "properties": {"code": {"type": "string", "description": "the bpy script; print what you need back"}}, "required": ["code"]}}),
         json!({"name": "tell_chief",
                "description": "Tell your chief something it must know: you are blocked, you need a decision, or your mission is over (your one final report, in French). It arrives in its session at once.",
                "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}),
@@ -183,9 +189,13 @@ impl Mcp {
     }
 
     fn call(&self, path: &str, body: Option<Value>) -> Value {
+        self.call_for(path, body, Duration::from_secs(60))
+    }
+
+    fn call_for(&self, path: &str, body: Option<Value>, wait: Duration) -> Value {
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let text = body.map(|body| body.to_string());
-        match request(&url, text.as_deref(), Duration::from_secs(60)) {
+        match request(&url, text.as_deref(), wait) {
             Ok((_, answer)) => serde_json::from_str(&answer).unwrap_or_else(|_| json!({"error": "bad answer"})),
             Err(_) => json!({"error": "the Ai-telier is not running: open it first"}),
         }
@@ -293,6 +303,11 @@ impl Mcp {
             "discard_agent" => self.call(&format!("/api/agent/{id}/discard"), Some(json!({}))),
             "ask_chief" => match &self.task {
                 Some(task) => self.ask_chief(task, args, ASK_WAIT, ASK_POLL, &now, &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
+                None => json!({"error": format!("unknown tool: {name}")}),
+            },
+            "run_python" | "run_blender" => match &self.task {
+                Some(task) => self.call_for(&format!("/api/mission/{task}/run/{}", name.trim_start_matches("run_")), Some(json!({"code": args["code"]})),
+                                            Duration::from_secs(crate::atelier::CONFINED_LIMIT + 30)),
                 None => json!({"error": format!("unknown tool: {name}")}),
             },
             "tell_chief" => match &self.task {

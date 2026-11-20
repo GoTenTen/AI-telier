@@ -1191,6 +1191,22 @@ fn the_trust_is_ticked_project_by_project() {
     assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], true);
     click(&mut window, "Super agents : faire confiance à leur copie");
     assert_eq!(world.atelier.config()["projects"]["Demo"]["trust_missions"], false);
+
+    // Python and Blender shut in art/3d: off until ticked.
+    assert_ne!(world.atelier.config()["projects"]["Demo"]["confined_code"], true, "off by default");
+    click(&mut window, "Super agents : Python et Blender, enfermés dans art/3d");
+    assert_eq!(world.atelier.config()["projects"]["Demo"]["confined_code"], true);
+
+    // The commands allowed for good, from the project too.
+    click(&mut window, "Commandes toujours autorisées (0)");
+    let field = window.get_by_label("Commande à toujours autoriser");
+    field.focus();
+    field.type_text("python tools/check.py");
+    frames(&mut window);
+    click(&mut window, "Toujours autoriser");
+    assert_eq!(world.atelier.always_allowed("Demo"), vec!["python tools/check.py"]);
+    click(&mut window, "Fermer");
+    assert!(window.query_by_label("Commandes toujours autorisées (1)").is_some());
     world.atelier.shutdown();
 }
 

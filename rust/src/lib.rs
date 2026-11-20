@@ -2,6 +2,7 @@
 //! each in its own copy of a project, in one small native window.
 
 pub mod antigravity;
+pub mod confined;
 pub mod atelier;
 pub mod backend;
 pub mod blender;

@@ -1016,6 +1016,54 @@ fn the_player_allows_a_command_for_good_and_a_running_mission_obeys_at_once() {
 }
 
 #[test]
+fn a_mission_runs_python_shut_in_art_3d_only_where_the_player_allows_it() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let atelier = &world.atelier;
+    let mission = a_mission(&world);
+    let ident = mission["id"].as_str().unwrap();
+    let copy = PathBuf::from(world.wait_cli_runs(1)[0]["cwd"].as_str().unwrap());
+    let refused = atelier.run_confined(ident, "python", "print(1)").unwrap_err().to_string();
+    assert!(refused.contains("ask_chief"), "off unless the player says: {refused}");
+
+    atelier.set_confined_code("Demo", true).unwrap();
+    assert!(atelier.set_confined_code("Nope", true).is_err());
+    assert_eq!(config::load(&atelier.paths)["projects"]["Demo"]["confined_code"], true, "kept");
+    assert!(atelier.run_confined(ident, "ruby", "x").is_err());
+    assert!(atelier.run_confined(ident, "python", "  ").is_err());
+    let task = atelier.start_task("Plain", Some("Demo"), Vec::new(), None).unwrap();
+    assert!(atelier.run_confined(task["id"].as_str().unwrap(), "python", "print(1)").is_err(), "a super agent's only");
+
+    if atelier::system::on_path("python").is_none() {
+        return; // the rest needs Python on this PC
+    }
+    let code = r#"
+import os, pathlib
+pathlib.Path(os.environ['ATELIER_ART'], 'mine.txt').write_text('copy')
+pathlib.Path(os.environ['ATELIER_PROJECT_ART'], 'shared.txt').write_text('project')
+for place in ['readme.txt', os.path.join(os.environ['ATELIER_ART'], '..', '..', 'escape.txt')]:
+    try:
+        open(place, 'w').write('no')
+        print('WROTE', place)
+    except OSError:
+        print('refused', place)
+print('cwd', os.getcwd())
+"#;
+    let ran = atelier.run_confined(ident, "python", code).unwrap();
+    let output = ran["output"].as_str().unwrap();
+    assert_eq!(ran["exit"], 0, "{ran}");
+    assert!(!output.contains("WROTE"), "{output}");
+    assert_eq!(output.matches("refused").count(), 2, "{output}");
+    assert!(output.to_lowercase().contains(&copy.to_string_lossy().to_lowercase()), "in its copy: {output}");
+    assert_eq!(fs::read_to_string(copy.join("art").join("3d").join("mine.txt")).unwrap(), "copy");
+    assert_eq!(fs::read_to_string(world.repo.join("art").join("3d").join("shared.txt")).unwrap(), "project");
+    assert_eq!(fs::read_to_string(copy.join("readme.txt")).unwrap(), "hello", "untouched");
+
+    let failed = atelier.run_confined(ident, "python", "raise SystemExit(3)").unwrap();
+    assert_eq!(failed["exit"], 3);
+}
+
+#[test]
 fn a_test_script_passes_with_or_without_its_dot_slash() {
     let settings = atelier::antigravity::mission_settings(&["bash".to_owned(), "./tools/test.sh".to_owned()], &[]);
     for line in ["bash ./tools/test.sh", "bash tools/test.sh", "./tools/test.sh", "bash tools/test.sh 2>&1 | tail -30"] {

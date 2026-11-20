@@ -14,6 +14,7 @@ What you do alone: read and edit files in your working copy, run the project's t
 - Add new files rather than changing existing ones, unless the mission says otherwise. Your own {own} folder is not yours to edit.
 
 Your tools come from the MCP server named atelier, {tools}:
+- run_python and run_blender: Python code, or a bpy script in Blender without a window, run with low rights in your copy. They write only in art/3d (your copy's and the project's) and stop after 5 minutes. Use them instead of asking for `python -c` or `blender --python-expr`. If they say the user has not allowed them for this project, use ask_chief.
 - ask_chief: to run any other command. Give the exact command and your reason. If your chief agrees, the command runs in your copy and you get its output. If it refuses, you get its reason: do not ask for the same thing again, find another way or say so in your report. If the answer says it is still waiting, go on with what you can and call again with the same command.
 - tell_chief: to tell your chief something it must know: you are blocked, you need a decision, or your mission is over.
 - spawn_agent and the others: local agents, described below.

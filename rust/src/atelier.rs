@@ -57,6 +57,8 @@ const USAGE_EVERY: f64 = 300.0;
 
 /// How long a command its chief approved may run.
 const REQUEST_LIMIT: u64 = 600;
+/// How long a mission's confined Python or Blender may run.
+pub const CONFINED_LIMIT: u64 = 300;
 
 /// Why a mission's command can never run, even if its chief says yes. Not a
 /// wall (a script can hide anything), the chief reads each command too.
@@ -2446,6 +2448,63 @@ impl Atelier {
         self.wake();
     }
 
+    /// The player lets this project's missions run Python and Blender at low rights (`run_python`, `run_blender`).
+    pub fn set_confined_code(&self, name: &str, allowed: bool) -> Answer<()> {
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        self.config.lock().unwrap()["projects"][name]["confined_code"] = json!(allowed);
+        self.save_config();
+        Ok(())
+    }
+
+    /// A mission's Python or Blender code, run at low rights in its copy: it
+    /// reads like the user, but writes only in art/3d, its copy's and the
+    /// project's, and stops after a few minutes. Only where the player turned
+    /// it on for the project.
+    pub fn run_confined(&self, ident: &str, kind: &str, code: &str) -> Answer {
+        let task = self.task(ident)?;
+        if task["super"] != true {
+            return bad("only a super agent runs code this way");
+        }
+        let project = task["project"].as_str().unwrap_or("").to_owned();
+        if self.config()["projects"][project.as_str()]["confined_code"] != true {
+            return bad("the user has not allowed Python and Blender for this project's super agents: ask your chief with ask_chief instead");
+        }
+        if code.trim().is_empty() {
+            return bad("some code is needed");
+        }
+        let program = match kind {
+            "python" => crate::system::on_path("python").or_else(|| crate::system::on_path("py")).ok_or_else(|| Problem::Bad("Python is not installed".to_owned()))?,
+            "blender" => self.config()["blender"].as_str().map(PathBuf::from).filter(|p| p.is_file()).or_else(crate::blender::find)
+                .ok_or_else(|| Problem::Bad("Blender is not installed".to_owned()))?,
+            _ => return bad(format!("unknown kind: {kind}")),
+        };
+        let copy = PathBuf::from(task["folder"].as_str().unwrap_or(""));
+        let writable = [copy.join("art").join("3d"), self.project_path(&project).join("art").join("3d")];
+        for folder in &writable {
+            crate::confined::mark_low(folder).map_err(Problem::Bad)?;
+        }
+        let scratch = crate::confined::scratch(&self.paths.data).map_err(Problem::Bad)?;
+        let run = format!("{ident}-{}", crate::system::random_id());
+        let script = scratch.join(format!("{run}.py"));
+        fs::write(&script, code).map_err(|e| e.to_string())?;
+        let script_text = script.to_string_lossy().into_owned();
+        let args: Vec<String> = if kind == "python" { vec![script_text] } else { vec!["-b".to_owned(), "--factory-startup".to_owned(), "--python".to_owned(), script_text] };
+        let temp = scratch.join("tmp").to_string_lossy().into_owned();
+        let env = vec![("TEMP".to_owned(), temp.clone()), ("TMP".to_owned(), temp), ("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned()),
+                       ("ATELIER_ART".to_owned(), writable[0].to_string_lossy().into_owned()),
+                       ("ATELIER_PROJECT_ART".to_owned(), writable[1].to_string_lossy().into_owned())];
+        let log = scratch.join(format!("{run}.log"));
+        let ran = crate::confined::run(&program, &args, &copy, &env, &log, Duration::from_secs(CONFINED_LIMIT));
+        let _ = fs::remove_file(&script);
+        let _ = fs::remove_file(&log);
+        let ran = ran.map_err(Problem::Bad)?;
+        Ok(json!({"exit": ran.code, "stopped": ran.stopped, "output": tail(&ran.output, 8000),
+                  "writable": writable.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+                  "note": if ran.stopped { format!("stopped after {CONFINED_LIMIT} s") } else { "it could write only in the writable folders".to_owned() }}))
+    }
+
     pub fn set_project_trust(&self, name: &str, trusted: bool) -> Answer<()> {
         if !self.has_project(name) {
             return bad(format!("unknown project: {name}"));
@@ -3013,6 +3072,7 @@ impl Atelier {
             ("POST", ["api", "subagents"]) => self.start_subagent(&text("task").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()),
             ("POST", ["api", "branches"]) => self.project_branches(text("project").as_deref()),
             ("POST", ["api", "mission", id, "report"]) => self.report_to_chief(id, &text("message").unwrap_or_default()),
+            ("POST", ["api", "mission", id, "run", kind]) => self.run_confined(id, kind, &text("code").unwrap_or_default()),
             ("POST", ["api", "mission", id, "message"]) => self.tell_mission(id, &text("message").unwrap_or_default()),
             ("GET", ["api", "mission", id, "screen"]) => self.mission_screen(id),
             ("GET", ["api", "terminal", id, "screen"]) => self.terminal_screen(id),

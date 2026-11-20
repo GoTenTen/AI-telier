@@ -39,7 +39,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (293 tests au 2026-11-20, plus 7 « vrais » essais
+- `cargo test` doit passer (301 tests au 2026-11-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -229,6 +229,28 @@ côté liste celles en pause, un clic la reprend. Claude la reprend par son id
 Antigravity a un dossier par session et n'y passe `--continue` que si son
 historique (`~/.gemini/antigravity-cli/history.jsonl`) y a un message.
 
+**Autorisations des super agents** (branche `claude/agent-permissions`). Le
+joueur validait chaque jour des dizaines de commandes.
+- La garde (`antigravity::runs_alone`) lit les guillemets : un message de
+  commit sur plusieurs lignes passe, et après une commande permise, des
+  filtres qui ne font que lire (`| tail`, `| grep`, `2>&1`…). `$`, les
+  accents graves et une guillemet après `\` restent refusés partout.
+- Le script de tests passe avec ou sans `./` (`bash tools/test.sh` était
+  demandé ~25 fois par jour à cause de ça).
+- « Toujours autoriser » : une liste par projet (`always_allow`), modifiable
+  seulement depuis la fenêtre (fenêtre « Demandes des super agents », ou le
+  bouton « Commandes toujours autorisées » de la page du projet). Refusé :
+  ce qui est interdit aux missions, une ligne qui en enchaîne une autre, un
+  programme seul ou une façon de lancer n'importe quel code (`python -c`).
+  Les missions en cours la prennent aussitôt.
+- `run_python` et `run_blender` (outils des missions) : le code tourne au
+  niveau d'intégrité Windows « bas » (`confined.rs`) ; il lit comme le
+  joueur mais n'écrit que dans `art/3d` (de la copie et du projet, marqués
+  « bas » par `icacls`), sans les autres handles de l'app, et s'arrête au
+  bout de 5 minutes avec ce qu'il a lancé. Case par projet, décochée au
+  départ. Vrai Python et vrai Blender vérifiés :
+  `cargo test --test real the_real_python -- --ignored`.
+
 ## À vérifier en vrai (les tests ne le couvrent pas)
 
 - Une mission avec **IA : Claude Code** : une commande non autorisée doit
@@ -247,6 +269,8 @@ historique (`~/.gemini/antigravity-cli/history.jsonl`) y a un message.
 
   Couverts par `cargo test --test real the_real_blender -- --ignored`.
 
+- Une vraie mission qui se sert de `run_blender` sur un modèle de
+  `art/3d`, et le dialogue « Toujours autoriser » sur une vraie demande.
 - Reprendre une session libre Antigravity : le dossier propre à chaque
   session peut demander une autorisation au joueur la première fois.
 

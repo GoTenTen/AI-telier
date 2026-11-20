@@ -1076,6 +1076,9 @@ impl App {
                 Dialog::Changes { ident, whose: Whose::Task, title: task["title"].as_str().unwrap_or("").to_owned(), branch: task["branch"].as_str().unwrap_or("").to_owned(),
                                   loaded: Arc::new(Mutex::new(Some(read))), chosen: 0 }
             }
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("allowed") => {
+                Dialog::Allowed { project: state["project"].as_str().unwrap_or("").to_owned(), rule: "bash tools/build.sh --release".to_owned(), request: None }
+            }
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("search") => {
                 Dialog::Search { text: std::env::var("ATELIER_PROBE_SEARCH").unwrap_or_default(), chosen: 0 }
             }
@@ -1608,6 +1611,12 @@ impl App {
                 let hint = "Chaque super agent travaille dans sa propre copie du projet, sur sa branche. Sans cette case, Antigravity demande s'il peut faire confiance à cette copie. Ses règles ne changent pas : push, merge et les autres commandes passent toujours par le chef.";
                 if ui.checkbox(&mut trusted, "Super agents : faire confiance à leur copie").on_hover_text(hint).changed()
                     && let Err(problem) = self.atelier.set_project_trust(&current, trusted) {
+                    self.notice = problem.to_string();
+                }
+                let mut confined = self.atelier.config()["projects"][current.as_str()]["confined_code"] == true;
+                let hint = "Les super agents lancent eux-mêmes du Python et des scripts Blender, sans demander, avec des droits réduits : ils lisent comme toi, mais n'écrivent que dans art/3d (leur copie et ce projet), et s'arrêtent au bout de 5 minutes. Ils peuvent quand même lire tes fichiers et aller sur Internet.";
+                if ui.checkbox(&mut confined, "Super agents : Python et Blender, enfermés dans art/3d").on_hover_text(hint).changed()
+                    && let Err(problem) = self.atelier.set_confined_code(&current, confined) {
                     self.notice = problem.to_string();
                 }
                 let count = self.atelier.always_allowed(&current).len();

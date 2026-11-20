@@ -402,3 +402,40 @@ fn the_real_blender_saves_a_model_and_opens_it_again() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&top);
 }
+
+/// The plan before `run_python` and `run_blender`: the real programs start at
+/// low integrity, write in the folder marked for them, and nowhere else.
+#[test]
+#[ignore = "the real Python and Blender, without a window"]
+fn the_real_python_and_blender_run_confined() {
+    use atelier::confined;
+    let top = std::env::temp_dir().join(format!("atelier-low-{}", random_id()));
+    let art = top.join("project").join("art").join("3d");
+    let outside = top.join("project").join("src");
+    fs::create_dir_all(&outside).unwrap();
+    confined::mark_low(&art).unwrap();
+    let scratch = confined::scratch(&top.join("data")).unwrap();
+    let temp = scratch.join("tmp").to_string_lossy().into_owned();
+    let env = vec![("TEMP".to_owned(), temp.clone()), ("TMP".to_owned(), temp), ("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())];
+
+    let python = atelier::system::on_path("python").expect("Python on PATH");
+    let script = top.join("try.py");
+    fs::write(&script, format!(
+        "import pathlib\npathlib.Path(r'{}').joinpath('ok.txt').write_text('yes')\ntry:\n    pathlib.Path(r'{}').joinpath('no.txt').write_text('no')\n    print('WROTE OUTSIDE')\nexcept OSError as e:\n    print('refused outside')\nprint('python done')\n",
+        art.display(), outside.display())).unwrap();
+    let ran = confined::run(&python, &[script.to_string_lossy().into_owned()], &top.join("project"), &env, &top.join("python.log"), Duration::from_secs(60)).unwrap();
+    println!("python: {} {}", ran.code, ran.output);
+    assert!(ran.output.contains("python done") && ran.output.contains("refused outside"), "{}", ran.output);
+    assert!(art.join("ok.txt").is_file() && !outside.join("no.txt").exists());
+
+    let blender = atelier::blender::find().expect("Blender installed");
+    let model = art.join("cube.blend");
+    let expr = format!("import bpy\nbpy.ops.mesh.primitive_cube_add()\nbpy.ops.wm.save_as_mainfile(filepath=r'{}')\nprint('blender done')", model.display());
+    let started = Instant::now();
+    let ran = confined::run(&blender, &["-b".to_owned(), "--factory-startup".to_owned(), "--python-expr".to_owned(), expr],
+                            &top.join("project"), &env, &top.join("blender.log"), Duration::from_secs(120)).unwrap();
+    println!("blender in {:?}: {} {}", started.elapsed(), ran.code, ran.output);
+    assert!(ran.output.contains("blender done"), "{}", ran.output);
+    assert!(model.is_file(), "saved in its folder");
+    let _ = fs::remove_dir_all(&top);
+}
