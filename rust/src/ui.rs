@@ -551,6 +551,58 @@ fn status_colour(status: &str) -> Color32 {
     }
 }
 
+/// Who leads a session, at a glance: a chief, a mission (super agent), or
+/// anything else as a plain dot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mark {
+    Dot,
+    Chief,
+    Mission,
+}
+
+impl Mark {
+    pub(crate) fn of(task: &Value) -> Self {
+        if task["super"] == true {
+            Mark::Mission
+        } else if task["subagent"] == true {
+            Mark::Dot
+        } else {
+            Mark::Chief
+        }
+    }
+
+    fn said(self) -> &'static str {
+        match self {
+            Mark::Dot => "",
+            Mark::Chief => "Chef d'orchestre",
+            Mark::Mission => "Super agent",
+        }
+    }
+
+    /// Its shapes, `radius` from the centre: a chief's ring round a dot, a
+    /// mission's diamond round a smaller one, filled.
+    pub(crate) fn shapes(self, centre: egui::Pos2, radius: f32, colour: Color32) -> Vec<egui::Shape> {
+        let line = egui::Stroke::new((radius * 0.24).max(1.2), colour);
+        let diamond = |reach: f32| vec![centre - vec2(0.0, reach), centre + vec2(reach, 0.0), centre + vec2(0.0, reach), centre - vec2(reach, 0.0)];
+        match self {
+            Mark::Dot => vec![egui::Shape::circle_filled(centre, radius * 0.8, colour)],
+            Mark::Chief => vec![egui::Shape::circle_stroke(centre, radius - line.width / 2.0, line),
+                                egui::Shape::circle_filled(centre, radius * 0.45, colour)],
+            Mark::Mission => vec![egui::Shape::closed_line(diamond(radius * 1.12 - line.width / 2.0), line),
+                                  egui::Shape::convex_polygon(diamond(radius * 0.52), colour, egui::Stroke::NONE)],
+        }
+    }
+}
+
+/// A mark in a row, named for a screen reader when it says something.
+fn mark(ui: &mut egui::Ui, mark: Mark, colour: Color32) {
+    let (rect, response) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+    if mark != Mark::Dot {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, mark.said()));
+    }
+    ui.painter().extend(mark.shapes(rect.center(), 5.0, colour));
+}
+
 fn dot(ui: &mut egui::Ui, colour: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, colour);
@@ -1435,8 +1487,8 @@ impl App {
             empty = false;
             let (colour, tag) = task_state(&task, by_id(&task["terminal"]));
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
-            let name = format!("{}{}", if task["super"] == true { "★ " } else { "" }, task["title"].as_str().unwrap_or(""));
-            if self.row(ui, colour, &name, &tag) {
+            let name = task["title"].as_str().unwrap_or("");
+            if self.row(ui, Mark::of(&task), colour, name, &tag) {
                 self.open_task(&task);
             }
         }
@@ -1446,7 +1498,7 @@ impl App {
             let colour = session_colour(&terminal);
             let free = kept.iter().find(|s| s["terminal"] == terminal["id"]);
             let worked = free.map(|s| s["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| terminal["worked"].as_i64().unwrap_or(0));
-            let row = self.row_response(ui, colour, terminal["title"].as_str().unwrap_or(""), &duration(worked));
+            let row = self.row_response(ui, Mark::Dot, colour, terminal["title"].as_str().unwrap_or(""), &duration(worked));
             if row.clicked() {
                 self.reveal_terminal(terminal["id"].as_str().unwrap_or(""));
             }
@@ -1459,7 +1511,7 @@ impl App {
             let status = agent["status"].as_str().unwrap_or("");
             let name = format!("{}{}", if agent["parent"].is_null() { "" } else { "↳ " }, agent["title"].as_str().unwrap_or(""));
             let tag = format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)));
-            if self.row(ui, status_colour(status), &name, &tag) {
+            if self.row(ui, Mark::Dot, status_colour(status), &name, &tag) {
                 self.tab = Tab::Work;
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
             }
@@ -1471,7 +1523,7 @@ impl App {
             ui.label(RichText::new("Sessions libres en pause").small().color(theme::WEAK()));
             for free in resting {
                 let tag = duration(free["worked"].as_i64().unwrap_or(0));
-                let row = self.row_response(ui, OFF, free["name"].as_str().unwrap_or(""), &tag)
+                let row = self.row_response(ui, Mark::Dot, OFF, free["name"].as_str().unwrap_or(""), &tag)
                     .on_hover_text("Reprendre cette session, avec sa conversation (clic droit : renommer, retirer)");
                 if row.clicked() {
                     self.resume_free(free["id"].as_str().unwrap_or(""));
@@ -1545,18 +1597,18 @@ impl App {
         }
     }
 
-    fn row(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> bool {
-        self.row_response(ui, colour, name, tag).clicked()
+    fn row(&self, ui: &mut egui::Ui, mark: Mark, colour: Color32, name: &str, tag: &str) -> bool {
+        self.row_response(ui, mark, colour, name, tag).clicked()
     }
 
     /// A row, as one answer for its name and its tag: to click, or to right-click.
-    fn row_response(&self, ui: &mut egui::Ui, colour: Color32, name: &str, tag: &str) -> egui::Response {
+    fn row_response(&self, ui: &mut egui::Ui, which: Mark, colour: Color32, name: &str, tag: &str) -> egui::Response {
         let id = ui.next_auto_id();
         if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) || ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0))) {
             ui.painter().rect_filled(egui::Rect::from_min_size(ui.cursor().min - vec2(4.0, 1.0), vec2(ui.available_width() + 8.0, 24.0)), 6.0, theme::IDLE());
         }
         let response = ui.horizontal(|ui| {
-            dot(ui, colour);
+            mark(ui, which, colour);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let tagged = ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click()));
                 let named = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2614,7 +2666,7 @@ impl App {
             if with_tools {
                 ui.set_min_height(TOOLS.y);
             }
-            dot(ui, colour);
+            mark(ui, task.as_ref().map(Mark::of).unwrap_or(Mark::Dot), colour);
             let worked = task.as_ref().map(|t| t["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| view["worked"].as_i64().unwrap_or(0));
             ui.small(duration(worked));
             let live = view["live_model"].as_str().unwrap_or("");
@@ -3811,28 +3863,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mission_s_star_has_five_points_the_first_one_up() {
+    fn a_chief_and_a_mission_are_told_apart_by_their_marks() {
+        assert_eq!(Mark::of(&serde_json::json!({"super": true})), Mark::Mission);
+        assert_eq!(Mark::of(&serde_json::json!({"subagent": true})), Mark::Dot);
+        assert_eq!(Mark::of(&serde_json::json!({"title": "A task"})), Mark::Chief);
         let centre = egui::pos2(10.0, 20.0);
-        let mesh = pages::star(centre, 6.0, Color32::RED);
-        assert_eq!(mesh.vertices.len(), 11, "the centre and ten corners");
-        assert_eq!(mesh.indices.len(), 30, "ten triangles");
-        let reach: Vec<f32> = mesh.vertices[1..].iter().map(|v| (v.pos - centre).length()).collect();
-        for (at, length) in reach.iter().enumerate() {
-            let expected = if at % 2 == 0 { 6.0 } else { 2.7 };
-            assert!((length - expected).abs() < 0.01, "corner {at}: {length}");
+        let within = |shapes: &[egui::Shape]| shapes.iter().map(|s| s.visual_bounding_rect()).reduce(|a, b| a.union(b)).unwrap();
+        // A chief: a ring, open in the middle, round a filled dot.
+        let chief = Mark::Chief.shapes(centre, 6.0, Color32::RED);
+        let [egui::Shape::Circle(ring), egui::Shape::Circle(inner)] = chief.as_slice() else { panic!("{chief:?}") };
+        assert!(ring.fill == Color32::TRANSPARENT && ring.stroke.color == Color32::RED && inner.fill == Color32::RED);
+        assert!(inner.radius + 1.0 < ring.radius - ring.stroke.width / 2.0, "a gap between the dot and its ring");
+        // A mission: a diamond, points up and to the sides, round a filled one.
+        let mission = Mark::Mission.shapes(centre, 6.0, Color32::RED);
+        let [egui::Shape::Path(outline), egui::Shape::Path(core)] = mission.as_slice() else { panic!("{mission:?}") };
+        assert!(outline.closed && outline.fill == Color32::TRANSPARENT && core.fill == Color32::RED);
+        assert_eq!(outline.points[0], centre - vec2(0.0, outline.points[1].x - centre.x), "a point straight up");
+        assert!(core.points[1].x - centre.x + 1.0 < outline.points[1].x - centre.x, "a gap between the two");
+        // Both about the same size, and the dot smaller.
+        let (a, b, d) = (within(&chief), within(&mission), within(&Mark::Dot.shapes(centre, 6.0, Color32::RED)));
+        assert!((a.width() - b.width()).abs() < 2.5, "{a:?} {b:?}");
+        assert!(d.width() < a.width());
+        for rect in [a, b, d] {
+            assert!((rect.center() - centre).length() < 0.01, "centred: {rect:?}");
         }
-        let top = mesh.vertices[1].pos;
-        assert!((top.x - centre.x).abs() < 0.01 && top.y < centre.y, "a point up: {top:?}");
-        let points: Vec<_> = (0..5).map(|at| mesh.vertices[1 + 2 * at].pos).collect();
-        let lowest = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-        assert!(points.iter().filter(|p| (p.y - lowest).abs() < 0.01).count() == 2, "two feet: {points:?}");
-        assert!(mesh.vertices.iter().all(|v| v.color == Color32::RED));
-        // Every triangle turns the same way: none folded over another.
-        let turn = |i: &[u32]| {
-            let (a, b, c) = (mesh.vertices[i[0] as usize].pos, mesh.vertices[i[1] as usize].pos, mesh.vertices[i[2] as usize].pos);
-            (b - a).x * (c - a).y - (b - a).y * (c - a).x
-        };
-        assert!(mesh.indices.chunks(3).all(|t| turn(t) > 0.0));
     }
 
     #[test]

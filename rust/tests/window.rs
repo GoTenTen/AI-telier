@@ -484,10 +484,12 @@ fn a_mission_starts_from_its_dialog() {
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
     assert_eq!(atelier.supers_running(), 1);
-    assert!(window.query_by_label_contains("★ Build the shop").is_some(), "marked in the list, whatever the page");
+    assert!(window.query_all_by_label("Build the shop").count() >= 1, "in the list, whatever the page");
+    assert!(window.query_all_by_label("Super agent").count() >= 1, "marked as a mission");
+    assert!(window.query_by_label("Chef d'orchestre").is_none(), "not as a chief");
     click(&mut window, "Paramètres");
     assert!(window.query_by_label("En cours : 1 / 2").is_some());
-    assert!(window.query_by_label_contains("★ Build the shop").is_some(), "marked in the list");
+    assert!(window.query_all_by_label("Build the shop").count() >= 1 && window.query_all_by_label("Super agent").count() >= 1, "marked in the list");
     atelier.shutdown();
 }
 
@@ -1540,6 +1542,8 @@ fn a_tasks_changes_are_read_then_merged_from_their_window() {
     fs::create_dir_all(copy.join("src")).unwrap();
     fs::write(copy.join("src").join("shop.lua"), "local shop = {}\n").unwrap();
     frames(&mut window);
+    assert!(window.query_all_by_label("Chef d'orchestre").count() >= 1, "a chief's task, marked as such");
+    assert!(window.query_by_label("Super agent").is_none());
     click(&mut window, "Changements");
     wait_for(&mut window, "the changes", |w| w.query_by_label("Fusionner dans main").is_some());
     window.get_by_label("src/shop.lua"); // the file, named in full in the list

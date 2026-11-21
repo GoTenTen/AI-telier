@@ -116,22 +116,6 @@ fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
 }
 
 /// A page's title and what it is for, painted: the side bar has the same words.
-/// A five-pointed star, filled, its points `radius` from the centre and the
-/// first one up: a fan of triangles from the centre, as the shape is not convex.
-pub(super) fn star(centre: egui::Pos2, radius: f32, colour: Color32) -> egui::Mesh {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(centre, colour);
-    for at in 0..10 {
-        let reach = if at % 2 == 0 { radius } else { radius * 0.45 };
-        let angle = std::f32::consts::PI * (at as f32 / 5.0 - 0.5);
-        mesh.colored_vertex(centre + reach * vec2(angle.cos(), angle.sin()), colour);
-    }
-    for at in 0..10 {
-        mesh.add_triangle(0, 1 + at, 1 + (at + 1) % 10);
-    }
-    mesh
-}
-
 pub(super) fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 46.0), Sense::hover());
     ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, title, theme::bold(22.0), theme::TEXT());
@@ -798,7 +782,7 @@ impl App {
                         for agent in &agents {
                             let status = agent["status"].as_str().unwrap_or("");
                             let title = agent["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Agent local");
-                            if self.row(ui, status_colour(status), title, &format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)))) {
+                            if self.row(ui, Mark::Dot, status_colour(status), title, &format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)))) {
                                 self.go(Tab::Work, None);
                                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
                             }
@@ -840,13 +824,8 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion : {title}")));
         let painter = ui.painter();
         painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
-        // A mission's mark is a star, as in the list of sessions; a chief's task a dot.
-        let mark = egui::pos2(rect.left() + 16.0, rect.center().y);
-        if task["super"] == true {
-            painter.add(star(mark, 6.5, colour));
-        } else {
-            painter.circle_filled(mark, 4.5, colour);
-        }
+        // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
+        painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
         let left = rect.left() + 30.0;
         let right_room = 250.0;
         let (shown, cut) = elide(ui, &title, &theme::bold(14.0), (rect.width() - 30.0 - right_room).max(80.0));
