@@ -3259,7 +3259,7 @@ impl App {
                 }
                 Dialog::Requests => {
                     ui.heading("Demandes des super agents");
-                    ui.weak("Ce qu'ils ont demandé à leur chef, les plus récentes d'abord, gardées d'une ouverture à l'autre. « Toujours autoriser » laisse passer la commande sans plus rien demander, pour ce projet.");
+                    ui.weak("Les commandes que les super agents ont demandé à lancer, les plus récentes en haut. Rien à faire pour celles déjà faites. « Toujours autoriser… » sert seulement si tu veux qu'ils puissent relancer une commande sans demander la prochaine fois.");
                     ui.add_space(6.0);
                     let requests = self.atelier.recent_requests();
                     if requests.is_empty() {
@@ -3299,7 +3299,14 @@ impl App {
                                         && let Err(problem) = self.atelier.answer_request(&ident, false, "refused by the player") {
                                         self.notice = problem.to_string();
                                     }
-                                    if !project.is_empty() && ui.button("Toujours autoriser…").clicked() {
+                                    let already = !project.is_empty() && crate::atelier::allowed_by(&self.atelier.always_allowed(&project), &command);
+                                    if already {
+                                        ui.label(RichText::new("déjà toujours autorisée").small().color(theme::WEAK()));
+                                        if ui.small_button("Voir la liste").clicked() {
+                                            self.dialog = Dialog::Allowed { project: project.clone(), rule: String::new(), request: None };
+                                            keep = false;
+                                        }
+                                    } else if !project.is_empty() && ui.button("Toujours autoriser…").clicked() {
                                         self.dialog = Dialog::Allowed { project: project.clone(), rule: command.clone(), request: waiting.then(|| ident.clone()) };
                                         keep = false;
                                     }
@@ -3313,7 +3320,7 @@ impl App {
                 }
                 Dialog::Allowed { project, rule, request } => {
                     ui.heading(format!("Toujours autorisé : {project}"));
-                    ui.weak("Les super agents de ce projet lancent ces commandes, et les mêmes avec d'autres mots après, sans rien demander. Jamais push, merge, rm ni ce qui change git, quoi qu'on écrive ici ; une commande ne peut pas en enchaîner une autre.");
+                    ui.weak("Les super agents de ce projet peuvent lancer ces commandes sans te demander. Les commandes dangereuses (push, merge, rm, tout ce qui change git) restent interdites, quoi qu'on mette ici.");
                     ui.add_space(6.0);
                     let rules = self.atelier.always_allowed(project);
                     if rules.is_empty() {
@@ -3331,14 +3338,19 @@ impl App {
                         });
                     }
                     ui.add_space(8.0);
-                    ui.label("Ajouter : garde le début qui compte (par exemple « python tools/check.py »).");
+                    ui.label("Ajouter une commande (facultatif), par exemple « python tools/check.py » :");
                     let field = ui.add(egui::TextEdit::multiline(rule).desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Commande à toujours autoriser"));
                     ui.horizontal(|ui| {
                         if ui.button("Fermer").clicked() {
                             keep = false;
                         }
-                        if ui.button("Toujours autoriser").clicked() {
+                        let listed = crate::atelier::allowed_by(&rules, rule);
+                        let empty = rule.trim().is_empty();
+                        if listed && !empty {
+                            ui.label(RichText::new("déjà dans la liste : rien à faire, tu peux fermer").color(theme::WEAK()));
+                        }
+                        if ui.add_enabled(!empty && !listed, egui::Button::new("Toujours autoriser")).clicked() {
                             match self.atelier.always_allow(project, rule) {
                                 Ok(kept) => {
                                     // The request it came from goes on at once, if its command is now allowed.

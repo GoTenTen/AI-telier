@@ -982,7 +982,10 @@ fn the_player_allows_a_command_for_good_and_a_running_mission_obeys_at_once() {
 
     // Never what a mission must not do, nor any code at all.
     for wide in ["", "   ", "bash", "python", "git", "Python.exe", "git push origin main", "git reset --hard", "rm -rf x", "python -c print(1)",
-                 "blender -b --python-expr x", "node -e x", "pwsh -Command x", "python tools/a.py; rm x", "python tools/a.py | sh", "python $(x)", "python a.py > out"] {
+                 "blender -b --python-expr x", "node -e x", "pwsh -Command x", "python tools/a.py; rm x", "python tools/a.py | sh", "python $(x)", "python a.py > out",
+                 // A program by its full path is still that program.
+                 r"C:\Python\python.exe", r#""C:/Program Files/Python/python.exe""#, r#""C:/Program Files/Python/python.exe" -c x"#,
+                 r#""C:/Dev/tools-ext/blender-5.2.3-windows-x64/blender.exe" --background --factory-startup --python tools/kit/lab_export.py"#] {
         assert!(atelier.always_allow("Demo", wide).is_err(), "{wide:?}");
     }
     assert!(atelier.always_allow("Nope", "python tools/check.py").is_err(), "a known project");
@@ -991,6 +994,9 @@ fn the_player_allows_a_command_for_good_and_a_running_mission_obeys_at_once() {
     assert_eq!(atelier.always_allow("Demo", "  python   tools/check.py ").unwrap(), "python tools/check.py", "tidied");
     atelier.always_allow("Demo", "python tools/check.py").unwrap();
     assert_eq!(atelier.always_allowed("Demo"), vec!["python tools/check.py"], "once");
+    let rules = atelier.always_allowed("Demo");
+    assert!(atelier::atelier::allowed_by(&rules, "python tools/check.py") && atelier::atelier::allowed_by(&rules, " python  tools/check.py --fast"), "the rule, and more words after");
+    assert!(!atelier::atelier::allowed_by(&rules, "python tools/check.pyx") && !atelier::atelier::allowed_by(&rules, "python tools"), "not another command");
     assert_eq!(guard("python tools/check.py --fast"), "auto_approve", "the running mission, at once");
     assert_eq!(guard("python tools/check.py 2>&1 | tail -20"), "auto_approve");
     for line in ["python tools/check.py; rm x", "python tools/check.pyx", "python tools/other.py", "python tools/check.py > x"] {

@@ -97,15 +97,31 @@ pub fn too_wide(rule: &str) -> Option<String> {
     if antigravity::plain_parts(rule).is_none_or(|parts| parts.len() != 1) {
         return Some("une seule commande, sans ; & | > ni $ : elle lancerait autre chose que ce qu'elle dit".to_owned());
     }
-    let words: Vec<String> = rule.split_whitespace().map(str::to_lowercase).collect();
-    let program = words[0].trim_end_matches(".exe");
-    if words.len() == 1 && PROGRAMS.contains(&program) {
-        return Some(format!("« {} » seul autoriserait n'importe quoi : écris aussi ce qu'il lance (par exemple « bash tools/test.sh »)", words[0]));
+    let lowered = rule.to_lowercase();
+    // A program by its full path, quoted (spaces and all) or not, is still that program.
+    let (first, rest) = match lowered.chars().next() {
+        Some(quote @ ('"' | '\'')) => match lowered[1..].find(quote) {
+            Some(end) => (&lowered[1..=end], &lowered[end + 2..]),
+            None => (&lowered[1..], ""),
+        },
+        _ => lowered.split_once(' ').unwrap_or((&lowered, "")),
+    };
+    let program = first.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe");
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    if words.is_empty() && PROGRAMS.contains(&program) {
+        return Some(format!("« {program} » seul autoriserait n'importe quoi : écris aussi ce qu'il lance (par exemple « bash tools/test.sh »)"));
     }
-    if PROGRAMS.contains(&program) && words[1..].iter().any(|word| ANY_CODE.iter().any(|flag| word == flag || word.starts_with(&format!("{flag}=")))) {
+    if PROGRAMS.contains(&program) && words.iter().any(|word| ANY_CODE.iter().any(|flag| word == flag || word.starts_with(&format!("{flag}=")))) {
         return Some("cela lancerait n'importe quel code : c'est la case « Python et Blender » qui le permet, dans un cadre fermé".to_owned());
     }
     None
+}
+
+/// Whether one of the rules already lets this command through: the rule
+/// itself, or the rule with more words after.
+pub fn allowed_by(rules: &[String], command: &str) -> bool {
+    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    rules.iter().any(|rule| command == *rule || command.starts_with(&format!("{rule} ")))
 }
 
 /// Antigravity's files in a copy stay out of its commits.

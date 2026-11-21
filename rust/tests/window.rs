@@ -776,6 +776,25 @@ fn a_request_is_allowed_for_good_from_the_window() {
     assert_ne!(world.atelier.request_status(asked["id"].as_str().unwrap()).unwrap()["status"], "waiting", "the request goes on at once");
     assert!(window.query_by_label("Retirer : whoami").is_some(), "listed, to take back");
 
+    // Nothing to add: the button waits, and a command already listed says so.
+    assert!(window.query_by_label_contains("autoriserait tout").is_none(), "no warning before anything is typed");
+    click(&mut window, "Toujours autoriser");
+    assert!(window.query_by_label_contains("autoriserait tout").is_none(), "an empty field does nothing");
+    let field = window.get_by_label("Commande à toujours autoriser");
+    field.focus();
+    field.type_text("whoami --all");
+    frames(&mut window);
+    assert!(window.query_by_label_contains("déjà dans la liste").is_some());
+    click(&mut window, "Toujours autoriser");
+    assert_eq!(world.atelier.always_allowed("Demo"), vec!["whoami"], "nothing added twice");
+    click(&mut window, "Fermer");
+    click(&mut window, "Paramètres");
+    click(&mut window, "Leurs demandes");
+    assert!(window.query_by_label("déjà toujours autorisée").is_some(), "the request says it is allowed");
+    assert!(window.query_by_label("Toujours autoriser…").is_none(), "and offers nothing more");
+    click(&mut window, "Voir la liste");
+    assert!(window.query_by_label("Retirer : whoami").is_some(), "back to the list");
+
     // A rule that lets anything through is refused, and says why.
     let field = window.get_by_label("Commande à toujours autoriser");
     field.focus();
