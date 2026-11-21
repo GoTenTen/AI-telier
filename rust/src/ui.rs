@@ -3811,6 +3811,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mission_s_star_has_five_points_the_first_one_up() {
+        let centre = egui::pos2(10.0, 20.0);
+        let mesh = pages::star(centre, 6.0, Color32::RED);
+        assert_eq!(mesh.vertices.len(), 11, "the centre and ten corners");
+        assert_eq!(mesh.indices.len(), 30, "ten triangles");
+        let reach: Vec<f32> = mesh.vertices[1..].iter().map(|v| (v.pos - centre).length()).collect();
+        for (at, length) in reach.iter().enumerate() {
+            let expected = if at % 2 == 0 { 6.0 } else { 2.7 };
+            assert!((length - expected).abs() < 0.01, "corner {at}: {length}");
+        }
+        let top = mesh.vertices[1].pos;
+        assert!((top.x - centre.x).abs() < 0.01 && top.y < centre.y, "a point up: {top:?}");
+        let points: Vec<_> = (0..5).map(|at| mesh.vertices[1 + 2 * at].pos).collect();
+        let lowest = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(points.iter().filter(|p| (p.y - lowest).abs() < 0.01).count() == 2, "two feet: {points:?}");
+        assert!(mesh.vertices.iter().all(|v| v.color == Color32::RED));
+        // Every triangle turns the same way: none folded over another.
+        let turn = |i: &[u32]| {
+            let (a, b, c) = (mesh.vertices[i[0] as usize].pos, mesh.vertices[i[1] as usize].pos, mesh.vertices[i[2] as usize].pos);
+            (b - a).x * (c - a).y - (b - a).y * (c - a).x
+        };
+        assert!(mesh.indices.chunks(3).all(|t| turn(t) > 0.0));
+    }
+
+    #[test]
     fn durations_read_like_the_old_page() {
         assert_eq!(duration(45), "45 s");
         assert_eq!(duration(200), "3 min 20");
