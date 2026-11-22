@@ -616,9 +616,11 @@ fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
     ui.painter().rect_filled(filled, 2.0, colour);
 }
 
+/// The head of one group of figures (a plan, Antigravity, this PC): bold and in
+/// the theme's colour, to find each group at a glance.
 fn meter_title(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(2.0);
-    ui.label(RichText::new(title).small().strong());
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).font(theme::bold(13.0)).color(theme::ACCENT()));
 }
 
 /// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
@@ -2461,7 +2463,9 @@ impl App {
             Some(most) => format!("Consommation · Claude {most:.0} %"),
             None => "Consommation".to_owned(),
         };
-        egui::CollapsingHeader::new(RichText::new(heading).small().strong()).id_salt("consumption").default_open(false).show(ui, |ui| self.meters(ui));
+        // A probe can show it unfolded.
+        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
+        egui::CollapsingHeader::new(RichText::new(heading).small().strong()).id_salt("consumption").default_open(unfolded).show(ui, |ui| self.meters(ui));
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, None).clicked() {
