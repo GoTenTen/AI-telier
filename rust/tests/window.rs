@@ -626,6 +626,12 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
         assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
     }
     assert!(window.get_by_label("Gemini 5 h").rect().min.y < window.get_by_label("Gemini sem.").rect().min.y, "the short window first");
+    // The five-hour limit says when it starts again, on this PC's clock; the week says nothing.
+    let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 7, 3, 55, 33]).unwrap();
+    let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
+    let again = window.get_by_label(&said).rect();
+    assert!(again.min.y > window.get_by_label("Gemini 5 h").rect().min.y && again.min.y < window.get_by_label("Gemini sem.").rect().min.y, "just under its line");
+    assert_eq!(window.get_all_by_label_contains("Repart").count(), 1, "only the five-hour limit");
     assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 
     // The model first, then its effort: the id says both.

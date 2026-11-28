@@ -630,7 +630,29 @@ fn session_reset(resets: &str, today: u32) -> Option<String> {
     let mut words = resets.split_whitespace();
     let day: u32 = words.next()?.parse().ok()?;
     let clock = words.last().filter(|w| w.contains(':'))?;
-    Some(if day == today { format!("Repart à {clock}") } else { format!("Repart demain à {clock}") })
+    Some(again_at(day, clock, today))
+}
+
+fn again_at(day: u32, clock: &str, today: u32) -> String {
+    if day == today { format!("Repart à {clock}") } else { format!("Repart demain à {clock}") }
+}
+
+/// The parts of a moment Antigravity gives in UTC: "2026-11-07 03:55:33 UTC".
+fn utc_parts(resets: &str) -> Option<[u16; 6]> {
+    let (date, rest) = resets.trim().split_once(' ')?;
+    let time = rest.strip_suffix("UTC")?.trim();
+    let mut parts = date.split('-').chain(time.split(':')).map(|p| p.parse::<u16>().ok());
+    let mut found = [0u16; 6];
+    for part in &mut found {
+        *part = parts.next()??;
+    }
+    (parts.next().is_none() && (1..=12).contains(&found[1]) && (1..=31).contains(&found[2])).then_some(found)
+}
+
+/// When Gemini's five-hour limit starts again, on the player's clock.
+fn utc_reset(resets: &str, today: u32) -> Option<String> {
+    let (day, hour, minute) = crate::system::utc_to_local(utc_parts(resets)?)?;
+    Some(again_at(day, &format!("{hour}:{minute:02}"), today))
 }
 
 /// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
@@ -2528,6 +2550,10 @@ impl App {
                         let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
                         let hover = format!("Repart le {}", limit["resets"].as_str().unwrap_or(""));
                         meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, &hover);
+                        // Its five-hour limit says when it starts again, as Claude's session does.
+                        if wanted && let Some(again) = utc_reset(limit["resets"].as_str().unwrap_or(""), crate::system::local_day()) {
+                            ui.label(RichText::new(again).small().color(theme::WEAK()));
+                        }
                     }
                 }
             }
@@ -3889,6 +3915,17 @@ mod tests {
         assert_eq!(session_reset("25 déc.", 25), None, "no time, nothing to say");
         assert_eq!(session_reset("", 25), None);
         assert_eq!(session_reset("soon", 25), None, "what could not be read");
+
+        assert_eq!(utc_parts("2026-11-07 03:55:33 UTC"), Some([2026, 11, 7, 3, 55, 33]));
+        for odd in ["", "soon", "2026-11-07 03:55:33", "2026-13-07 03:55:33 UTC", "2026-11-07 03:55 UTC", "2026-11-07 03:55:33:01 UTC"] {
+            assert_eq!(utc_parts(odd), None, "{odd:?}");
+        }
+        // On this PC's clock: what Windows says the same moment is here.
+        let here = crate::system::utc_to_local([2026, 7, 14, 12, 5, 0]).unwrap();
+        assert_eq!(here.2, 5, "whole hours apart, here");
+        assert_eq!(utc_reset("2026-07-14 12:05:00 UTC", here.0).as_deref(), Some(format!("Repart à {}:05", here.1).as_str()));
+        assert!(utc_reset("2026-07-14 12:05:00 UTC", here.0 + 1).unwrap().starts_with("Repart demain à"));
+        assert_eq!(utc_reset("2026-07-14 12:05:00", 14), None);
     }
 
     #[test]

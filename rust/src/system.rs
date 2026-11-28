@@ -65,6 +65,18 @@ pub fn local_day() -> u32 {
     u32::from(time.wDay)
 }
 
+/// A moment given in UTC (year, month, day, hour, minute, second), on the
+/// player's clock as it will be then, summer time included: (day, hour, minute).
+pub fn utc_to_local(utc: [u16; 6]) -> Option<(u32, u32, u32)> {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    let [year, month, day, hour, minute, second] = utc;
+    let given = SYSTEMTIME { wYear: year, wMonth: month, wDayOfWeek: 0, wDay: day, wHour: hour, wMinute: minute, wSecond: second, wMilliseconds: 0 };
+    // SAFETY: both structures live for the call; no time zone given means the PC's own.
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let done = unsafe { windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(std::ptr::null(), &given, &mut local) };
+    (done != 0).then(|| (u32::from(local.wDay), u32::from(local.wHour), u32::from(local.wMinute)))
+}
+
 /// The last `count` characters: never cuts a character in two.
 pub fn tail(text: &str, count: usize) -> &str {
     match text.char_indices().rev().nth(count.saturating_sub(1)) {
