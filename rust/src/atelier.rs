@@ -3008,6 +3008,15 @@ impl Atelier {
         (self.sound)(sound, volume);
     }
 
+    /// What the plans allow, read now: Claude's, then Antigravity's.
+    pub fn read_usage(&self) {
+        let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
+        if let Some(limits) = claude_info::usage(&claude, &self.paths.usage) {
+            *self.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
+        }
+        self.read_agy_usage();
+    }
+
     pub fn refresh_usage(&self) {
         self.usage_now.store(true, Ordering::SeqCst);
     }
@@ -3092,11 +3101,7 @@ impl Atelier {
                 }
                 if me.usage_now.swap(false, Ordering::SeqCst) || now() - last_usage > USAGE_EVERY {
                     last_usage = now();
-                    let claude = me.config()["claude"].as_str().unwrap_or("").to_owned();
-                    if let Some(limits) = claude_info::usage(&claude, &me.paths.usage) {
-                        *me.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
-                    }
-                    me.read_agy_usage();
+                    me.read_usage();
                     if me.agy_models.lock().unwrap().is_empty() {
                         me.refresh_models();
                     }

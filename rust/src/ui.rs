@@ -623,6 +623,16 @@ fn meter_title(ui: &mut egui::Ui, title: &str) {
     ui.label(RichText::new(title).font(theme::bold(13.0)).color(theme::ACCENT()));
 }
 
+/// When the five-hour limit starts again, from what /usage gave ("31 oct. 22:30"):
+/// "Repart à 22:30" today, "Repart demain à 1:30" past midnight; nothing
+/// without a time.
+fn session_reset(resets: &str, today: u32) -> Option<String> {
+    let mut words = resets.split_whitespace();
+    let day: u32 = words.next()?.parse().ok()?;
+    let clock = words.last().filter(|w| w.contains(':'))?;
+    Some(if day == today { format!("Repart à {clock}") } else { format!("Repart demain à {clock}") })
+}
+
 /// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
 fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, hover: &str) {
     let colour = colour.unwrap_or(if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK });
@@ -2492,6 +2502,11 @@ impl App {
                 let resets = limit["resets"].as_str().unwrap_or("");
                 let hover = if resets.is_empty() { String::new() } else { format!("Repart {resets}") };
                 meter(ui, limit["name"].as_str().unwrap_or(""), limit["percent"].as_f64().unwrap_or(0.0), None, &hover);
+                // The five-hour limit says when it starts again, read with the figures.
+                if limit["name"] == "Session"
+                    && let Some(again) = session_reset(resets, crate::system::local_day()) {
+                    ui.label(RichText::new(again).small().color(theme::WEAK()));
+                }
             }
         }
         let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
@@ -3865,6 +3880,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_session_says_when_it_starts_again() {
+        assert_eq!(session_reset("28 nov. 22:30", 28).as_deref(), Some("Repart à 22:30"));
+        assert_eq!(session_reset("29 nov. 1:00", 28).as_deref(), Some("Repart demain à 1:00"));
+        assert_eq!(session_reset("1 déc. 0:00", 30).as_deref(), Some("Repart demain à 0:00"), "across a month");
+        assert_eq!(session_reset("25 déc.", 25), None, "no time, nothing to say");
+        assert_eq!(session_reset("", 25), None);
+        assert_eq!(session_reset("soon", 25), None, "what could not be read");
+    }
 
     #[test]
     fn a_chief_and_a_mission_are_told_apart_by_their_marks() {

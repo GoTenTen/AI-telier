@@ -54,6 +54,17 @@ pub fn new_ident() -> String {
     format!("{:02}{:02}-{:02}{:02}{:02}-{}", time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, random_hex())
 }
 
+/// Today's day of the month, on the player's clock.
+pub fn local_day() -> u32 {
+    // SAFETY: GetLocalTime only fills the structure it is given.
+    let time = unsafe {
+        let mut time = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
+        time
+    };
+    u32::from(time.wDay)
+}
+
 /// The last `count` characters: never cuts a character in two.
 pub fn tail(text: &str, count: usize) -> &str {
     match text.char_indices().rev().nth(count.saturating_sub(1)) {

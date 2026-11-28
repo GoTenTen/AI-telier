@@ -15,6 +15,22 @@ fn main() {
             println!("Fetching available models...\ngemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)");
             return;
         }
+        ["-p", "/usage", "--output-format", "json"] => {
+            // Claude's plan, once a test asks for it: the session starts again tonight.
+            if std::path::Path::new(&format!("{}.usage", std::env::var("FAKE_CLI_LOG").unwrap_or_default())).exists() {
+                // SAFETY: GetLocalTime only fills the structure it is given.
+                let today = unsafe {
+                    let mut time = std::mem::zeroed();
+                    windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
+                    time
+                };
+                const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                let result = format!("Current session: 12% used · resets {} {}, 11pm (Europe/Paris)\nCurrent week (all models): 24% used · resets Dec 4, 8pm (Europe/Paris)",
+                                     MONTHS[usize::from(today.wMonth) - 1], today.wDay);
+                println!("{}", json!({"result": result}));
+            }
+            return;
+        }
         ["-p", "/usage"] => {
             if std::path::Path::new(&agy_marker).exists() {
                 println!("Gemini Models\tWeekly Limit Remaining\t80%\t2026-11-13T22:55:33Z\nGemini Models\tFive Hour Limit Remaining\t25%\t2026-11-07T03:55:33Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t2026-11-13T23:00:49Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t100%\t2026-11-13T23:00:49Z");

@@ -513,6 +513,24 @@ fn the_processor_shows_at_the_bottom_left() {
 }
 
 #[test]
+fn the_session_says_when_it_starts_again() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fs::write(format!("{}.usage", world.cli_log.display()), "x").unwrap();
+    let mut window = world.window();
+    world.atelier.read_usage();
+    assert!(world.atelier.usage_info().is_some(), "the plan's figures");
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    open_consumption(&mut window);
+    let session = window.get_by_label("Session").rect();
+    let again = window.get_by_label("Repart à 23:00").rect();
+    assert!(again.min.y > session.min.y && again.min.y < window.get_by_label("Semaine").rect().min.y, "just under the session's line");
+    assert!(window.query_by_label_contains("Repart à 20:00").is_none() && window.query_by_label_contains("Repart demain").is_none(), "the week says nothing");
+    world.atelier.shutdown();
+}
+
+#[test]
 fn signing_in_and_out_from_the_settings() {
     let _guard = one_at_a_time();
     let world = World::new();
