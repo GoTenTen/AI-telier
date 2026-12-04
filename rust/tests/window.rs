@@ -544,9 +544,9 @@ fn claude_s_skills_are_listed_and_turned_on_and_off_from_the_settings() {
     let mut window = world.window();
     frames(&mut window);
     click(&mut window, "Paramètres");
-    click(&mut window, "Skills de Claude (2)");
-    assert!(window.query_by_label("Skills de Claude").is_some());
-    assert!(window.query_by_label("Les tiens, pour tous les projets").is_some() && window.query_by_label("Du compte Claude").is_some());
+    click(&mut window, "Skills de Claude et d'Antigravity (2)");
+    assert_eq!(window.query_all_by_label("Les tiens, pour tous les projets").count(), 2, "Claude Code's and Antigravity's");
+    assert!(window.query_by_label("Du compte Claude").is_some());
     assert!(window.query_by_label("A map of the code, read first").is_some(), "what it is for");
     assert!(window.query_by_label("Skill : docx").is_none() && window.query_by_label("docx").is_some(), "the account's: shown, no switch");
 
@@ -558,11 +558,26 @@ fn claude_s_skills_are_listed_and_turned_on_and_off_from_the_settings() {
     assert!(home.join("skills").join("graph").join("SKILL.md").exists(), "back");
     assert!(home.join("skills").join("synced").join("b").join("docx").exists(), "the account's untouched");
 
+    // Copied for Antigravity, adapted, and listed there.
+    assert!(window.query_by_label("Copier vers Antigravity : docx").is_none(), "the account's stay Claude's");
+    click(&mut window, "Copier vers Antigravity : graphify");
+    let copy = world.atelier.paths.gemini_home.join("config").join("skills").join("graph").join("SKILL.md");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "---
+name: graph
+description: \"A map of the code, read first\"
+---
+");
+    assert!(window.query_by_label_contains("est copié pour Antigravity").is_some(), "says so");
+    assert!(window.query_by_label("Skill Antigravity : graph").is_some(), "listed with Antigravity's");
+    assert!(window.query_by_label("déjà dans Antigravity").is_some() && window.query_by_label("Copier vers Antigravity : graphify").is_none(), "not twice");
+    click(&mut window, "Skill Antigravity : graph");
+    assert!(world.atelier.paths.gemini_home.join("config").join("skills-off").join("graph").join("SKILL.md").exists(), "put aside the same way");
+
     // A project's own skills, in their own group.
     let repo = PathBuf::from(world.atelier.config()["projects"]["Demo"]["path"].as_str().unwrap());
     skill(repo.join(".claude").join("skills").join("luau"), "---\nname: luau-style\n---\n");
     click(&mut window, "Fermer");
-    click(&mut window, "Skills de Claude (3)");
+    click(&mut window, "Skills de Claude et d'Antigravity (4)");
     assert!(window.query_by_label("Du projet Demo").is_some() && window.query_by_label("Skill : luau-style").is_some());
     world.atelier.shutdown();
 }

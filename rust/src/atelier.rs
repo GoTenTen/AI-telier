@@ -2480,21 +2480,43 @@ impl Atelier {
         Ok(rule)
     }
 
-    /// Claude Code's skills: the player's, each project's, the account's.
-    pub fn skills(&self) -> Vec<crate::skills::Skill> {
-        let config = self.config();
-        let projects: Vec<(String, PathBuf)> = config["projects"].as_object().into_iter().flatten()
-            .filter_map(|(name, project)| project["path"].as_str().map(|path| (name.clone(), PathBuf::from(path))))
-            .collect();
-        crate::skills::list(&self.paths.claude_home, &projects)
+    fn skill_homes(&self) -> crate::skills::Homes {
+        crate::skills::Homes { claude: self.paths.claude_home.clone(), gemini: self.paths.gemini_home.clone() }
     }
 
-    /// The player turns one of their skills on or off, from the window. Claude
-    /// Code sees it at the next session it starts.
+    fn project_folders(&self) -> Vec<(String, PathBuf)> {
+        self.config()["projects"].as_object().into_iter().flatten()
+            .filter_map(|(name, project)| project["path"].as_str().map(|path| (name.clone(), PathBuf::from(path))))
+            .collect()
+    }
+
+    /// The skills of Claude Code (the player's, each project's, the account's)
+    /// and of Antigravity (the player's, each project's).
+    pub fn skills(&self) -> Vec<crate::skills::Skill> {
+        crate::skills::list(&self.skill_homes(), &self.project_folders())
+    }
+
+    fn skill(&self, folder: &str) -> Answer<crate::skills::Skill> {
+        Ok(self.skills().into_iter().find(|s| s.folder == Path::new(folder)).ok_or_else(|| format!("no such skill: {folder}"))?)
+    }
+
+    /// The player turns one of their skills on or off, from the window. The
+    /// program sees it at the next session it starts.
     pub fn set_skill(&self, folder: &str, on: bool) -> Answer<()> {
-        let skill = self.skills().into_iter().find(|s| s.folder == Path::new(folder)).ok_or_else(|| format!("no such skill: {folder}"))?;
-        crate::skills::set(&skill, on)?;
+        crate::skills::set(&self.skill(folder)?, on)?;
         Ok(())
+    }
+
+    /// Whether a skill of Claude's is already in Antigravity, on or off.
+    pub fn skill_in_antigravity(&self, skill: &crate::skills::Skill) -> bool {
+        crate::skills::antigravity_place(&self.skill_homes(), skill, &self.project_folders()).is_some_and(|p| p.exists())
+    }
+
+    /// The player copies a skill of Claude's for Antigravity, from the window:
+    /// gives the words in it only Claude understands, to read again.
+    pub fn copy_skill_to_antigravity(&self, folder: &str) -> Answer<Vec<String>> {
+        let copied = crate::skills::copy_to_antigravity(&self.skill_homes(), &self.skill(folder)?, &self.project_folders())?;
+        Ok(copied.to_check)
     }
 
     pub fn forget_allowed(&self, project: &str, rule: &str) -> Answer<()> {

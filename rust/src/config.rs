@@ -24,6 +24,8 @@ pub struct Paths {
     pub images: PathBuf,
     /// Claude Code's own folder, where the player's skills are (~/.claude).
     pub claude_home: PathBuf,
+    /// Antigravity's own folder, where its skills are (~/.gemini).
+    pub gemini_home: PathBuf,
 }
 
 impl Paths {
@@ -36,11 +38,12 @@ impl Paths {
             usage: top.join("usage"),
             images: top.join("images"),
             claude_home: top.join("claude-home"),
+            gemini_home: top.join("gemini-home"),
         }
     }
 
     pub fn standard() -> Self {
-        Self { claude_home: home().join(".claude"), ..Self::under(&home().join(".atelier")) }
+        Self { claude_home: home().join(".claude"), gemini_home: home().join(".gemini"), ..Self::under(&home().join(".atelier")) }
     }
 }
 

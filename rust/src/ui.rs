@@ -397,7 +397,7 @@ enum Dialog {
     /// What the super agents asked their chief, this session.
     Requests,
     /// Claude Code's skills, read when opened and after each change.
-    Skills(Vec<crate::skills::Skill>),
+    Skills { list: Vec<crate::skills::Skill>, said: String },
     /// A project's commands its missions run without asking; `request` is the one it came from, still waiting.
     Allowed { project: String, rule: String, request: Option<String> },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
@@ -1212,7 +1212,7 @@ impl App {
                 Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("requests") => Dialog::Requests,
-            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("skills") => Dialog::Skills(atelier.skills()),
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("skills") => Dialog::Skills { list: atelier.skills(), said: String::new() },
             _ => Dialog::None,
         };
         let project_open = if probe.is_some() {
@@ -2410,10 +2410,10 @@ impl App {
         }
         ui.add_space(6.0);
         card(ui, |ui| {
-            title(ui, "Claude Code", "");
+            title(ui, "Skills", "");
             let count = self.atelier.skills().len();
-            if wide_with(ui, icon::LIBRARY, &format!("Skills de Claude ({count})"), Look::Plain) {
-                self.dialog = Dialog::Skills(self.atelier.skills());
+            if wide_with(ui, icon::LIBRARY, &format!("Skills de Claude et d'Antigravity ({count})"), Look::Plain) {
+                self.dialog = Dialog::Skills { list: self.atelier.skills(), said: String::new() };
             }
         });
         card(ui, |ui| {
@@ -3364,57 +3364,94 @@ impl App {
                         }
                     });
                 }
-                Dialog::Skills(skills) => {
-                    use crate::skills::Place;
-                    ui.heading("Skills de Claude");
-                    ui.weak("Des savoir-faire que Claude Code charge de lui-même quand une tâche en a besoin. Un skill coupé est mis de côté, pas effacé ; Claude le voit à sa prochaine session.");
+                Dialog::Skills { list: skills, said } => {
+                    use crate::skills::{Place, Tool};
+                    ui.heading("Skills");
+                    ui.weak("Des savoir-faire que Claude Code et Antigravity chargent d'eux-mêmes quand une tâche en a besoin. Un skill coupé est mis de côté, pas effacé ; il revient à la prochaine session.");
                     ui.add_space(6.0);
                     let mut changed = false;
-                    egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                        let mut groups: Vec<(String, Place)> = vec![("Les tiens, pour tous les projets".to_owned(), Place::Mine)];
-                        for skill in skills.iter() {
-                            if let Place::Project(name) = &skill.place
-                                && !groups.iter().any(|(_, place)| place == &skill.place) {
-                                groups.push((format!("Du projet {name}"), skill.place.clone()));
-                            }
-                        }
-                        groups.push(("Du compte Claude".to_owned(), Place::Account));
-                        for (heading, place) in groups {
-                            let here: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.place == place).collect();
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(heading).font(theme::bold(13.0)).color(theme::ACCENT()));
-                            if here.is_empty() {
-                                let place = self.atelier.paths.claude_home.join("skills").join("<nom>").join("SKILL.md");
-                                ui.label(RichText::new(format!("Aucun pour l'instant. Un skill se range dans {}.", place.display())).small().color(theme::WEAK()));
-                            }
-                            if place == Place::Account && !here.is_empty() {
-                                ui.label(RichText::new("Apportés par ton compte : ils se règlent dans l'app Claude.").small().color(theme::WEAK()));
-                            }
-                            for skill in here {
-                                if place == Place::Account {
-                                    ui.horizontal(|ui| {
-                                        dot(ui, OK);
-                                        ui.label(RichText::new(&skill.name).strong());
-                                    });
-                                } else {
-                                    let mut on = skill.on;
-                                    let toggle = ui.checkbox(&mut on, RichText::new(&skill.name).strong());
-                                    toggle.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, format!("Skill : {}", skill.name)));
-                                    if toggle.changed() {
-                                        match self.atelier.set_skill(&skill.folder.to_string_lossy(), on) {
-                                            Ok(()) => changed = true,
-                                            Err(problem) => self.notice = problem.to_string(),
-                                        }
-                                    }
+                    egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                        for tool in [Tool::Claude, Tool::Antigravity] {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(if tool == Tool::Claude { "Claude Code" } else { "Antigravity" }).font(theme::bold(16.0)).color(theme::TEXT()));
+                            let mine = if tool == Tool::Claude { self.atelier.paths.claude_home.join("skills") } else { self.atelier.paths.gemini_home.join("config").join("skills") };
+                            let mut groups: Vec<(String, Place)> = vec![("Les tiens, pour tous les projets".to_owned(), Place::Mine)];
+                            for skill in skills.iter().filter(|s| s.tool == tool) {
+                                if let Place::Project(name) = &skill.place
+                                    && !groups.iter().any(|(_, place)| place == &skill.place) {
+                                    groups.push((format!("Du projet {name}"), skill.place.clone()));
                                 }
-                                if !skill.description.is_empty() {
-                                    ui.add(egui::Label::new(RichText::new(elide_plain(&skill.description, 160).0).small().color(theme::WEAK())).wrap());
+                            }
+                            if tool == Tool::Claude {
+                                groups.push(("Du compte Claude".to_owned(), Place::Account));
+                            }
+                            for (heading, place) in groups {
+                                let here: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.tool == tool && s.place == place).collect();
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(heading).font(theme::bold(13.0)).color(theme::ACCENT()));
+                                if here.is_empty() {
+                                    let shown = mine.join("<nom>").join("SKILL.md");
+                                    ui.label(RichText::new(format!("Aucun pour l'instant. Un skill se range dans {}.", shown.display())).small().color(theme::WEAK()));
+                                }
+                                if place == Place::Account && !here.is_empty() {
+                                    ui.label(RichText::new("Apportés par ton compte : ils se règlent dans l'app Claude.").small().color(theme::WEAK()));
+                                }
+                                for skill in here {
+                                    let folder = skill.folder.to_string_lossy().into_owned();
+                                    ui.horizontal(|ui| {
+                                        if place == Place::Account {
+                                            dot(ui, OK);
+                                            ui.label(RichText::new(&skill.name).strong());
+                                            return;
+                                        }
+                                        let mut on = skill.on;
+                                        let label = if tool == Tool::Claude { format!("Skill : {}", skill.name) } else { format!("Skill Antigravity : {}", skill.name) };
+                                        let toggle = ui.checkbox(&mut on, RichText::new(&skill.name).strong());
+                                        toggle.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label.clone()));
+                                        if toggle.changed() {
+                                            match self.atelier.set_skill(&folder, on) {
+                                                Ok(()) => changed = true,
+                                                Err(problem) => self.notice = problem.to_string(),
+                                            }
+                                        }
+                                        if tool == Tool::Claude {
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if self.atelier.skill_in_antigravity(skill) {
+                                                    ui.label(RichText::new("déjà dans Antigravity").small().color(theme::WEAK()));
+                                                    return;
+                                                }
+                                                let copy = ui.small_button("Copier vers Antigravity")
+                                                    .on_hover_text("Le même skill pour Antigravity, adapté comme il le demande : nommé d'après son dossier, avec sa description. L'original ne change pas.");
+                                                copy.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Copier vers Antigravity : {}", skill.name)));
+                                                if copy.clicked() {
+                                                    match self.atelier.copy_skill_to_antigravity(&folder) {
+                                                        Ok(to_check) if to_check.is_empty() => {
+                                                            *said = format!("« {} » est copié pour Antigravity.", skill.name);
+                                                            changed = true;
+                                                        }
+                                                        Ok(to_check) => {
+                                                            let words: Vec<String> = to_check.iter().map(|w| format!("« {w} »")).collect();
+                                                            *said = format!("« {} » est copié pour Antigravity. À relire : il parle de {}, propre à Claude.", skill.name, words.join(", "));
+                                                            changed = true;
+                                                        }
+                                                        Err(problem) => self.notice = problem.to_string(),
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                    if !skill.description.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(elide_plain(&skill.description, 160).0).small().color(theme::WEAK())).wrap());
+                                    }
                                 }
                             }
                         }
                     });
                     if changed {
                         *skills = self.atelier.skills();
+                    }
+                    if !said.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(said.as_str()).small().color(theme::ACCENT())).wrap());
                     }
                     ui.add_space(6.0);
                     if ui.button("Fermer").clicked() {
