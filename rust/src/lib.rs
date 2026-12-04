@@ -14,6 +14,7 @@ pub mod insights;
 pub mod mcp;
 pub mod opencode;
 pub mod projects;
+pub mod skills;
 pub mod sounds;
 pub mod system;
 pub mod terminal;

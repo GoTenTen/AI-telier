@@ -136,6 +136,8 @@ pub mod icon {
     pub const SIGN_OUT: char = '\u{F3B1}';
     pub const DELETE: char = '\u{E74D}';
     pub const SYNC: char = '\u{E895}';
+    /// A shelf of books: Claude's skills.
+    pub const LIBRARY: char = '\u{E8F1}';
     pub const VOLUME: char = '\u{E767}';
     pub const CHEVRON_LEFT: char = '\u{E76B}';
     pub const CHEVRON_RIGHT: char = '\u{E76C}';

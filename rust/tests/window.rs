@@ -531,6 +531,43 @@ fn the_session_says_when_it_starts_again() {
 }
 
 #[test]
+fn claude_s_skills_are_listed_and_turned_on_and_off_from_the_settings() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let home = world.atelier.paths.claude_home.clone();
+    let skill = |folder: PathBuf, head: &str| {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), head).unwrap();
+    };
+    skill(home.join("skills").join("graph"), "---\nname: graphify\ndescription: A map of the code, read first\n---\n");
+    skill(home.join("skills").join("synced").join("b").join("docx"), "---\nname: docx\ndescription: Word files\n---\n");
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    click(&mut window, "Skills de Claude (2)");
+    assert!(window.query_by_label("Skills de Claude").is_some());
+    assert!(window.query_by_label("Les tiens, pour tous les projets").is_some() && window.query_by_label("Du compte Claude").is_some());
+    assert!(window.query_by_label("A map of the code, read first").is_some(), "what it is for");
+    assert!(window.query_by_label("Skill : docx").is_none() && window.query_by_label("docx").is_some(), "the account's: shown, no switch");
+
+    click(&mut window, "Skill : graphify");
+    assert!(!home.join("skills").join("graph").exists() && home.join("skills-off").join("graph").join("SKILL.md").exists(), "put aside, not deleted");
+    frames(&mut window);
+    assert!(world.atelier.skills().iter().any(|s| s.name == "graphify" && !s.on), "read again as off");
+    click(&mut window, "Skill : graphify");
+    assert!(home.join("skills").join("graph").join("SKILL.md").exists(), "back");
+    assert!(home.join("skills").join("synced").join("b").join("docx").exists(), "the account's untouched");
+
+    // A project's own skills, in their own group.
+    let repo = PathBuf::from(world.atelier.config()["projects"]["Demo"]["path"].as_str().unwrap());
+    skill(repo.join(".claude").join("skills").join("luau"), "---\nname: luau-style\n---\n");
+    click(&mut window, "Fermer");
+    click(&mut window, "Skills de Claude (3)");
+    assert!(window.query_by_label("Du projet Demo").is_some() && window.query_by_label("Skill : luau-style").is_some());
+    world.atelier.shutdown();
+}
+
+#[test]
 fn signing_in_and_out_from_the_settings() {
     let _guard = one_at_a_time();
     let world = World::new();

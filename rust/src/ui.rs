@@ -396,6 +396,8 @@ enum Dialog {
     RenameSession { ident: String, name: String },
     /// What the super agents asked their chief, this session.
     Requests,
+    /// Claude Code's skills, read when opened and after each change.
+    Skills(Vec<crate::skills::Skill>),
     /// A project's commands its missions run without asking; `request` is the one it came from, still waiting.
     Allowed { project: String, rule: String, request: Option<String> },
     NewTask { project: String, account: String, task: String, images: Vec<(String, Vec<u8>)> },
@@ -1210,6 +1212,7 @@ impl App {
                 Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("requests") => Dialog::Requests,
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("skills") => Dialog::Skills(atelier.skills()),
             _ => Dialog::None,
         };
         let project_open = if probe.is_some() {
@@ -2407,6 +2410,13 @@ impl App {
         }
         ui.add_space(6.0);
         card(ui, |ui| {
+            title(ui, "Claude Code", "");
+            let count = self.atelier.skills().len();
+            if wide_with(ui, icon::LIBRARY, &format!("Skills de Claude ({count})"), Look::Plain) {
+                self.dialog = Dialog::Skills(self.atelier.skills());
+            }
+        });
+        card(ui, |ui| {
             title(ui, "Sons", "");
             let playing = *self.playing.lock().unwrap();
             for (number, sound) in sounds::ORDER.iter().enumerate() {
@@ -3353,6 +3363,63 @@ impl App {
                             }
                         }
                     });
+                }
+                Dialog::Skills(skills) => {
+                    use crate::skills::Place;
+                    ui.heading("Skills de Claude");
+                    ui.weak("Des savoir-faire que Claude Code charge de lui-même quand une tâche en a besoin. Un skill coupé est mis de côté, pas effacé ; Claude le voit à sa prochaine session.");
+                    ui.add_space(6.0);
+                    let mut changed = false;
+                    egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
+                        let mut groups: Vec<(String, Place)> = vec![("Les tiens, pour tous les projets".to_owned(), Place::Mine)];
+                        for skill in skills.iter() {
+                            if let Place::Project(name) = &skill.place
+                                && !groups.iter().any(|(_, place)| place == &skill.place) {
+                                groups.push((format!("Du projet {name}"), skill.place.clone()));
+                            }
+                        }
+                        groups.push(("Du compte Claude".to_owned(), Place::Account));
+                        for (heading, place) in groups {
+                            let here: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.place == place).collect();
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(heading).font(theme::bold(13.0)).color(theme::ACCENT()));
+                            if here.is_empty() {
+                                let place = self.atelier.paths.claude_home.join("skills").join("<nom>").join("SKILL.md");
+                                ui.label(RichText::new(format!("Aucun pour l'instant. Un skill se range dans {}.", place.display())).small().color(theme::WEAK()));
+                            }
+                            if place == Place::Account && !here.is_empty() {
+                                ui.label(RichText::new("Apportés par ton compte : ils se règlent dans l'app Claude.").small().color(theme::WEAK()));
+                            }
+                            for skill in here {
+                                if place == Place::Account {
+                                    ui.horizontal(|ui| {
+                                        dot(ui, OK);
+                                        ui.label(RichText::new(&skill.name).strong());
+                                    });
+                                } else {
+                                    let mut on = skill.on;
+                                    let toggle = ui.checkbox(&mut on, RichText::new(&skill.name).strong());
+                                    toggle.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, format!("Skill : {}", skill.name)));
+                                    if toggle.changed() {
+                                        match self.atelier.set_skill(&skill.folder.to_string_lossy(), on) {
+                                            Ok(()) => changed = true,
+                                            Err(problem) => self.notice = problem.to_string(),
+                                        }
+                                    }
+                                }
+                                if !skill.description.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(elide_plain(&skill.description, 160).0).small().color(theme::WEAK())).wrap());
+                                }
+                            }
+                        }
+                    });
+                    if changed {
+                        *skills = self.atelier.skills();
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("Fermer").clicked() {
+                        keep = false;
+                    }
                 }
                 Dialog::Requests => {
                     ui.heading("Demandes des super agents");

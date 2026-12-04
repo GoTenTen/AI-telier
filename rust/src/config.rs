@@ -22,6 +22,8 @@ pub struct Paths {
     pub help: PathBuf,
     pub usage: PathBuf,
     pub images: PathBuf,
+    /// Claude Code's own folder, where the player's skills are (~/.claude).
+    pub claude_home: PathBuf,
 }
 
 impl Paths {
@@ -33,11 +35,12 @@ impl Paths {
             help: top.join("help"),
             usage: top.join("usage"),
             images: top.join("images"),
+            claude_home: top.join("claude-home"),
         }
     }
 
     pub fn standard() -> Self {
-        Self::under(&home().join(".atelier"))
+        Self { claude_home: home().join(".claude"), ..Self::under(&home().join(".atelier")) }
     }
 }
 

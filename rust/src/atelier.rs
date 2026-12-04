@@ -2480,6 +2480,23 @@ impl Atelier {
         Ok(rule)
     }
 
+    /// Claude Code's skills: the player's, each project's, the account's.
+    pub fn skills(&self) -> Vec<crate::skills::Skill> {
+        let config = self.config();
+        let projects: Vec<(String, PathBuf)> = config["projects"].as_object().into_iter().flatten()
+            .filter_map(|(name, project)| project["path"].as_str().map(|path| (name.clone(), PathBuf::from(path))))
+            .collect();
+        crate::skills::list(&self.paths.claude_home, &projects)
+    }
+
+    /// The player turns one of their skills on or off, from the window. Claude
+    /// Code sees it at the next session it starts.
+    pub fn set_skill(&self, folder: &str, on: bool) -> Answer<()> {
+        let skill = self.skills().into_iter().find(|s| s.folder == Path::new(folder)).ok_or_else(|| format!("no such skill: {folder}"))?;
+        crate::skills::set(&skill, on)?;
+        Ok(())
+    }
+
     pub fn forget_allowed(&self, project: &str, rule: &str) -> Answer<()> {
         if !self.has_project(project) {
             return bad(format!("unknown project: {project}"));
