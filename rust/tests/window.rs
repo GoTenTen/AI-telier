@@ -2767,7 +2767,7 @@ fn the_requests_of_before_a_restart_are_still_listed() {
     ]);
     fs::write(world.atelier.paths.data.join("requests.json"), kept.to_string()).unwrap();
     let again = Atelier::new(world.atelier.paths.clone(), atelier::atelier::Options { opencode: Some(vec![]), ..Default::default() });
-    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_ui_state(
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_ui_state(
         |ui, app: &mut App| {
             app.tick(ui.ctx());
             app.draw(ui);
