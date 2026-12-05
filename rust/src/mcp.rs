@@ -20,11 +20,13 @@ pub const AGENT_TOOLS: [&str; 7] =
 /// What a chief has, besides the local agents.
 pub const CHIEF_TOOLS: [&str; 13] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task", "merge_task", "push_branch"];
 /// Blender's, for every session: the add-on in the open Blender answers them directly.
-pub const BLENDER_TOOLS: [&str; 7] = ["blender_scene", "blender_object", "blender_run", "blender_look", "blender_save_model", "blender_models", "blender_open_model"];
+pub const BLENDER_TOOLS: [&str; 8] = ["blender_scene", "blender_object", "blender_run", "blender_look", "blender_look_around", "blender_save_model", "blender_models", "blender_open_model"];
 /// The Blender tools used without being asked: they look, or keep a copy of the
 /// model in the project. A script (blender_run) can do anything Python can, and
 /// opening a model replaces the scene: the player allows each one, in the session.
-pub const BLENDER_LOOKING: [&str; 5] = ["blender_scene", "blender_object", "blender_look", "blender_save_model", "blender_models"];
+pub const BLENDER_LOOKING: [&str; 6] = ["blender_scene", "blender_object", "blender_look", "blender_look_around", "blender_save_model", "blender_models"];
+/// The sides blender_look_around shows, in its picture's order: (name, yaw, pitch).
+pub const AROUND: [(&str, f64, f64); 4] = [("front", -90.0, 0.0), ("right side", 0.0, 0.0), ("top", -90.0, 89.0), ("three-quarter", -45.0, 22.0)];
 /// How long a script in Blender may take.
 const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
 const BLENDER_WAIT: Duration = Duration::from_secs(60);
@@ -122,10 +124,13 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "blender_run",
                "description": "Runs Python (bpy) in the open Blender, as its own console would: to model, change materials, or export a model (e.g. bpy.ops.export_scene.fbx for Roblox Studio). print() what you need back: the printed text is the answer. A script cannot be undone. In the Ai-telier's panel the scene is saved after each script; in Blender's own window, save first (bpy.ops.wm.save_mainfile) when the user has work open.",
                "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}),
-        json!({"name": "blender_look", "description": "A picture of the Blender scene as it is now, to see what the model looks like. Look after each change that matters.",
+        json!({"name": "blender_look", "description": "A picture of the Blender scene as it is now, from one side. To check a model, blender_look_around shows it from four sides at once.",
                "inputSchema": {"type": "object", "properties": {"max_size": {"type": "integer", "description": "largest side in pixels, 800 by default"}}}}),
+        json!({"name": "blender_look_around",
+               "description": "The model from four sides in one picture: front (top left), right side (top right), from above (bottom left) and three-quarter (bottom right). A part that floats, goes through another or is out of proportion shows on one side and not on another: look after each change that matters, and compare with the reference the user gave. A model is saved (blender_save_model) only once it has been looked at since its last change.",
+               "inputSchema": {"type": "object", "properties": {"size": {"type": "integer", "description": "each side's width in pixels, 400 by default"}}}}),
         json!({"name": "blender_save_model",
-               "description": "Save the model in the Blender scene to the project's 3D library (art/3d/<name>/ in the project's folder): a .blend, an FBX for Roblox Studio, a picture, and its size. The user finds it in the Ai-telier's « Modèles 3D » page. Save it when a model is done or after each step that matters; saved again under the same name, it is updated. Start the next model in a new scene (bpy.ops.wm.read_homefile) so they don't mix.",
+               "description": "Save the model in the Blender scene to the project's 3D library (art/3d/<name>/ in the project's folder): a .blend, an FBX for Roblox Studio, a picture, and its size. The user finds it in the Ai-telier's « Modèles 3D » page. Save it when a model is done or after each step that matters; saved again under the same name, it is updated. It is refused until you have looked at the model (blender_look_around) since your last change. Start the next model in a new scene (bpy.ops.wm.read_homefile) so they don't mix.",
                "inputSchema": {"type": "object", "properties": {
                    "name": {"type": "string", "description": "short, it names the folder and files, e.g. « epee longue »"},
                    "title": {"type": "string", "description": "what the user reads, in their language, e.g. « Épée longue »; default: the name"},
@@ -256,11 +261,70 @@ impl Mcp {
         let read = std::fs::read(&file);
         let _ = std::fs::remove_file(&file);
         match read {
-            Ok(bytes) if said.get("error").is_none() => json!({"image": crate::blender::base64(&bytes), "said": said}),
+            Ok(bytes) if said.get("error").is_none() => {
+                self.looked(&said);
+                json!({"image": crate::blender::base64(&bytes), "said": said})
+            }
             Ok(_) => said,
             Err(_) if said.get("error").is_some() => said,
             Err(_) => json!({"error": "Blender gave no picture", "said": said}),
         }
+    }
+
+    /// Tells the Ai-telier which state of the scene was seen: a model is saved
+    /// only once its last change has been looked at.
+    fn looked(&self, said: &Value) {
+        if let Some(changes) = said["changes"].as_u64() {
+            let _ = self.call("/api/blender/looked", Some(json!({"changes": changes})));
+        }
+    }
+
+    /// The model from four sides (AROUND), in one picture of two by two, on a
+    /// grey ground: the Ai-telier's Blender renders each from around the model.
+    fn blender_look_around(&self, args: &Value) -> Value {
+        let side = args["size"].as_u64().unwrap_or(400).clamp(160, 700) as u32;
+        let mut tiles = Vec::new();
+        let mut last = Value::Null;
+        for (_, yaw, pitch) in AROUND {
+            let file = std::env::temp_dir().join(format!("atelier-blender-around-{}.png", crate::system::random_id()));
+            let said = self.blender("atelier_view", json!({"filepath": file.to_string_lossy(), "width": side, "height": side, "yaw": yaw, "pitch": pitch, "zoom": 1}), BLENDER_WAIT);
+            let read = std::fs::read(&file);
+            let _ = std::fs::remove_file(&file);
+            if said.get("error").is_some() && !crate::blender::answers(self.blender_port) {
+                return said; // closed: what to do about it
+            }
+            if said.get("error").is_some() {
+                return json!({"error": "only the Ai-telier's Blender panel shows the four sides: in Blender's own window, use blender_look and turn the view with blender_run", "said": said});
+            }
+            match read.map_err(|e| e.to_string()).and_then(|bytes| crate::blender::rgba(&bytes)) {
+                Ok(tile) => tiles.push(tile),
+                Err(problem) => return json!({"error": format!("Blender gave no picture: {problem}")}),
+            }
+            last = said;
+        }
+        let (width, height) = (side as usize * 2 + 2, side as usize * 2 + 2);
+        let mut sheet = vec![0u8; width * height * 4];
+        for (at, pixel) in sheet.chunks_mut(4).enumerate() {
+            let (x, y) = (at % width, at / width);
+            let line = x == side as usize || x == side as usize + 1 || y == side as usize || y == side as usize + 1;
+            pixel.copy_from_slice(if line { &[90, 90, 90, 255] } else { &[176, 176, 176, 255] });
+        }
+        for (at, (w, h, rgba)) in tiles.iter().enumerate() {
+            let (left, top) = ((at % 2) * (side as usize + 2), (at / 2) * (side as usize + 2));
+            for y in 0..(*h as usize).min(side as usize) {
+                for x in 0..(*w as usize).min(side as usize) {
+                    let from = &rgba[(y * *w as usize + x) * 4..][..4];
+                    let to = &mut sheet[((top + y) * width + left + x) * 4..][..4];
+                    let alpha = u32::from(from[3]);
+                    for c in 0..3 {
+                        to[c] = ((u32::from(from[c]) * alpha + u32::from(to[c]) * (255 - alpha)) / 255) as u8;
+                    }
+                }
+            }
+        }
+        self.looked(&last);
+        let order: Vec<String> = AROUND.iter().zip(["top left", "top right", "bottom left", "bottom right"]).map(|((name, ..), place)| format!("{place}: {name}")).collect();
+        json!({"image": crate::blender::base64(&crate::view::png_from_rgba(width, height, &sheet)), "sides": order.join(", "), "changes": last["changes"]})
     }
 
     pub fn run_tool(&self, name: &str, args: &Value) -> Value {
@@ -320,6 +384,7 @@ impl Mcp {
             "blender_object" => self.blender("get_object_info", json!({"name": args["name"]}), BLENDER_WAIT),
             "blender_run" => self.blender("execute_code", json!({"code": args["code"]}), BLENDER_RUN_WAIT),
             "blender_look" => self.blender_look(args),
+            "blender_look_around" => self.blender_look_around(args),
             "blender_save_model" => self.call("/api/blender/save", Some(json!({"name": args["name"], "title": args["title"], "project": args["project"], "task": self.task}))),
             "blender_models" => {
                 let all = args["all"] == true;
@@ -501,6 +566,15 @@ mod tests {
                         std::fs::write(command["params"]["filepath"].as_str().unwrap(), b"\x89PNG fake").unwrap();
                         json!({"status": "success", "result": {"width": 800, "height": 450}})
                     }
+                    // The Ai-telier's own view: one colour per side, half see-through.
+                    "atelier_view" => {
+                        let params = &command["params"];
+                        let (w, h) = (params["width"].as_u64().unwrap() as usize, params["height"].as_u64().unwrap() as usize);
+                        let pixel = [(params["yaw"].as_f64().unwrap() + 180.0) as u8, params["pitch"].as_f64().unwrap() as u8, 0, 128];
+                        let rgba: Vec<u8> = pixel.iter().copied().cycle().take(w * h * 4).collect();
+                        std::fs::write(params["filepath"].as_str().unwrap(), crate::view::png_from_rgba(w, h, &rgba)).unwrap();
+                        json!({"status": "success", "result": {"width": w, "height": h, "changes": 7}})
+                    }
                     _ => json!({"status": "error", "message": "Unknown command type"}),
                 };
                 let _ = stream.write_all(answer.to_string().as_bytes());
@@ -553,10 +627,59 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_seen_from_four_sides_in_one_picture() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: fake_blender(asked.clone()) };
+        let reply = mcp.handle(&json!({"id": 1, "method": "tools/call", "params": {"name": "blender_look_around", "arguments": {"size": 200}}}),
+                               &|name, args| mcp.run_tool(name, args)).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let content = &reply["result"]["content"];
+        assert_eq!(content[0]["type"], "image");
+        let said = content[1]["text"].as_str().unwrap();
+        assert!(said.contains("top left: front, top right: right side, bottom left: top, bottom right: three-quarter"), "{said}");
+
+        // Four renders, from the four sides, each its own file, none left behind.
+        let asked = asked.lock().unwrap().clone();
+        let sides: Vec<(f64, f64)> = asked.iter().map(|c| (c["params"]["yaw"].as_f64().unwrap(), c["params"]["pitch"].as_f64().unwrap())).collect();
+        assert_eq!(sides, vec![(-90.0, 0.0), (0.0, 0.0), (-90.0, 89.0), (-45.0, 22.0)]);
+        assert!(asked.iter().all(|c| c["type"] == "atelier_view" && c["params"]["width"] == 200 && c["params"]["height"] == 200));
+        assert!(asked.iter().all(|c| !std::path::Path::new(c["params"]["filepath"].as_str().unwrap()).exists()));
+
+        // One picture of two by two, a line between, each side where it is said to be, on grey.
+        let png = decode(content[0]["data"].as_str().unwrap());
+        let (w, h, rgba) = crate::blender::rgba(&png).unwrap();
+        assert_eq!((w, h), (402, 402));
+        let at = |x: usize, y: usize| rgba[(y * 402 + x) * 4..][..4].to_vec();
+        let over_grey = |c: u8| ((u32::from(c) * 128 + 176 * 127) / 255) as u8;
+        assert_eq!(at(50, 50), vec![over_grey(90), over_grey(0), over_grey(0), 255], "front, top left");
+        assert_eq!(at(300, 50), vec![over_grey(180), over_grey(0), over_grey(0), 255], "right side, top right");
+        assert_eq!(at(50, 300), vec![over_grey(90), over_grey(89), over_grey(0), 255], "from above, bottom left");
+        assert_eq!(at(300, 300), vec![over_grey(135), over_grey(22), over_grey(0), 255], "three-quarter, bottom right");
+        assert_eq!(at(200, 50), vec![90, 90, 90, 255], "a line between");
+        assert_eq!(at(50, 201), vec![90, 90, 90, 255]);
+    }
+
+    fn decode(text: &str) -> Vec<u8> {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bits = 0u32;
+        let mut count = 0;
+        let mut out = Vec::new();
+        for c in text.bytes().filter(|c| *c != b'=') {
+            bits = (bits << 6) | alphabet.iter().position(|a| *a == c).unwrap() as u32;
+            count += 6;
+            if count >= 8 {
+                count -= 8;
+                out.push((bits >> count) as u8);
+            }
+        }
+        out
+    }
+
+    #[test]
     fn a_closed_blender_is_an_error_that_says_what_to_do() {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mcp = Mcp { port: 1, task: None, mission: false, chief: false, subagent: false, blender_port: free };
-        for (name, args) in [("blender_scene", json!({})), ("blender_run", json!({"code": "x"})), ("blender_look", json!({}))] {
+        for (name, args) in [("blender_scene", json!({})), ("blender_run", json!({"code": "x"})), ("blender_look", json!({})), ("blender_look_around", json!({}))] {
             let reply = mcp.handle(&json!({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}), &|n, a| mcp.run_tool(n, a)).unwrap();
             assert_eq!(reply["result"]["isError"], true, "{name}");
             assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Ouvrir Blender"), "{name}");

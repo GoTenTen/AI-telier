@@ -2184,7 +2184,8 @@ fn models_are_saved_in_the_project_listed_and_opened() {
 
     // Through a session's tool, in its task's project; the same name again: updated.
     let task = world.atelier.start_task("Model a bench", Some("Demo"), Vec::new(), None).unwrap();
-    let session = world.mcp(task["id"].as_str());
+    let session = Mcp { blender_port: world.atelier.blender_port, ..world.mcp(task["id"].as_str()) };
+    assert!(session.run_tool("blender_look_around", &json!({}))["image"].is_string());
     let bench = session.run_tool("blender_save_model", &json!({"name": "banc", "title": "Banc public"}));
     assert_eq!(bench["title"], "Banc public", "{bench}");
     let again = world.atelier.save_model("epee longue", Some("Épée longue v2"), Some("Demo")).unwrap();
@@ -2210,6 +2211,39 @@ fn models_are_saved_in_the_project_listed_and_opened() {
     world.atelier.open_model("Demo", "banc").unwrap();
     wait_until("Blender to answer", || atelier::blender::answers(world.atelier.blender_port));
     assert_eq!(fs::read_to_string(world.atelier.blender_scene()).unwrap(), fs::read_to_string(world.repo.join("art/3d/banc/banc.blend")).unwrap());
+    world.atelier.hide_blender();
+}
+
+#[test]
+fn a_session_saves_a_model_only_once_it_has_looked_at_it() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"blender": example("fake_blender").to_string_lossy()}));
+    world.atelier.show_blender().unwrap();
+    wait_until("Blender to answer", || atelier::blender::answers(world.atelier.blender_port));
+    let task = world.atelier.start_task("Model a chair", Some("Demo"), Vec::new(), None).unwrap();
+    let session = Mcp { blender_port: world.atelier.blender_port, ..world.mcp(task["id"].as_str()) };
+    let chair = world.repo.join("art/3d/chaise");
+    let save = || session.run_tool("blender_save_model", &json!({"name": "chaise"}));
+
+    let refused = save();
+    let said = refused["error"].as_str().unwrap_or_default();
+    assert!(said.contains("not saved") && said.contains("blender_look_around"), "never looked: refused, and told how: {refused}");
+    assert!(!chair.exists(), "nothing written");
+
+    let seen = session.run_tool("blender_look_around", &json!({"size": 160}));
+    assert!(seen["image"].is_string(), "{seen}");
+    assert_eq!(save()["name"], "chaise", "looked at: saved");
+    assert!(chair.join("chaise.blend").is_file());
+    assert_eq!(save()["name"], "chaise", "the save itself is no change: saved again");
+
+    session.run_tool("blender_run", &json!({"code": "move the leg"}));
+    assert!(save()["error"].as_str().unwrap_or_default().contains("not saved"), "changed since: refused again");
+    assert!(session.run_tool("blender_look", &json!({}))["error"].is_null());
+    assert_eq!(save()["name"], "chaise", "one look from one side is a look too");
+
+    // The player's own button is never held back.
+    session.run_tool("blender_run", &json!({"code": "another change"}));
+    assert_eq!(world.atelier.save_model("chaise", None, None).unwrap()["name"], "chaise");
     world.atelier.hide_blender();
 }
 

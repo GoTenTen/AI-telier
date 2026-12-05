@@ -439,6 +439,9 @@ pub struct Atelier {
     dictation_problem: Mutex<Option<String>>,
     dictated: Mutex<Option<(String, String)>>,
     answered_at: Mutex<f64>,
+    /// The hidden Blender's change last looked at by a session: a session's
+    /// model is saved only once its last change has been seen.
+    blender_looked: Mutex<Option<u64>>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
     logins: Mutex<HashMap<String, Value>>,
@@ -595,6 +598,7 @@ impl Atelier {
                 dictation_problem: Mutex::new(None),
                 dictated: Mutex::new(None),
                 answered_at: Mutex::new(0.0),
+                blender_looked: Mutex::new(None),
                 config: Mutex::new(config),
             }
         })
@@ -2754,6 +2758,29 @@ impl Atelier {
             .ok_or_else(|| Problem::Bad(format!("Blender did not write the model in {}", folder.display())))
     }
 
+    /// A session saw the hidden Blender's scene at this change.
+    pub fn blender_was_looked_at(&self, changes: u64) {
+        *self.blender_looked.lock().unwrap() = Some(changes);
+    }
+
+    /// A session's save: refused while the scene has changed since it was last
+    /// looked at, so that a model is never called done unseen. Blender's own
+    /// window keeps no count of changes: there, it is saved as asked.
+    pub fn save_looked_model(&self, name: &str, title: Option<&str>, project: Option<&str>) -> Answer {
+        let Ok(now) = crate::blender::changes(self.blender_port) else {
+            return self.save_model(name, title, project);
+        };
+        if *self.blender_looked.lock().unwrap() != Some(now) {
+            return bad("not saved: the model has changed since you last looked at it. Look at it with blender_look_around, compare it with the reference (proportions, parts that float or go through each other, colours), fix what is wrong, look again, then save");
+        }
+        let saved = self.save_model(name, title, project)?;
+        // Saving is a change of its own: what was seen is still what is saved.
+        if let Ok(after) = crate::blender::changes(self.blender_port) {
+            self.blender_was_looked_at(after);
+        }
+        Ok(saved)
+    }
+
     /// Opens a saved model in the Blender panel, in place of its scene.
     pub fn open_model(&self, project: &str, name: &str) -> Answer {
         if !self.has_project(project) {
@@ -3210,7 +3237,11 @@ impl Atelier {
                 let project = if body["all"] == true { None } else { Some(self.project_for(&body)) };
                 self.models(project.as_deref())
             }
-            ("POST", ["api", "blender", "save"]) => self.save_model(&text("name").unwrap_or_default(), text("title").as_deref(), Some(&self.project_for(&body))),
+            ("POST", ["api", "blender", "save"]) => self.save_looked_model(&text("name").unwrap_or_default(), text("title").as_deref(), Some(&self.project_for(&body))),
+            ("POST", ["api", "blender", "looked"]) => {
+                self.blender_was_looked_at(body["changes"].as_u64().unwrap_or(0));
+                Ok(json!({"looked": body["changes"]}))
+            }
             ("POST", ["api", "blender", "open"]) => self.open_model(&self.project_for(&body), &text("name").unwrap_or_default()),
             ("POST", ["api", "project", name, "category"]) => self.set_project_category(name, &text("category").unwrap_or_default()),
             ("POST", ["api", "show"]) => {

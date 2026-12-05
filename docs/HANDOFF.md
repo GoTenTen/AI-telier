@@ -159,6 +159,16 @@ d'une session ouvre le panneau tout seul. Le chef d'orchestre fait les
 objets, armes, décors et personnages en 3D dans Blender, sauf avis contraire
 (`e2f519d`). Essayé en vrai par le joueur : une épée construite sous ses yeux.
 
+**Regarder avant de sauvegarder** (branche `claude/look-before-saving`).
+Le joueur trouvait des modèles incohérents : Claude ne regardait pas ce qu'il
+faisait. `blender_look_around` rend le modèle de face, de côté, de dessus et
+de trois quarts en une seule image. `blender_save_model` d'une session est
+refusé tant que le modèle n'a pas été regardé (`blender_look` ou
+`blender_look_around`) depuis son dernier changement : l'Atelier garde le
+compte de changements vu en dernier (`api/blender/looked`). Le bouton du
+joueur et la fenêtre de Blender (sans compte de changements) ne sont pas
+retenus.
+
 **Onglets fluides** (`1194411`). Passer vite d'un onglet à l'autre figeait
 la fenêtre jusqu'à 1,7 s : l'onglet Projets demandait à git, à la liste des
 programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une
