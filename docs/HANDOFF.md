@@ -380,31 +380,6 @@ joueur validait chaque jour des dizaines de commandes.
 - Reprendre une session libre Antigravity : le dossier propre à chaque
   session peut demander une autorisation au joueur la première fois.
 
-## À faire, demandé par le joueur (pas encore commencé)
-
-Noté le 2026-12-12, après le premier essai du mode esthétique :
-
-1. **Dictée** : le texte dicté s'écrit bien dans le terminal, mais ne part
-   pas tout seul. En mode esthétique, il n'arrive pas dans la barre
-   d'écriture du chat : il faut couper le mode, envoyer, le remettre. Le
-   texte dicté doit aller dans la barre du chat quand elle est affichée.
-2. **Mode esthétique plus proche de la maquette**, de très peu : le micro
-   (et le +) à côté de la barre d'écriture, comme sur la maquette, plutôt
-   qu'en haut à droite.
-3. **Mode esthétique pour Antigravity** aussi (il faut trouver où il
-   écrit ses conversations).
-4. Vu sur la capture : un texte collé s'affiche dans la bulle avec ses
-   balises `<pasted_content …>` et en entier ; les cacher et plier les
-   longs messages.
-
-5. **Compter les demandes des sous-agents** : un petit fichier JSON
-   (le plus léger) où chaque commande, ou fichier à modifier, demandé par
-   les sous-agents et super agents a son compteur. Quand une même demande
-   atteint 10, un point d'exclamation dans l'app le signale ; un clic
-   montre ces demandes, avec un bouton pour les ajouter aux « toujours
-   autorisées ». Regrouper les variantes d'une même commande (mêmes
-   programme et sous-commande) pour que le compte ait du sens.
-
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.
