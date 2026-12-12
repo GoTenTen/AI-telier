@@ -3012,3 +3012,39 @@ fn a_command_asked_often_shows_a_mark_to_allow_it_for_good() {
     click(&mut window, "Fermer");
     wait_for(&mut window, "the mark to go away", |w| w.query_by_label_contains("souvent demandée").is_none());
 }
+
+/// A pasted text shows as one line saying how long it is, without its tags; a
+/// long message is cut short; both unfold on demand.
+#[test]
+fn the_chat_folds_pasted_texts_and_long_messages() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("aesthetic", "on").unwrap();
+    let mut window = world.window();
+    let terminal = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    window.state_mut().show_terminal(&terminal.id);
+    frames(&mut window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let id = sessions[0]["conversation"].as_str().unwrap().to_owned();
+    let folder = world.atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let user = |content: &str| format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": content}}));
+    let long: String = (1..=20).map(|n| format!("ligne numéro {n}\n")).collect();
+    let text = user("Regarde ce journal :\n<pasted_content id=\"98db\">\nerreur un\nerreur deux\nerreur trois\n</pasted_content id=\"98db\">") + &user(&long);
+    fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label("Regarde ce journal :").is_some());
+    assert!(window.query_by_label("Texte collé · 3 lignes").is_some());
+    assert!(window.query_by_label_contains("pasted_content").is_none(), "no tags");
+    assert!(window.query_by_label_contains("erreur deux").is_none(), "folded");
+    assert!(window.query_by_label_contains("ligne numéro 8").is_some() && window.query_by_label_contains("ligne numéro 9").is_none(), "cut short");
+
+    window.query_all_by_label("Voir tout").next().unwrap().click();
+    frames(&mut window);
+    assert!(window.query_by_label_contains("erreur deux").is_some(), "unfolded");
+    click(&mut window, "Réduire");
+    assert!(window.query_by_label_contains("erreur deux").is_none(), "folded again");
+    window.query_all_by_label("Voir tout").nth(1).unwrap().click();
+    frames(&mut window);
+    assert!(window.query_by_label_contains("ligne numéro 20").is_some(), "all of it");
+}

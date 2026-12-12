@@ -25,6 +25,48 @@ pub enum Item {
     Note(String),
 }
 
+/// A part of what the player wrote: their own words, or a text they pasted,
+/// which the desktop app wraps in `<pasted_content …>` tags.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Typed(String),
+    Pasted(String),
+}
+
+/// What the player wrote, the pasted texts apart and without their tags.
+/// A tag left open runs to the end.
+pub fn pieces(text: &str) -> Vec<Piece> {
+    let mut found = Vec::new();
+    let mut push = |piece: Piece| {
+        let (Piece::Typed(t) | Piece::Pasted(t)) = &piece;
+        if !t.trim().is_empty() {
+            found.push(match piece {
+                Piece::Typed(t) => Piece::Typed(t.trim().to_owned()),
+                Piece::Pasted(t) => Piece::Pasted(t.trim_matches(['\n', '\r']).to_owned()),
+            });
+        }
+    };
+    let mut rest = text;
+    while let Some(start) = rest.find("<pasted_content") {
+        let Some(open_end) = rest[start..].find('>') else { break };
+        push(Piece::Typed(rest[..start].to_owned()));
+        let inside = &rest[start + open_end + 1..];
+        match inside.find("</pasted_content") {
+            Some(close) => {
+                push(Piece::Pasted(inside[..close].to_owned()));
+                let after = &inside[close..];
+                rest = after.find('>').map_or("", |end| &after[end + 1..]);
+            }
+            None => {
+                push(Piece::Pasted(inside.to_owned()));
+                rest = "";
+            }
+        }
+    }
+    push(Piece::Typed(rest.to_owned()));
+    found
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tools {
     pub family: Family,
@@ -453,6 +495,19 @@ mod tests {
 
     fn result(id: &str, text: &str, error: bool) -> Value {
         user(json!([{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": error}]))
+    }
+
+    #[test]
+    fn pasted_texts_are_set_apart_without_their_tags() {
+        use Piece::*;
+        assert_eq!(pieces("Bonjour"), [Typed("Bonjour".to_owned())]);
+        assert_eq!(pieces("Regarde :\n<pasted_content id=\"98db\">\nline 1\nline 2\n</pasted_content id=\"98db\">\n et dis-moi"),
+                   [Typed("Regarde :".to_owned()), Pasted("line 1\nline 2".to_owned()), Typed("et dis-moi".to_owned())]);
+        assert_eq!(pieces("<pasted_content>a</pasted_content><pasted_content>  b</pasted_content>"),
+                   [Pasted("a".to_owned()), Pasted("  b".to_owned())], "only the tags' own lines go, not the text's spaces");
+        assert_eq!(pieces("x <pasted_content id=\"1\">never closed"), [Typed("x".to_owned()), Pasted("never closed".to_owned())]);
+        assert_eq!(pieces("a < b and <pasted_content"), [Typed("a < b and <pasted_content".to_owned())], "a broken tag stays text");
+        assert!(pieces("  \n ").is_empty());
     }
 
     #[test]
