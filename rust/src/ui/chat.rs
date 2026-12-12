@@ -17,6 +17,9 @@ const READ_EVERY: f32 = 0.4;
 const BUBBLE_SHARE: f32 = 0.78;
 /// How many of the last things said are drawn; older ones on demand, as many again.
 const SHOWN: usize = 150;
+/// A message of the player's longer than this is folded, to unfold on demand.
+const FOLD_LINES: usize = 8;
+const FOLD_CHARS: usize = 600;
 
 /// One session's chat, kept between frames.
 pub(super) struct Chat {
@@ -159,9 +162,11 @@ impl App {
         for (at, item) in items.iter().enumerate().skip(first) {
             match item {
                 Item::Asked(text) => {
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        bubble(ui, text, width, theme::ACCENT().gamma_multiply(0.28), theme::TEXT(), true);
-                    });
+                    let open = chat.open.contains(&at);
+                    let toggled = ui.with_layout(Layout::right_to_left(Align::Min), |ui| asked_bubble(ui, text, width, open)).inner;
+                    if toggled {
+                        if open { chat.open.remove(&at); } else { chat.open.insert(at); }
+                    }
                 }
                 Item::Said(text) => bubble(ui, text, width, theme::CARD(), theme::TEXT(), false),
                 Item::Note(text) => {
@@ -235,6 +240,59 @@ fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32
             markdown(ui, text, ink);
         }
     });
+}
+
+/// The start of a long text, and whether anything was left out.
+fn folded(text: &str) -> (String, bool) {
+    let mut kept: String = text.lines().take(FOLD_LINES).collect::<Vec<_>>().join("\n");
+    if kept.chars().count() > FOLD_CHARS {
+        kept = kept.chars().take(FOLD_CHARS).collect();
+    }
+    let cut = kept.len() < text.trim_end().len();
+    if cut {
+        kept = format!("{}…", kept.trim_end());
+    }
+    (kept, cut)
+}
+
+/// What the player wrote, on the right: a pasted text as one line saying how long
+/// it is, a long message cut short; all of it once unfolded. True when the player
+/// asks to fold or unfold it.
+fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
+    let most = (width * BUBBLE_SHARE).max(160.0);
+    let mut toggled = false;
+    egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_max_width(most);
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            let mut folds = false;
+            for piece in crate::chat::pieces(text) {
+                match piece {
+                    crate::chat::Piece::Typed(typed) => {
+                        let (shown, cut) = if open { (typed.clone(), false) } else { folded(&typed) };
+                        folds |= cut;
+                        ui.add(egui::Label::new(RichText::new(shown).color(theme::TEXT())).wrap());
+                    }
+                    crate::chat::Piece::Pasted(pasted) => {
+                        folds = true;
+                        let lines = pasted.lines().count().max(1);
+                        egui::Frame::new().fill(theme::PANEL().gamma_multiply(0.6)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                            ui.label(RichText::new(format!("Texte collé · {lines} ligne{}", if lines > 1 { "s" } else { "" })).small().color(theme::WEAK()));
+                            if open {
+                                ui.add(egui::Label::new(RichText::new(pasted.as_str()).monospace().small().color(theme::TEXT())).wrap());
+                            }
+                        });
+                    }
+                }
+            }
+            if folds || open {
+                let label = if open { "Réduire" } else { "Voir tout" };
+                let button = ui.add(egui::Button::new(RichText::new(label).small()).frame(false));
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                toggled = button.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            }
+        });
+    });
+    toggled
 }
 
 /// Claude writes in Markdown: titles, lists, **bold**, `code` and code blocks.
