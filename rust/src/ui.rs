@@ -2801,7 +2801,8 @@ impl App {
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
         // The + and the microphone at the right of the top bar, as tools of the tab.
-        let with_tools = view["alive"] == true && matches!(terminal.spec.kind.as_str(), "claude" | "antigravity" | "shell");
+        // Shown as a chat, they sit beside its line to write in instead.
+        let with_tools = view["alive"] == true && matches!(terminal.spec.kind.as_str(), "claude" | "antigravity" | "shell") && !self.shows_chat(terminal);
         let bar = ui.available_rect_before_wrap();
         let tools_place = egui::Rect::from_min_size(egui::pos2(bar.right() - TOOLS.x, bar.top()), TOOLS);
         let room = if with_tools { bar.with_max_x(tools_place.left() - 8.0) } else { bar };
@@ -3028,11 +3029,16 @@ impl App {
                 paint_microphone(ui.painter(), place.center(), theme::TEXT());
             }
         }
-        let hint = blocked.clone().unwrap_or_else(|| "Clique, parle, puis reclique : le texte arrive sur la ligne de la session, à toi de le relire et de l'envoyer avec Entrée.".to_owned());
+        let line = if self.shows_chat(terminal) { "dans la barre d'écriture" } else { "sur la ligne de la session" };
+        let hint = blocked.clone().unwrap_or_else(|| format!("Clique, parle, puis reclique : le texte arrive {line}, à toi de le relire et de l'envoyer avec Entrée."));
         let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked();
         if clicked && stage != Some("writing") && blocked.is_none() {
-            if let Err(problem) = self.atelier.toggle_dictation(terminal) {
-                self.notice = problem.to_string();
+            let into_chat = self.shows_chat(terminal);
+            let started = if stage.is_none() && into_chat { self.atelier.toggle_dictation_for_window(terminal) } else { self.atelier.toggle_dictation(terminal) };
+            match started {
+                Ok(()) if stage.is_none() => self.chats.entry(terminal.id.clone()).or_default().dictating = into_chat,
+                Ok(()) => {}
+                Err(problem) => self.notice = problem.to_string(),
             }
             self.focused = Some(terminal.id.clone());
         }
@@ -3050,6 +3056,9 @@ impl App {
                 }
                 text.push_str(&said);
             }
+            return;
+        }
+        if self.dictated_into_chat(&id, &said) {
             return;
         }
         if matches!(self.dialog, Dialog::None) {

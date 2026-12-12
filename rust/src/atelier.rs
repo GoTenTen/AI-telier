@@ -1679,6 +1679,15 @@ impl Atelier {
         self.dictate(&terminal.id, Some(terminal.clone()))
     }
 
+    /// The microphone of a session shown as a chat: what was said is not written in
+    /// the terminal but comes back through `take_dictated`, for the chat's line.
+    pub fn toggle_dictation_for_window(self: &Arc<Self>, terminal: &Arc<Terminal>) -> Answer<()> {
+        if self.dictation_stage(&terminal.id).is_none() && !terminal.alive() {
+            return bad("cette session est fermée");
+        }
+        self.dictate(&terminal.id, None)
+    }
+
     /// The microphone of a window's text (a new task's, a mission's): what was said
     /// comes back through `take_dictated` under `key`, for the window to add it.
     pub fn toggle_text_dictation(self: &Arc<Self>, key: &str) -> Answer<()> {

@@ -3012,3 +3012,41 @@ fn a_command_asked_often_shows_a_mark_to_allow_it_for_good() {
     click(&mut window, "Fermer");
     wait_for(&mut window, "the mark to go away", |w| w.query_by_label_contains("souvent demandée").is_none());
 }
+
+/// Shown as a chat, a session gets its + and microphone beside the line to write
+/// in, and what is dictated goes into that line, not the terminal behind.
+#[test]
+fn dictating_in_the_chat_writes_in_its_line() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("aesthetic", "on").unwrap();
+    fake_whisper(&world, "dicte quarante-deux\n");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    window.state_mut().show_terminal(&terminal.id);
+    frames(&mut window);
+    let micro = window.get_by_label("Micro").rect();
+    let line = window.get_by_label("Message à Claude").rect();
+    assert!(micro.min.y >= line.min.y - 4.0 && micro.max.x > line.max.x, "beside the line, on its right: {micro:?} {line:?}");
+    assert_eq!(window.get_all_by_label("Micro").count(), 1, "not in the top bar as well");
+
+    let message = window.get_by_label("Message à Claude");
+    message.focus();
+    message.type_text("Regarde :");
+    frames(&mut window);
+    click(&mut window, "Micro");
+    assert_eq!(atelier.dictation_stage(&terminal.id), Some("listening"));
+    assert!(window.query_by_label("Dictée en cours").is_some(), "the voice shows above the line");
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&terminal.id).is_none());
+    wait_for(&mut window, "the words in the line", |w| w.get_by_label("Message à Claude").value().as_deref() == Some("Regarde : dicte quarante-deux"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!terminal.screen_text().contains("dicte"), "nothing in the terminal behind");
+
+    // Sent from there, like anything typed.
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the message in the session", || terminal.screen_text().contains("dicte quarante-deux"));
+    atelier.shutdown();
+}
