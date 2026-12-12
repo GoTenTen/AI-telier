@@ -1558,7 +1558,8 @@ fn a_chief_starts_a_claude_sub_agent_that_reports_back() {
     assert!(tools.contains("--subagent") && !tools.contains("--chief"), "{tools}");
     let allowed = after("--allowedTools");
     assert!(allowed.contains("mcp__atelier__tell_chief") && allowed.contains("mcp__atelier__wait_agent"), "{allowed}");
-    assert!(!allowed.contains("answer_request") && !allowed.contains("start_"), "{allowed}");
+    assert!(!allowed.contains("answer_request") && !["start_mission", "start_subagent", "start_task"].iter().any(|t| allowed.contains(t)), "{allowed}");
+    assert!(allowed.contains("mcp__atelier__start_local_model"), "it may start the model its agents need: {allowed}");
     let brief = after("--append-system-prompt");
     assert!(brief.contains("Claude sub agent") && brief.contains("tell_chief"), "{brief}");
     assert!(!brief.contains("start_mission("), "{brief}");
@@ -2259,6 +2260,19 @@ fn an_app_not_built_on_this_pc_does_not_update_itself() {
     world.atelier.install_app_update();
     assert_eq!(world.atelier.app_update_state()["step"], "failed", "nothing to install either");
     assert!(!world.atelier.quitting.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn a_session_starts_the_local_model_itself() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("Use agents", Some("Demo"), Vec::new(), None).unwrap();
+    let session = world.mcp(task["id"].as_str());
+    let view = session.run_tool("start_local_model", &json!({}));
+    assert_eq!(view["ready"], true, "already running: said at once: {view}");
+    assert_eq!(view["kind"], "llama.cpp");
+    let (status, model) = world.atelier.route("GET", &["api".to_owned(), "model".to_owned()], json!({}));
+    assert_eq!((status, model["ready"].clone()), (200, json!(true)));
 }
 
 #[test]

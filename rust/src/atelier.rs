@@ -649,6 +649,13 @@ impl Atelier {
         self.backend.view()
     }
 
+    /// The model's state, and whether agents can run on it.
+    fn model_view(&self, view: Option<Value>) -> Value {
+        let mut view = view.unwrap_or_else(|| self.backend.view());
+        view["ready"] = json!(self.backend.ready());
+        view
+    }
+
     pub fn stop_model(&self) -> Answer {
         if self.backend.starting() {
             return bad("le modèle est en train de démarrer : attends qu'il soit prêt");
@@ -842,7 +849,7 @@ impl Atelier {
             return bad("a task is needed");
         }
         if !self.backend.ready() {
-            return bad("le modèle local est arrêté : lance-le dans l'onglet Modèle");
+            return bad("le modèle local est arrêté : lance-le avec start_local_model, ou le joueur dans l'onglet Modèle");
         }
         let ident = new_ident();
         let for_a_task = source.is_some();
@@ -3286,6 +3293,8 @@ impl Atelier {
             ("POST", ["api", "task", id, "remove"]) => self.remove_task(id),
             ("POST", ["api", "task", id, "merge"]) => self.merge_task_for_chief(id),
             ("POST", ["api", "push"]) => self.push_branch(text("project").as_deref(), text("branch").as_deref()),
+            ("POST", ["api", "model", "start"]) => Ok(self.model_view(Some(self.start_model()))),
+            ("GET", ["api", "model"]) => Ok(self.model_view(None)),
             ("POST", ["api", "tasks"]) => self.start_task(&text("task").unwrap_or_default(), text("project").as_deref(), Vec::new(), None),
             ("POST", ["api", "agents"]) => self
                 .spawn(&text("task").unwrap_or_default(), text("project").as_deref(), text("parent").as_deref(), text("title").as_deref())
