@@ -3050,3 +3050,43 @@ fn dictating_in_the_chat_writes_in_its_line() {
     wait_until(&mut window, "the message in the session", || terminal.screen_text().contains("dicte quarante-deux"));
     atelier.shutdown();
 }
+
+/// In the aesthetic mode an Antigravity session is a chat too, read from the
+/// conversation its history names for its folder.
+#[test]
+fn the_aesthetic_mode_shows_an_antigravity_session_as_a_chat() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("aesthetic", "on").unwrap();
+    let mut stored = world.atelier.config();
+    stored["antigravity"] = json!(fake_cli().to_string_lossy());
+    config::write(&world.atelier.paths.data.join("config.json"), &stored).unwrap();
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    let terminal = atelier.open_free_session("antigravity").unwrap();
+    window.state_mut().show_terminal(&terminal.id);
+    frames(&mut window);
+    wait_for(&mut window, "the empty chat", |w| w.query_by_label_contains("La conversation apparaîtra ici").is_some());
+    assert!(window.query_by_label("Message à Antigravity").is_some());
+
+    let gemini = atelier.paths.gemini_home.join("antigravity-cli");
+    let logs = gemini.join("brain").join("c0nv").join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    fs::write(gemini.join("history.jsonl"), format!("{}\n", json!({"display": "x", "timestamp": now, "workspace": terminal.spec.folder.to_string_lossy(), "conversationId": "c0nv"}))).unwrap();
+    let step = |value: Value| format!("{value}\n");
+    let text = step(json!({"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nAjoute un bouton.\n</USER_REQUEST>"}))
+        + &step(json!({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Je regarde **la boutique**.", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"git status\""}}]}))
+        + &step(json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Created At: x\nCompleted At: y\nOn branch main"}));
+    fs::write(logs.join("transcript.jsonl"), text).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label("Ajoute un bouton.").is_some());
+    assert!(window.query_by_label_contains("la boutique").is_some());
+    assert!(window.query_by_label("Outil : A lancé : git status").is_some());
+    // A question of its own, not drawn as buttons: answered in the terminal.
+    assert!(window.query_by_label("Répondre dans le terminal").is_none());
+    atelier.send_text(&terminal, "Do you trust this folder?");
+    wait_for(&mut window, "the question", |w| w.query_by_label("Répondre dans le terminal").is_some());
+    click(&mut window, "Répondre dans le terminal");
+    assert!(window.query_by_label("Message à Antigravity").is_none(), "its terminal");
+    assert!(window.query_by_label("Voir le chat").is_some(), "and back on demand");
+    atelier.shutdown();
+}

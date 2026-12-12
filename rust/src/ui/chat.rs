@@ -1,4 +1,4 @@
-//! The aesthetic mode: a Claude Code session drawn as a chat, over its terminal,
+//! The aesthetic mode: a Claude Code or Antigravity session drawn as a chat, over its terminal,
 //! which keeps running behind. See `crate::chat` for what is read and how.
 
 use std::collections::{HashMap, HashSet};
@@ -53,13 +53,13 @@ pub(super) type Chats = HashMap<String, Chat>;
 impl App {
     /// Whether this session is drawn as a chat now.
     pub(super) fn shows_chat(&self, terminal: &Terminal) -> bool {
-        self.state["settings"]["aesthetic"] == "on" && terminal.spec.kind == "claude"
+        self.state["settings"]["aesthetic"] == "on" && chat_kind(terminal)
             && !self.chats.get(&terminal.id).is_some_and(|chat| chat.terminal)
     }
 
     /// The small switch in the session's top bar: the chat or the terminal behind it.
     pub(super) fn chat_switch(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
-        if self.state["settings"]["aesthetic"] != "on" || terminal.spec.kind != "claude" {
+        if self.state["settings"]["aesthetic"] != "on" || !chat_kind(terminal) {
             return;
         }
         let chat = self.chats.entry(terminal.id.clone()).or_default();
@@ -74,7 +74,10 @@ impl App {
         let view = terminal.view();
         let alive = view["alive"] == true;
         self.refresh_chat(ui, terminal);
-        let menu = if alive { crate::chat::menu(&terminal.screen_text()) } else { None };
+        let screen = if alive { terminal.screen_text() } else { String::new() };
+        let menu = crate::chat::menu(&screen);
+        // A question the chat cannot draw as buttons (Antigravity's own): answered in the terminal.
+        let elsewhere = alive && menu.is_none() && crate::terminal::asks_the_player(&screen);
         ui.painter().rect_filled(rect, 8.0, theme::PANEL());
         ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         let inner = rect.shrink2(vec2(14.0, 10.0));
@@ -87,12 +90,25 @@ impl App {
             if view["working"] == true && menu.is_none() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.weak("Claude travaille…");
+                    ui.weak(format!("{} travaille…", who(terminal)));
                 });
                 ui.add_space(4.0);
             }
             if let Some(menu) = &menu {
                 choices(ui, terminal, menu);
+                ui.add_space(6.0);
+            }
+            if elsewhere {
+                let mut go = false;
+                egui::Frame::new().fill(theme::CARD()).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} attend ta réponse dans le terminal.", who(terminal)));
+                        go = ui.button("Répondre dans le terminal").clicked();
+                    });
+                });
+                if go {
+                    self.chats.entry(terminal.id.clone()).or_default().terminal = true;
+                }
                 ui.add_space(6.0);
             }
             if alive {
@@ -200,7 +216,7 @@ impl App {
                 Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, '\u{E74A}', font, theme::DEEP()); }
                 None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "↑", FontId::proportional(16.0), theme::DEEP()); }
             }
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Envoyer à Claude"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Envoyer à {}", who(terminal))));
             if response.on_hover_text("Envoyer (Entrée)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ready {
                 send = true;
             }
@@ -210,13 +226,13 @@ impl App {
             let room = ui.available_width() - TOOLS.y - ui.spacing().item_spacing.x;
             let chat = self.chats.entry(terminal.id.clone()).or_default();
             let field = egui::TextEdit::multiline(&mut chat.draft)
-                .hint_text("Écris à Claude…  (Maj+Entrée : à la ligne)")
+                .hint_text(format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal)))
                 .desired_rows(1)
                 .desired_width(room)
                 .margin(vec2(12.0, 9.0))
                 .id_salt(("draft", &terminal.id));
             let written = ui.add(field);
-            written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Message à Claude"));
+            written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Message à {}", who(terminal))));
             if std::mem::take(&mut chat.focus_draft) {
                 // What was just dictated: the keyboard goes after it.
                 written.request_focus();
@@ -265,6 +281,16 @@ impl App {
         }
         true
     }
+}
+
+/// The programs whose conversations are read: see `crate::chat`.
+fn chat_kind(terminal: &Terminal) -> bool {
+    matches!(terminal.spec.kind.as_str(), "claude" | "antigravity")
+}
+
+/// Who the player talks to in a session.
+fn who(terminal: &Terminal) -> &'static str {
+    if terminal.spec.kind == "antigravity" { "Antigravity" } else { "Claude" }
 }
 
 /// A message: the player's on the right, Claude's on the left.

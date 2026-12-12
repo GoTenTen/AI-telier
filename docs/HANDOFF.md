@@ -186,8 +186,22 @@ est lue dans le fichier que Claude Code écrit
 (`<home>/projects/<dossier>/<id>.jsonl`, `src/chat.rs`), en arrière-plan,
 seulement ce qui est nouveau ; on n'en dessine que les 150 dernières lignes.
 Les menus de Claude Code (liste numérotée avec ❯) sont lus sur l'écran du
-terminal et deviennent des boutons qui tapent le numéro. Antigravity reste
-en terminal.
+terminal et deviennent des boutons qui tapent le numéro. Antigravity aussi
+(branche `claude/antigravity-chat`) : il écrit chaque conversation dans
+`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`
+(une étape par ligne : `USER_INPUT`, `PLANNER_RESPONSE` avec ses
+`tool_calls`, puis un `GENERIC` par réponse d'outil, dans l'ordre). L'id vient
+de `history.jsonl` (un message envoyé par ligne, avec `workspace` et
+`conversationId`) : le dernier pour le dossier de la session depuis son
+lancement ; on n'en lit que la fin. Ses outils sont traduits en ceux de Claude
+(`antigravity_tool`) pour s'afficher pareil. Une question que le chat ne sait
+pas dessiner en boutons (`asks_the_player` sans menu) donne « Répondre dans le
+terminal ».
+Micro et + à côté de la barre d'écriture du chat (branche
+`claude/chat-dictation`) ; la dictée lancée depuis le chat va dans cette barre
+(`toggle_dictation_for_window`, rien n'est tapé dans le terminal derrière). En
+mode terminal, rien ne change : le texte arrive sur la ligne de la session,
+pas envoyé.
 
 **Commandes souvent demandées** (branche `claude/request-counter`). Chaque
 demande `ask_chief` d'un super agent (Antigravity ou Claude) est comptée par
