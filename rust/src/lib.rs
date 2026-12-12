@@ -6,6 +6,7 @@ pub mod confined;
 pub mod atelier;
 pub mod backend;
 pub mod blender;
+pub mod chat;
 pub mod claude_info;
 pub mod config;
 pub mod connections;

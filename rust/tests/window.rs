@@ -2910,3 +2910,73 @@ fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
     assert!(card(&window, "Main"), "Recentrer turns it back");
     world.atelier.shutdown();
 }
+
+#[test]
+fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+
+    // Turned on in the settings; off, the session is its terminal.
+    click(&mut window, "Paramètres");
+    click(&mut window, "Mode esthétique");
+    assert_eq!(world.atelier.config()["settings"]["aesthetic"], "on");
+    let terminal = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    window.state_mut().show_terminal(&terminal.id);
+    frames(&mut window);
+    wait_for(&mut window, "the empty chat", |w| w.query_by_label_contains("La conversation apparaîtra ici").is_some());
+
+    // The conversation Claude Code writes, under its id.
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let id = sessions[0]["conversation"].as_str().unwrap().to_owned();
+    let folder = world.atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let line = |value: Value| format!("{value}\n");
+    let user = |content: Value| line(json!({"type": "user", "message": {"role": "user", "content": content}}));
+    let assistant = |blocks: Value| line(json!({"type": "assistant", "message": {"role": "assistant", "content": blocks}}));
+    let mut text = user(json!("Ajoute un bouton pour tout vendre."));
+    text += &assistant(json!([{"type": "text", "text": "D'accord, je regarde **la vente**."}]));
+    text += &assistant(json!([{"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "C:/p/src/Shop.luau"}},
+                              {"type": "tool_use", "id": "r2", "name": "Read", "input": {"file_path": "C:/p/src/Sell.luau"}}]));
+    text += &user(json!([{"type": "tool_result", "tool_use_id": "r1", "content": "local Shop = {}"}]));
+    fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label("Ajoute un bouton pour tout vendre.").is_some());
+    assert!(window.query_by_label_contains("la vente").is_some(), "Claude's answer");
+    assert!(window.query_by_label("Outil : A lu 2 fichiers").is_some(), "two reads, one line");
+    assert!(window.query_by_label_contains("local Shop").is_none(), "folded");
+    click(&mut window, "Outil : A lu 2 fichiers");
+    assert!(window.query_by_label_contains("local Shop").is_some(), "unfolded: what it read");
+    assert!(window.query_by_label("C:/p/src/Sell.luau").is_some());
+
+    // What is added later shows by itself.
+    let mut file = fs::OpenOptions::new().append(true).open(folder.join(format!("{id}.jsonl"))).unwrap();
+    std::io::Write::write_all(&mut file, assistant(json!([{"type": "text", "text": "C'est fait."}])).as_bytes()).unwrap();
+    wait_for(&mut window, "the new answer", |w| w.query_by_label("C'est fait.").is_some());
+
+    // Written in the chat, sent to the session.
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("show-menu please");
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the message sent", || terminal.screen_text().contains("received:") && terminal.screen_text().contains("show-menu please"));
+
+    // Its menu, as buttons, in French.
+    wait_for(&mut window, "the menu", |w| w.query_by_label("Claude peut continuer ?").is_some());
+    assert!(window.query_by_label("Oui").is_some() && window.query_by_label("Non").is_some());
+    click(&mut window, "Non");
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("after");
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the choice typed before the message", || terminal.screen_text().contains("received: 2"));
+    wait_for(&mut window, "the menu gone", |w| w.query_by_label("Claude peut continuer ?").is_none());
+
+    // The terminal is still there, behind.
+    click(&mut window, "Voir le terminal");
+    assert!(window.query_by_label("Message à Claude").is_none(), "the terminal itself");
+    click(&mut window, "Voir le chat");
+    assert!(window.query_by_label("Message à Claude").is_some());
+    world.atelier.shutdown();
+}
