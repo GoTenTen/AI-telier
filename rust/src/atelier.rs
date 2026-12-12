@@ -448,6 +448,8 @@ pub struct Atelier {
     agy_usage: Mutex<Vec<Value>>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
     agy_update: Mutex<Value>,
+    /// The app's own update, from GitHub: see `update::state`.
+    app_update: Mutex<Value>,
     /// Each project's GitHub as last read, and when: {project: (at, reading)}.
     github: Mutex<HashMap<String, (f64, Value)>>,
     pub blender_port: u16,
@@ -468,6 +470,8 @@ pub struct Atelier {
     /// Whether the window is in front, as it last saw. Behind other windows, or
     /// folded away, nothing moves for show and the sessions are drawn less often.
     pub front: AtomicBool,
+    /// Set once the new program is started after an update: the window closes.
+    pub quitting: AtomicBool,
     exe: PathBuf,
 }
 
@@ -576,6 +580,7 @@ impl Atelier {
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
+                app_update: Mutex::new(Value::Null),
                 github: Mutex::new(HashMap::new()),
                 blender_port: options.blender_port,
                 blender_busy: AtomicBool::new(false),
@@ -589,6 +594,7 @@ impl Atelier {
                 port: AtomicU16::new(config["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16),
                 show: AtomicBool::new(false),
                 front: AtomicBool::new(true),
+                quitting: AtomicBool::new(false),
                 exe: options.exe,
                 mission_settings: options.mission_settings,
                 sound: options.sound,
@@ -1165,6 +1171,75 @@ impl Atelier {
 
     pub fn agy_update_state(&self) -> Value {
         self.agy_update.lock().unwrap().clone()
+    }
+
+    // --- The app's own update -------------------------------------------------
+
+    /// The source this program was built from, if it was built on this PC.
+    pub fn app_source(&self) -> Option<PathBuf> {
+        crate::update::source_of(&self.exe)
+    }
+
+    pub fn app_update_state(&self) -> Value {
+        self.app_update.lock().unwrap().clone()
+    }
+
+    /// Looks on GitHub for what is new, in the background.
+    pub fn check_app_update(self: &Arc<Self>) {
+        self.app_update_step(|_me, source| match crate::update::check(&source) {
+            Ok(news) if news.commits.is_empty() => crate::update::state("latest", "L'Ai-telier est à jour.", &[]),
+            Ok(news) => crate::update::state("news", "", &news.commits),
+            Err(said) => crate::update::state("failed", &said, &[]),
+        }, "checking");
+    }
+
+    /// Takes what is new and builds the program again, in the background.
+    pub fn install_app_update(self: &Arc<Self>) {
+        self.app_update_step(|me, source| {
+            let cargo = crate::update::cargo(me.config()["cargo"].as_str().unwrap_or(""));
+            match crate::update::install(&source, &me.exe, &cargo) {
+                Ok(said) => crate::update::state("ready", &said, &[]),
+                // The source may have moved on already: building again is what is left.
+                Err(said) => {
+                    let mut failed = crate::update::state("failed", &said, &[]);
+                    failed["retry"] = Value::Bool(true);
+                    failed
+                }
+            }
+        }, "installing");
+    }
+
+    fn app_update_step(self: &Arc<Self>, work: impl FnOnce(&Arc<Self>, PathBuf) -> Value + Send + 'static, step: &str) {
+        let Some(source) = self.app_source() else {
+            *self.app_update.lock().unwrap() = crate::update::state("failed", "cet Ai-telier n'a pas été compilé depuis sa source sur ce PC : rien à mettre à jour ici.", &[]);
+            self.wake();
+            return;
+        };
+        {
+            let mut state = self.app_update.lock().unwrap();
+            if matches!(state["step"].as_str(), Some("checking" | "installing")) {
+                return;
+            }
+            *state = crate::update::state(step, "", &[]);
+        }
+        self.wake();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let done = work(&me, source);
+            *me.app_update.lock().unwrap() = done;
+            me.wake();
+        });
+    }
+
+    /// Starts the new program, which waits for this one to be gone. The caller then closes the window.
+    pub fn restart_app(&self) -> Answer<()> {
+        std::process::Command::new(&self.exe)
+            .args(["--after", &std::process::id().to_string()])
+            .spawn()
+            .map_err(|e| Problem::from(format!("le nouveau programme n'a pas démarré : {e}")))?;
+        self.quitting.store(true, Ordering::SeqCst);
+        self.wake();
+        Ok(())
     }
 
     /// What its models are, which only the program knows.

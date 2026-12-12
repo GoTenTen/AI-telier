@@ -3,6 +3,7 @@
 //!     Ai-telier.exe                     the app
 //!     Ai-telier.exe --mcp ...           the conductors' tools (mcp.rs), started by their sessions
 //!     Ai-telier.exe --probe out.png 20  off-screen, draws for 20 s, saves a picture, quits
+//!     Ai-telier.exe --after 1234         after an update: starts once process 1234 is gone
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(non_snake_case)] // the program is named Ai-telier
@@ -30,6 +31,10 @@ fn main() -> eframe::Result {
     if args.iter().any(|a| a == "--mcp") {
         atelier::mcp::main(&args);
         return Ok(());
+    }
+    // Restarted after an update: the old program still holds the port a moment.
+    if let Some(pid) = args.iter().position(|a| a == "--after").and_then(|at| args.get(at + 1)).and_then(|p| p.parse().ok()) {
+        system::wait_for_exit(pid, Duration::from_secs(60));
     }
     let probe = args.iter().position(|a| a == "--probe").map(|at| Probe {
         out: PathBuf::from(args.get(at + 1).cloned().unwrap_or_else(|| "probe.png".into())),

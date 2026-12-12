@@ -2248,6 +2248,19 @@ fn a_session_saves_a_model_only_once_it_has_looked_at_it() {
 }
 
 #[test]
+fn an_app_not_built_on_this_pc_does_not_update_itself() {
+    let world = World::new(json!({}));
+    assert_eq!(world.atelier.app_source(), None);
+    world.atelier.check_app_update();
+    let state = world.atelier.app_update_state();
+    assert_eq!(state["step"], "failed", "{state}");
+    assert!(state["said"].as_str().unwrap().contains("pas été compilé"), "{state}");
+    world.atelier.install_app_update();
+    assert_eq!(world.atelier.app_update_state()["step"], "failed", "nothing to install either");
+    assert!(!world.atelier.quitting.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
 fn the_requests_are_kept_after_a_restart_and_none_still_waits() {
     let _guard = one_at_a_time();
     let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));

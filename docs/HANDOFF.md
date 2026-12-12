@@ -169,6 +169,17 @@ compte de changements vu en dernier (`api/blender/looked`). Le bouton du
 joueur et la fenêtre de Blender (sans compte de changements) ne sont pas
 retenus.
 
+**Mise à jour depuis l'app** (branche `claude/update-button`). En bas des
+Paramètres. L'app retrouve sa source au-dessus de son exe
+(`rust/target/release/Ai-telier.exe`), regarde ce qu'il y a de nouveau sur
+`origin/main`, puis avance `main` et relance `cargo build --release`.
+L'exe en marche est renommé (`Ai-telier.old-*.exe`) pour laisser la place,
+et remis si la compilation échoue. « Redémarrer » lance le nouvel exe avec
+`--after <pid>` : il attend que l'ancien ait fermé (il tient le port).
+Refuse si la source n'est pas sur `main`, a des fichiers modifiés ou des
+commits pas encore sur GitHub. Le cargo vient de la config (`"cargo"`), sinon
+de `~/.cargo/bin`, sinon du PATH.
+
 **Onglets fluides** (`1194411`). Passer vite d'un onglet à l'autre figeait
 la fenêtre jusqu'à 1,7 s : l'onglet Projets demandait à git, à la liste des
 programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une

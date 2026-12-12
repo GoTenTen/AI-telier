@@ -493,6 +493,7 @@ impl App {
                         _ => {
                             self.settings_tab(ui);
                             self.agents_settings(ui);
+                            self.update_card(ui);
                         }
                     }
                 });

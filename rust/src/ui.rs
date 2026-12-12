@@ -2306,6 +2306,73 @@ impl App {
         }
     }
 
+    /// The app's own update: what is new on GitHub, then build it, then restart.
+    pub(crate) fn update_card(&mut self, ui: &mut egui::Ui) {
+        let source = self.atelier.app_source();
+        let state = self.atelier.app_update_state();
+        // Looked for once, when the settings are first opened.
+        if source.is_some() && state.is_null() {
+            self.atelier.check_app_update();
+        }
+        card(ui, |ui| {
+            title(ui, "Mise à jour de l'Ai-telier", "");
+            if source.is_none() {
+                ui.weak("Cet Ai-telier n'a pas été compilé sur ce PC : il ne peut pas se mettre à jour lui-même.");
+                return;
+            }
+            let said = state["said"].as_str().unwrap_or("");
+            let mut letters = said.chars();
+            let said = &letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
+            match state["step"].as_str().unwrap_or("") {
+                "checking" => { ui.weak("Recherche des nouveautés sur GitHub…"); }
+                "installing" => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Téléchargement et compilation… (une à quelques minutes)");
+                    });
+                    ui.weak("Tu peux continuer à utiliser l'Ai-telier pendant ce temps.");
+                }
+                "news" => {
+                    let commits = state["commits"].as_array().cloned().unwrap_or_default();
+                    ui.label(RichText::new(format!("{} nouveauté{} sur GitHub :", commits.len(), if commits.len() > 1 { "s" } else { "" })).color(OK));
+                    for commit in commits.iter().take(8) {
+                        ui.add(egui::Label::new(RichText::new(format!("• {}", commit.as_str().unwrap_or(""))).small()).wrap());
+                    }
+                    if commits.len() > 8 {
+                        ui.weak(format!("… et {} autres", commits.len() - 8));
+                    }
+                    ui.add_space(4.0);
+                    if wide_with(ui, icon::SYNC, "Mettre à jour l'Ai-telier", Look::Main) {
+                        self.atelier.install_app_update();
+                    }
+                }
+                "ready" => {
+                    ui.label(RichText::new("Nouvelle version prête.").color(OK));
+                    if wide_with(ui, icon::POWER, "Redémarrer l'Ai-telier", Look::Main) {
+                        self.dialog = Dialog::Confirm {
+                            text: "Redémarrer l'Ai-telier sur la nouvelle version ? Les sessions ouvertes seront fermées ; leur travail est gardé.".to_owned(),
+                            yes: Box::new(|atelier| atelier.restart_app().map_err(|p| p.to_string())),
+                        };
+                    }
+                }
+                step => {
+                    if step == "failed" {
+                        ui.add(egui::Label::new(RichText::new(said).color(egui::Color32::from_rgb(230, 120, 100)).small()).wrap());
+                    } else if !said.is_empty() {
+                        ui.label(RichText::new(said).color(OK));
+                    }
+                    if state["retry"] == true {
+                        if wide_with(ui, icon::SYNC, "Réessayer la compilation", Look::Main) {
+                            self.atelier.install_app_update();
+                        }
+                    } else if wide_with(ui, icon::SYNC, "Chercher une mise à jour", Look::Plain) {
+                        self.atelier.check_app_update();
+                    }
+                }
+            }
+        });
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         // While the tab is open, a login finished in a panel shows by itself.
         if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 15) {
@@ -3859,6 +3926,9 @@ impl App {
         // A probe's window is never in front: it can be told to act as if it were.
         let told = self.probe.is_some() && std::env::var("ATELIER_PROBE_AWAKE").is_ok();
         self.atelier.front.store(front || told, Ordering::Relaxed);
+        if self.atelier.quitting.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let light = self.state["settings"]["theme"] == "light";
         if light != theme::is_light() {
             theme::set_light(ctx, light);

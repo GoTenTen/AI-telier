@@ -222,3 +222,18 @@ mod tests {
         }
     }
 }
+
+/// Waits until the process `pid` is gone, or `limit` has passed.
+pub fn wait_for_exit(pid: u32, limit: std::time::Duration) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is checked, waited on, then closed; nothing else uses it.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return; // already gone
+        }
+        WaitForSingleObject(process, limit.as_millis().min(u32::MAX as u128 - 1) as u32);
+        CloseHandle(process);
+    }
+}
