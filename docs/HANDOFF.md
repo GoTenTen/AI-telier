@@ -368,6 +368,14 @@ Noté le 2026-12-12, après le premier essai du mode esthétique :
    balises `<pasted_content …>` et en entier ; les cacher et plier les
    longs messages.
 
+5. **Compter les demandes des sous-agents** : un petit fichier JSON
+   (le plus léger) où chaque commande, ou fichier à modifier, demandé par
+   les sous-agents et super agents a son compteur. Quand une même demande
+   atteint 10, un point d'exclamation dans l'app le signale ; un clic
+   montre ces demandes, avec un bouton pour les ajouter aux « toujours
+   autorisées ». Regrouper les variantes d'une même commande (mêmes
+   programme et sous-commande) pour que le compte ait du sens.
+
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.
