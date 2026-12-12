@@ -2370,3 +2370,58 @@ fn the_files_of_tasks_that_are_gone_are_swept_and_nothing_else() {
         assert!(!data.join(file).exists(), "{file} gone with its task");
     }
 }
+
+/// A group of commands the super agents ask again and again is offered, at
+/// the tenth time, to allow for good; kept across openings.
+#[test]
+fn a_command_asked_ten_times_is_offered_to_allow_for_good() {
+    use atelier::atelier::{OFTEN_ASKED, request_family};
+    let _guard = one_at_a_time();
+    for (command, family) in [("cargo test --release", "cargo test"), ("cargo  test", "cargo test"), ("cargo --quiet test", "cargo"),
+                              ("python tools/check.py --fast", "python tools/check.py"), ("\"C:/Program Files/x.exe\" run it", "\"C:/Program Files/x.exe\" run"),
+                              ("npm", "npm"), ("echo hi > out.txt", "echo hi"), ("make $(x)", "make")] {
+        assert_eq!(request_family(command), family, "{command}");
+        assert!(atelier::atelier::allowed_by(&[family.to_owned()], command), "the group's rule lets {command:?} through");
+    }
+
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let atelier = &world.atelier;
+    let mission = a_mission(&world);
+    let task = mission["id"].as_str().unwrap();
+    let ask = |command: &str| atelier.ask_chief(task, command, "needed").unwrap();
+    for n in 1..OFTEN_ASKED {
+        ask(&format!("cargo test case{n}"));
+    }
+    ask("cargo test case1"); // the same, still waiting: asked once
+    ask("git push"); // never allowed: not counted
+    ask("make all");
+    assert!(atelier.often_asked().is_empty(), "nine times is not yet often");
+    assert_eq!(atelier.state()["often_asked"], 0);
+
+    ask("cargo test --release");
+    let often = atelier.often_asked();
+    assert_eq!(often.len(), 1, "{often:?}");
+    assert_eq!(often[0]["family"], "cargo test");
+    assert_eq!(often[0]["project"], "Demo");
+    assert_eq!(often[0]["count"], OFTEN_ASKED);
+    assert_eq!(often[0]["example"], "cargo test --release");
+    assert_eq!(atelier.state()["often_asked"], 1);
+
+    // Kept for the next opening.
+    let again = Atelier::new(atelier.paths.clone(), Options { opencode: Some(vec![]), ..Default::default() });
+    assert_eq!(again.often_asked().len(), 1);
+    again.shutdown();
+
+    // Set aside: no longer offered, however often asked.
+    atelier.ignore_often_asked("Demo", "cargo test");
+    ask("cargo test more");
+    assert!(atelier.often_asked().is_empty());
+
+    // Allowed for good: no longer offered either.
+    for n in 0..OFTEN_ASKED {
+        ask(&format!("make -j{n}"));
+    }
+    assert_eq!(atelier.often_asked()[0]["family"], "make", "options left out: one group");
+    atelier.always_allow("Demo", "make").unwrap();
+    assert!(atelier.often_asked().is_empty());
+}

@@ -2980,3 +2980,35 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     assert!(window.query_by_label("Message à Claude").is_some());
     world.atelier.shutdown();
 }
+
+/// A command the super agents keep asking shows a "!" that leads to allowing it for good.
+#[test]
+fn a_command_asked_often_shows_a_mark_to_allow_it_for_good() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    world.atelier.change_setting("super_account", "claude").unwrap();
+    let mission = world.atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let task = mission["id"].as_str().unwrap();
+    for n in 0..atelier::atelier::OFTEN_ASKED {
+        world.atelier.ask_chief(task, &format!("cargo test case{n}"), "to check").unwrap();
+        world.atelier.ask_chief(task, &format!("cargo build -p x{n}"), "to build").unwrap();
+    }
+    wait_for(&mut window, "the mark", |w| w.query_by_label_contains("2 commande(s) souvent demandée(s)").is_some());
+    window.get_by_label_contains("commande(s) souvent demandée(s)").click();
+    frames(&mut window);
+    assert!(window.query_by_label("Commandes souvent demandées").is_some());
+    assert!(window.query_by_label("cargo test").is_some() && window.query_by_label("cargo build").is_some());
+    assert_eq!(window.query_all_by_label_contains("Demo · demandée 10 fois").count(), 2);
+    assert!(window.query_by_label_contains("Dernière : cargo test case9").is_some(), "an example, to read");
+
+    click(&mut window, "Toujours autoriser : cargo test");
+    assert_eq!(world.atelier.always_allowed("Demo"), vec!["cargo test"]);
+    assert!(window.query_by_label("Toujours autoriser : cargo test").is_none(), "gone from the list");
+    click(&mut window, "Ne plus proposer : cargo build");
+    assert!(window.query_by_label("Plus rien à voir ici.").is_some());
+    assert_eq!(world.atelier.always_allowed("Demo"), vec!["cargo test"], "set aside, not allowed");
+    click(&mut window, "Fermer");
+    wait_for(&mut window, "the mark to go away", |w| w.query_by_label_contains("souvent demandée").is_none());
+}
