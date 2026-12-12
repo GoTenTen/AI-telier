@@ -17,6 +17,7 @@ use crate::terminal::Terminal;
 use crate::theme::{self, icon};
 use crate::view;
 
+mod chat;
 mod insight;
 mod pages;
 use pages::Library;
@@ -463,6 +464,8 @@ pub struct App {
     causes: std::collections::BTreeMap<String, u64>,
     done_tx: Sender<Result<(), String>>,
     done_rx: Receiver<Result<(), String>>,
+    /// The aesthetic mode's chats, by session.
+    chats: chat::Chats,
 }
 
 /// Where the window was and how big, as the settings keep it: "x,y,width,height,maximized".
@@ -1225,7 +1228,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default() }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -2343,10 +2346,17 @@ impl App {
                     }
                 }
             });
-            let mut moving = self.state["settings"]["motion"] != "off";
-            if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
-                self.setting("motion", if moving { "on" } else { "off" });
-            }
+            // Side by side: the settings page stays short.
+            ui.horizontal(|ui| {
+                let mut aesthetic = self.state["settings"]["aesthetic"] == "on";
+                if ui.checkbox(&mut aesthetic, "Mode esthétique").on_hover_text("Montre les sessions Claude comme un chat. Le terminal tourne toujours derrière : « Voir le terminal » en haut de chaque session.").changed() {
+                    self.setting("aesthetic", if aesthetic { "on" } else { "off" });
+                }
+                let mut moving = self.state["settings"]["motion"] != "off";
+                if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
+                    self.setting("motion", if moving { "on" } else { "off" });
+                }
+            });
         });
         card(ui, |ui| {
             title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
@@ -2746,6 +2756,7 @@ impl App {
                     }
                 }
             }
+            self.chat_switch(ui, terminal);
             if let Some(task) = &task {
                 let ident = task["id"].as_str().unwrap_or("").to_owned();
                 ui.small(task["branch"].as_str().unwrap_or(""));
@@ -2795,6 +2806,10 @@ impl App {
         // The keyboard goes to the program itself: its own input line, with all it
         // offers there (its commands as they are typed, its history, its menus).
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        if self.shows_chat(terminal) {
+            self.chat_view(ui, terminal, rect);
+            return;
+        }
         ui.painter().rect_filled(rect, 4.0, view::BACKGROUND);
         let in_use = self.focused.as_deref() == Some(&terminal.id) && matches!(self.dialog, Dialog::None);
         let edge = if in_use { theme::ACCENT() } else { theme::EDGE() };

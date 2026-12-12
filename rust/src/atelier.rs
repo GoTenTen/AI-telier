@@ -1225,6 +1225,18 @@ impl Atelier {
     }
 
     /// The session's own panel, if it runs.
+    /// The file Claude Code writes a session's conversation to, for the chat view.
+    pub fn transcript(&self, terminal: &Terminal) -> Option<PathBuf> {
+        if terminal.spec.kind != "claude" {
+            return None;
+        }
+        let home = terminal.spec.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| self.paths.claude_home.clone());
+        let conversation = self.free_sessions.lock().unwrap().iter()
+            .find(|entry| entry["terminal"] == terminal.id.as_str())
+            .and_then(|entry| entry["conversation"].as_str().map(str::to_owned));
+        crate::chat::transcript(&home, &terminal.spec.folder, conversation.as_deref())
+    }
+
     fn free_terminal(&self, entry: &Value) -> Option<Arc<Terminal>> {
         let wanted = entry["terminal"].as_str()?;
         self.terminals.lock().unwrap().iter().find(|t| t.id == wanted && t.alive()).cloned()
@@ -2384,6 +2396,7 @@ impl Atelier {
             "theme" => value == "dark" || value == "light",
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
             "motion" => value == "on" || value == "off",
+            "aesthetic" => value == "on" || value == "off",
             "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,

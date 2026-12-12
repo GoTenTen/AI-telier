@@ -1,0 +1,450 @@
+//! The aesthetic mode: a Claude Code session drawn as a chat, over its terminal,
+//! which keeps running behind. See `crate::chat` for what is read and how.
+
+use std::collections::{HashMap, HashSet};
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{FontId, Stroke};
+
+use super::*;
+use crate::chat::{Family, Follower, Item, Menu};
+
+/// How often the conversation's file is looked for again (a new conversation
+/// can start in the same session), and read for what is new.
+const FIND_EVERY: f32 = 3.0;
+const READ_EVERY: f32 = 0.4;
+/// The widest a bubble gets, as a share of the pane.
+const BUBBLE_SHARE: f32 = 0.78;
+/// How many of the last things said are drawn; older ones on demand, as many again.
+const SHOWN: usize = 150;
+
+/// One session's chat, kept between frames.
+pub(super) struct Chat {
+    /// Read in the background: a long conversation takes a moment the first time.
+    follower: Arc<Mutex<Follower>>,
+    reading: Arc<AtomicBool>,
+    /// What the reader last published, for drawing.
+    items: Arc<Mutex<Arc<Vec<Item>>>>,
+    found_at: Option<Instant>,
+    read_at: Option<Instant>,
+    shown: usize,
+    draft: String,
+    /// The tool lines unfolded, by their place in the conversation.
+    open: HashSet<usize>,
+    /// The player asked to see the terminal instead.
+    pub terminal: bool,
+    /// How tall the bottom part was drawn last time.
+    bottom: f32,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
+               shown: SHOWN, draft: String::new(), open: HashSet::new(), terminal: false, bottom: 56.0 }
+    }
+}
+
+pub(super) type Chats = HashMap<String, Chat>;
+
+impl App {
+    /// Whether this session is drawn as a chat now.
+    pub(super) fn shows_chat(&self, terminal: &Terminal) -> bool {
+        self.state["settings"]["aesthetic"] == "on" && terminal.spec.kind == "claude"
+            && !self.chats.get(&terminal.id).is_some_and(|chat| chat.terminal)
+    }
+
+    /// The small switch in the session's top bar: the chat or the terminal behind it.
+    pub(super) fn chat_switch(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
+        if self.state["settings"]["aesthetic"] != "on" || terminal.spec.kind != "claude" {
+            return;
+        }
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        let label = if chat.terminal { "Voir le chat" } else { "Voir le terminal" };
+        if ui.small_button(label).on_hover_text("Le terminal tourne toujours derrière le chat").clicked() {
+            chat.terminal = !chat.terminal;
+        }
+    }
+
+    /// The session as a chat: the conversation, a menu waiting for an answer, the box to write in.
+    pub(super) fn chat_view(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, rect: egui::Rect) {
+        let view = terminal.view();
+        let alive = view["alive"] == true;
+        self.refresh_chat(ui, terminal);
+        let menu = if alive { crate::chat::menu(&terminal.screen_text()) } else { None };
+        ui.painter().rect_filled(rect, 8.0, theme::PANEL());
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        let inner = rect.shrink2(vec2(14.0, 10.0));
+        // The bottom part (menu, "working", the box to write in) as tall as it was
+        // last time; the conversation takes the rest.
+        let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(40.0, inner.height() * 0.7);
+        let bottom = inner.with_min_y(inner.bottom() - reserve).with_max_y(inner.bottom() + 400.0);
+        let above = inner.with_max_y(bottom.top() - 8.0);
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
+            if view["working"] == true && menu.is_none() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Claude travaille…");
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(menu) = &menu {
+                choices(ui, terminal, menu);
+                ui.add_space(6.0);
+            }
+            if alive {
+                self.composer(ui, terminal);
+            } else {
+                ui.weak("Session fermée.");
+            }
+        }).response.rect.height();
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if (chat.bottom - used).abs() > 0.5 {
+            chat.bottom = used;
+            ui.ctx().request_repaint();
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+            egui::ScrollArea::vertical().id_salt(("chat", &terminal.id)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                self.conversation(ui, terminal);
+            });
+        });
+        if alive && view["working"] == true {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(READ_EVERY));
+        }
+    }
+
+    /// Looks for what is new, in the background, now and then.
+    fn refresh_chat(&mut self, ui: &egui::Ui, terminal: &Arc<Terminal>) {
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        let due = |at: Option<Instant>, every: f32| at.is_none_or(|at| at.elapsed().as_secs_f32() >= every);
+        if !due(chat.read_at, READ_EVERY) || chat.reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        chat.read_at = Some(Instant::now());
+        let find = due(chat.found_at, FIND_EVERY) || chat.follower.lock().unwrap().path.is_none();
+        if find {
+            chat.found_at = Some(Instant::now());
+        }
+        let (atelier, terminal, ctx) = (self.atelier.clone(), terminal.clone(), ui.ctx().clone());
+        let (follower, reading, items) = (chat.follower.clone(), chat.reading.clone(), chat.items.clone());
+        std::thread::spawn(move || {
+            let mut follower = follower.lock().unwrap();
+            let path = if find { atelier.transcript(&terminal) } else { follower.path.clone() };
+            let before = follower.path.clone();
+            if follower.follow(path) || follower.path != before {
+                *items.lock().unwrap() = Arc::new(follower.conversation.items.clone());
+                ctx.request_repaint();
+            }
+            reading.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn conversation(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
+        let Some(chat) = self.chats.get_mut(&terminal.id) else { return };
+        let items = chat.items.lock().unwrap().clone();
+        if items.is_empty() {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| ui.weak("La conversation apparaîtra ici dès le premier message."));
+            return;
+        }
+        let width = ui.available_width();
+        let first = items.len().saturating_sub(chat.shown);
+        if first > 0 {
+            ui.vertical_centered(|ui| {
+                if ui.small_button(format!("Messages précédents ({first})")).clicked() {
+                    chat.shown += SHOWN;
+                }
+            });
+            ui.add_space(8.0);
+        }
+        for (at, item) in items.iter().enumerate().skip(first) {
+            match item {
+                Item::Asked(text) => {
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        bubble(ui, text, width, theme::ACCENT().gamma_multiply(0.28), theme::TEXT(), true);
+                    });
+                }
+                Item::Said(text) => bubble(ui, text, width, theme::CARD(), theme::TEXT(), false),
+                Item::Note(text) => {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(text).small().color(theme::WEAK())));
+                }
+                Item::Tools(tools) => {
+                    let open = chat.open.contains(&at);
+                    if tool_line(ui, tools, open) {
+                        if open { chat.open.remove(&at); } else { chat.open.insert(at); }
+                    }
+                    if open {
+                        tool_detail(ui, tools);
+                    }
+                }
+            }
+            ui.add_space(8.0);
+        }
+    }
+
+    fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let atelier = self.atelier.clone();
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        let mut send = false;
+        // Aligned at the top: centred, the line would take all the height there is.
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+            let ready = !chat.draft.trim().is_empty();
+            let fill = if !ready { theme::IDLE() } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
+            ui.painter().circle_filled(rect.center(), 17.0, fill);
+            match theme::icon_font(15.0) {
+                Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, '\u{E74A}', font, theme::DEEP()); }
+                None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "↑", FontId::proportional(16.0), theme::DEEP()); }
+            }
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Envoyer à Claude"));
+            if response.on_hover_text("Envoyer (Entrée)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ready {
+                send = true;
+            }
+            let field = egui::TextEdit::multiline(&mut chat.draft)
+                .hint_text("Écris à Claude…  (Maj+Entrée : à la ligne)")
+                .desired_rows(1)
+                .desired_width(ui.available_width())
+                .margin(vec2(12.0, 9.0))
+                .id_salt(("draft", &terminal.id));
+            let written = ui.add(field);
+            written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Message à Claude"));
+            if written.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+                // The Enter just typed went into the text: it is not part of the message.
+                while chat.draft.ends_with('\n') {
+                    chat.draft.pop();
+                }
+                send = !chat.draft.trim().is_empty();
+                written.request_focus();
+            }
+        });
+        if send {
+            let text = std::mem::take(&mut chat.draft);
+            atelier.send_text(terminal, text.trim());
+            terminal.acknowledge();
+        }
+    }
+}
+
+/// A message: the player's on the right, Claude's on the left.
+fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32, plain: bool) {
+    let most = (width * BUBBLE_SHARE).max(160.0);
+    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_max_width(most);
+        if plain {
+            ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+        } else {
+            markdown(ui, text, ink);
+        }
+    });
+}
+
+/// Claude writes in Markdown: titles, lists, **bold**, `code` and code blocks.
+fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
+    let mut code: Option<String> = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            match code.take() {
+                Some(block) => code_block(ui, &block),
+                None => code = Some(String::new()),
+            }
+            continue;
+        }
+        if let Some(block) = code.as_mut() {
+            if !block.is_empty() {
+                block.push('\n');
+            }
+            block.push_str(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            ui.add_space(4.0);
+            continue;
+        }
+        let heading = trimmed.chars().take_while(|c| *c == '#').count();
+        if heading > 0 && trimmed[heading..].starts_with(' ') {
+            ui.add_space(2.0);
+            ui.label(RichText::new(trimmed[heading..].trim()).font(theme::bold(if heading <= 2 { 15.0 } else { 14.0 })).color(ink));
+            continue;
+        }
+        let indent = (line.len() - trimmed.len()) as f32 * 4.0;
+        let (lead, rest) = if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            ("•  ".to_owned(), rest)
+        } else if let Some(dot) = trimmed.find(". ").filter(|&d| d > 0 && d <= 3 && trimmed[..d].chars().all(|c| c.is_ascii_digit())) {
+            (format!("{}.  ", &trimmed[..dot]), &trimmed[dot + 2..])
+        } else {
+            (String::new(), trimmed)
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(indent);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = ui.available_width();
+            let body = FontId::proportional(14.0);
+            if !lead.is_empty() {
+                job.append(&lead, 0.0, TextFormat::simple(body.clone(), theme::WEAK()));
+            }
+            inline(&mut job, rest, &body, ink);
+            ui.add(egui::Label::new(job).wrap());
+        });
+    }
+    if let Some(block) = code {
+        code_block(ui, &block);
+    }
+}
+
+/// **bold** and `code` inside a line.
+fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
+    let mut bold = false;
+    let mut code = false;
+    let mut piece = String::new();
+    let flush = |job: &mut LayoutJob, piece: &mut String, bold: bool, code: bool| {
+        if piece.is_empty() {
+            return;
+        }
+        let format = if code {
+            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: theme::IDLE(), ..Default::default() }
+        } else if bold {
+            TextFormat::simple(theme::bold(body.size), ink)
+        } else {
+            TextFormat::simple(body.clone(), ink)
+        };
+        job.append(piece, 0.0, format);
+        piece.clear();
+    };
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            flush(job, &mut piece, bold, code);
+            code = !code;
+        } else if c == '*' && !code && chars.peek() == Some(&'*') {
+            chars.next();
+            flush(job, &mut piece, bold, code);
+            bold = !bold;
+        } else {
+            piece.push(c);
+        }
+    }
+    flush(job, &mut piece, bold, code);
+}
+
+fn code_block(ui: &mut egui::Ui, code: &str) {
+    egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.add(egui::Label::new(RichText::new(code).monospace().size(12.5).color(theme::TEXT())).wrap());
+    });
+}
+
+fn family_icon(family: Family) -> char {
+    match family {
+        Family::Read => '\u{E8A5}',   // a page
+        Family::Search => icon::SEARCH,
+        Family::Edit => '\u{E70F}',   // a pen
+        Family::Run => icon::TERMINAL,
+        Family::Web => '\u{E774}',    // the globe
+        Family::Plan => icon::CHECK,
+        Family::Agent => icon::ROBOT,
+        Family::Atelier => icon::TASK,
+        Family::Other => '\u{E90F}',  // a tool
+    }
+}
+
+/// A tool line, folded: its icon, what it did, and the lines it changed. True when clicked.
+fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let edge = if tools.failed() { BAD.gamma_multiply(0.6) } else if response.hovered() { theme::HOVER() } else { theme::EDGE() };
+    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 10.0;
+    let y = rect.center().y;
+    if let Some(font) = theme::icon_font(13.0) {
+        ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, family_icon(tools.family), font, theme::WEAK());
+        x += 22.0;
+    }
+    let font = FontId::proportional(13.0);
+    let right_room = 110.0;
+    let (summary, _) = elide(ui, &tools.summary(), &font, rect.right() - x - right_room);
+    let drawn = ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, &summary, font.clone(), theme::WEAK());
+    x = drawn.right() + 10.0;
+    if tools.family == Family::Edit {
+        let added = ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, format!("+{}", tools.added()), font.clone(), OK);
+        ui.painter().text(egui::pos2(added.right() + 6.0, y), egui::Align2::LEFT_CENTER, format!("−{}", tools.removed()), font.clone(), BAD);
+    }
+    let state = if tools.running() { "en cours" } else if tools.failed() { "échec" } else { "" };
+    let arrow = if open { "▾" } else { "▸" };
+    ui.painter().text(egui::pos2(rect.right() - 10.0, y), egui::Align2::RIGHT_CENTER, format!("{state}  {arrow}"), font,
+                      if tools.failed() { BAD } else { theme::WEAK() });
+    let label = format!("Outil : {}", tools.summary());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// What each tool was asked and what it answered.
+fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
+    egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for call in &tools.calls {
+            if !call.detail.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&call.detail).monospace().size(12.0).color(theme::TEXT())).wrap());
+            }
+            if !call.result.is_empty() {
+                let colour = if call.failed { BAD } else { theme::WEAK() };
+                ui.add(egui::Label::new(RichText::new(&call.result).monospace().size(11.5).color(colour)).wrap());
+            }
+            ui.add_space(4.0);
+        }
+    });
+}
+
+/// A menu of Claude Code's as buttons: pressing one types its number.
+fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) {
+    egui::Frame::new().fill(WAIT.gamma_multiply(0.14)).stroke(Stroke::new(1.0, WAIT.gamma_multiply(0.7))).corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !menu.question.is_empty() {
+                // The light theme needs a deeper yellow to be read.
+                let ink = if theme::is_light() { Color32::from_rgb(140, 92, 10) } else { WAIT };
+                ui.add(egui::Label::new(RichText::new(french_question(&menu.question)).color(ink)).wrap());
+            }
+            if !menu.about.is_empty() {
+                ui.add(egui::Label::new(RichText::new(menu.about.join("\n")).monospace().size(12.0).color(theme::TEXT())).wrap());
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (at, option) in menu.options.iter().enumerate() {
+                    let said = french_option(option);
+                    let shown = if said.chars().count() > 60 { format!("{}…", said.chars().take(60).collect::<String>()) } else { said };
+                    if ui.button(shown).on_hover_text(option).clicked() {
+                        terminal.write((at + 1).to_string().into_bytes());
+                    }
+                }
+                if ui.button("Annuler").on_hover_text("Échap").clicked() {
+                    terminal.write(b"\x1b".to_vec());
+                }
+            });
+        });
+}
+
+/// Claude Code asks in English: its usual questions, in French.
+fn french_question(question: &str) -> String {
+    match question {
+        "Do you want to proceed?" => "Claude peut continuer ?".to_owned(),
+        _ if question.starts_with("Do you want to make this edit to ") => format!("Claude peut modifier {} ?", question.trim_start_matches("Do you want to make this edit to ").trim_end_matches('?')),
+        _ if question.starts_with("Do you want to create ") => format!("Claude peut créer {} ?", question.trim_start_matches("Do you want to create ").trim_end_matches('?')),
+        _ => question.to_owned(),
+    }
+}
+
+/// Its usual answers, in French; the button's hint keeps its own words.
+fn french_option(option: &str) -> String {
+    let lower = option.to_lowercase();
+    if lower == "yes" {
+        "Oui".to_owned()
+    } else if lower.starts_with("yes, and don't ask again") {
+        "Oui, et ne plus demander".to_owned()
+    } else if lower.starts_with("yes, allow all edits") {
+        "Oui, pour toutes les modifications de la session".to_owned()
+    } else if lower.starts_with("no, and tell claude") || lower == "no" {
+        "Non".to_owned()
+    } else {
+        option.to_owned()
+    }
+}

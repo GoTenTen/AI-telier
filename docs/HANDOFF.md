@@ -169,6 +169,16 @@ compte de changements vu en dernier (`api/blender/looked`). Le bouton du
 joueur et la fenêtre de Blender (sans compte de changements) ne sont pas
 retenus.
 
+**Mode esthétique** (branche `claude/aesthetic-mode`, éteint par défaut,
+case dans Paramètres > Apparence). Une session Claude se montre comme un
+chat ; le terminal tourne derrière (« Voir le terminal »). La conversation
+est lue dans le fichier que Claude Code écrit
+(`<home>/projects/<dossier>/<id>.jsonl`, `src/chat.rs`), en arrière-plan,
+seulement ce qui est nouveau ; on n'en dessine que les 150 dernières lignes.
+Les menus de Claude Code (liste numérotée avec ❯) sont lus sur l'écran du
+terminal et deviennent des boutons qui tapent le numéro. Antigravity reste
+en terminal.
+
 **Onglets fluides** (`1194411`). Passer vite d'un onglet à l'autre figeait
 la fenêtre jusqu'à 1,7 s : l'onglet Projets demandait à git, à la liste des
 programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une
