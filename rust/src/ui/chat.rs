@@ -163,7 +163,7 @@ impl App {
             match item {
                 Item::Asked(text) => {
                     let open = chat.open.contains(&at);
-                    let toggled = ui.with_layout(Layout::right_to_left(Align::Min), |ui| asked_bubble(ui, text, width, open, at)).inner;
+                    let toggled = ui.with_layout(Layout::right_to_left(Align::Min), |ui| asked_bubble(ui, text, width, open)).inner;
                     if toggled {
                         if open { chat.open.remove(&at); } else { chat.open.insert(at); }
                     }
@@ -258,7 +258,7 @@ fn folded(text: &str) -> (String, bool) {
 /// What the player wrote, on the right: a pasted text as one line saying how long
 /// it is, a long message cut short; all of it once unfolded. True when the player
 /// asks to fold or unfold it.
-fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool, at: usize) -> bool {
+fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
     let most = (width * BUBBLE_SHARE).max(160.0);
     let mut toggled = false;
     egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
