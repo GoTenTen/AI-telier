@@ -189,6 +189,19 @@ Les menus de Claude Code (liste numérotée avec ❯) sont lus sur l'écran du
 terminal et deviennent des boutons qui tapent le numéro. Antigravity reste
 en terminal.
 
+**Commandes souvent demandées** (branche `claude/request-counter`). Chaque
+demande `ask_chief` d'un super agent (Antigravity ou Claude) est comptée par
+groupe dans `<data>/request_counts.json` : le programme et le mot suivant s'il
+n'est pas une option (`cargo test`, `python tools/check.py` ;
+`request_family`). Le groupe est toujours le début de la commande, donc une
+règle faite de lui laisse passer toutes celles du groupe. À 10
+(`OFTEN_ASKED`), un « ! N commande(s) souvent demandée(s) » orange apparaît
+sous la barre de gauche ; il ouvre la liste, avec « Toujours autoriser » (la
+même règle que la fenêtre « Toujours autorisé », mêmes refus) et « Ne plus
+proposer ». Les commandes interdites ne sont pas comptées. Les sous-agents
+Claude (`start_subagent`) n'ont pas ce garde : ils demandent dans leur propre
+terminal, ce n'est pas compté.
+
 **Onglets fluides** (`1194411`). Passer vite d'un onglet à l'autre figeait
 la fenêtre jusqu'à 1,7 s : l'onglet Projets demandait à git, à la liste des
 programmes (Studio) et à Rojo pendant qu'il dessinait, et Rojo arrêté met une

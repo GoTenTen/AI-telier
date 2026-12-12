@@ -117,6 +117,26 @@ pub fn too_wide(rule: &str) -> Option<String> {
     None
 }
 
+/// How a command is counted among the requests: its program and, unless it
+/// is an option, the word after (`cargo test`, `python tools/check.py`).
+/// Always the start of the command as written, so a rule made of it lets
+/// every command of the group through.
+pub fn request_family(command: &str) -> String {
+    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let program_end = match command.chars().next() {
+        Some(quote @ ('"' | '\'')) => command[1..].find(quote).map(|end| end + 2).unwrap_or(command.len()),
+        _ => command.find(' ').unwrap_or(command.len()),
+    };
+    let (program, rest) = command.split_at(program_end);
+    match rest.split_whitespace().next() {
+        Some(word) if !word.starts_with('-') && word.chars().all(|c| c.is_alphanumeric() || "._/\\:-".contains(c)) => format!("{program} {word}"),
+        _ => program.to_owned(),
+    }
+}
+
+/// How many times a group of commands is asked before the window offers to allow it for good.
+pub const OFTEN_ASKED: u64 = 10;
+
 /// Whether one of the rules already lets this command through: the rule
 /// itself, or the rule with more words after.
 pub fn allowed_by(rules: &[String], command: &str) -> bool {
@@ -431,6 +451,8 @@ pub struct Atelier {
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
+    /// Each project's groups of commands asked, and how often: see `request_family`.
+    request_counts: Mutex<Vec<Value>>,
     mission_settings: Option<Value>,
     sound: Sounds,
     pub clipboard: ClipboardReader,
@@ -535,6 +557,8 @@ impl Atelier {
         let tasks = load_tasks(&paths);
         let free_sessions = load_free_sessions(&paths);
         let requests = load_requests(&paths);
+        let request_counts: Vec<Value> = fs::read_to_string(paths.data.join("request_counts.json")).ok()
+            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         for (name, text) in [("agent.md", AGENT_NOTES), ("luau.md", LUAU_NOTES)] {
             let folder = paths.data.join("notes");
             let _ = fs::create_dir_all(&folder);
@@ -575,6 +599,7 @@ impl Atelier {
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
                 requests: Mutex::new(requests),
+                request_counts: Mutex::new(request_counts),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
                 logins: Mutex::new(HashMap::new()),
@@ -2040,7 +2065,50 @@ impl Atelier {
         self.tell_chief(&mut request);
         requests.push(request.clone());
         self.save_requests(&requests);
+        drop(requests);
+        self.count_request(task["project"].as_str().unwrap_or(""), command);
         Ok(request)
+    }
+
+    /// One more time a group of commands is asked, kept on disk across openings.
+    fn count_request(&self, project: &str, command: &str) {
+        if project.is_empty() {
+            return;
+        }
+        let family = request_family(command);
+        let mut counts = self.request_counts.lock().unwrap();
+        match counts.iter_mut().find(|c| c["project"] == project && c["family"] == family.as_str()) {
+            Some(known) => {
+                known["count"] = json!(known["count"].as_u64().unwrap_or(0) + 1);
+                known["example"] = json!(command);
+                known["last"] = json!(now());
+            }
+            None => counts.push(json!({"project": project, "family": family, "count": 1, "example": command, "last": now()})),
+        }
+        let _ = config::write(&self.paths.data.join("request_counts.json"), &Value::Array(counts.clone()));
+    }
+
+    /// The groups of commands asked OFTEN_ASKED times or more, not yet allowed
+    /// for good nor set aside by the player: the most asked first.
+    pub fn often_asked(&self) -> Vec<Value> {
+        let mut often: Vec<Value> = self.request_counts.lock().unwrap().iter()
+            .filter(|c| c["count"].as_u64().unwrap_or(0) >= OFTEN_ASKED && c["ignored"] != true)
+            .filter(|c| {
+                let (project, family) = (c["project"].as_str().unwrap_or(""), c["family"].as_str().unwrap_or(""));
+                self.has_project(project) && !allowed_by(&self.always_allowed(project), family)
+            })
+            .cloned().collect();
+        often.sort_by_key(|c| std::cmp::Reverse(c["count"].as_u64().unwrap_or(0)));
+        often
+    }
+
+    /// The player does not want this group offered again.
+    pub fn ignore_often_asked(&self, project: &str, family: &str) {
+        let mut counts = self.request_counts.lock().unwrap();
+        if let Some(known) = counts.iter_mut().find(|c| c["project"] == project && c["family"] == family) {
+            known["ignored"] = json!(true);
+        }
+        let _ = config::write(&self.paths.data.join("request_counts.json"), &Value::Array(counts.clone()));
     }
 
     /// Where a request stands. Asked again and again while it waits, so a chief
@@ -3208,7 +3276,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list, "categories": self.categories(),
                "terminals": self.terminals_view(), "free_sessions": self.free_sessions_view(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "often_asked": self.often_asked().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
     }
 
     /// The slow readings, in the background, so the window never waits: task

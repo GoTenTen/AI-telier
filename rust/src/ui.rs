@@ -397,6 +397,8 @@ enum Dialog {
     RenameSession { ident: String, name: String },
     /// What the super agents asked their chief, this session.
     Requests,
+    /// The commands the super agents ask again and again, to allow for good in one click.
+    OftenAsked,
     /// Claude Code's skills, read when opened and after each change.
     Skills { list: Vec<crate::skills::Skill>, said: String },
     /// A project's commands its missions run without asking; `request` is the one it came from, still waiting.
@@ -1215,6 +1217,7 @@ impl App {
                 Dialog::NewTask { project: state["project"].as_str().unwrap_or("").to_owned(), account: "claude".to_owned(), task: String::new(), images: Vec::new() }
             }
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("requests") => Dialog::Requests,
+            _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("often") => Dialog::OftenAsked,
             _ if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("skills") => Dialog::Skills { list: atelier.skills(), said: String::new() },
             _ => Dialog::None,
         };
@@ -1418,6 +1421,14 @@ impl App {
             let link = ui.add(egui::Label::new(RichText::new(format!("{requests} demande(s) en attente du chef ›")).color(sound_colour(Sound::Request))).sense(Sense::click()));
             if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Les voir, et en autoriser pour de bon").clicked() {
                 self.dialog = Dialog::Requests;
+            }
+        }
+        let often = self.state["often_asked"].as_u64().unwrap_or(0);
+        if often > 0 {
+            let text = RichText::new(format!("! {often} commande(s) souvent demandée(s) ›")).strong().color(theme::ACCENT());
+            let link = ui.add(egui::Label::new(text).sense(Sense::click()));
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Les super agents l'ont demandée 10 fois ou plus : tu peux l'autoriser pour de bon").clicked() {
+                self.dialog = Dialog::OftenAsked;
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -3597,6 +3608,52 @@ impl App {
                             });
                         }
                     });
+                    if ui.button("Fermer").clicked() {
+                        keep = false;
+                    }
+                }
+                Dialog::OftenAsked => {
+                    ui.heading("Commandes souvent demandées");
+                    ui.weak(format!("Les super agents ont demandé ces commandes {} fois ou plus. « Toujours autoriser » les laisse passer sans te demander, avec tout ce qui suit (les options, les fichiers). Les commandes dangereuses restent interdites.", crate::atelier::OFTEN_ASKED));
+                    ui.add_space(6.0);
+                    let often = self.atelier.often_asked();
+                    if often.is_empty() {
+                        ui.label("Plus rien à voir ici.");
+                    }
+                    egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                        for asked in &often {
+                            let project = asked["project"].as_str().unwrap_or("").to_owned();
+                            let family = asked["family"].as_str().unwrap_or("").to_owned();
+                            card(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(family.as_str()).monospace().strong());
+                                    ui.label(RichText::new(format!("{project} · demandée {} fois", asked["count"].as_u64().unwrap_or(0))).small().color(theme::WEAK()));
+                                });
+                                let example = asked["example"].as_str().unwrap_or("");
+                                if example != family {
+                                    ui.add(egui::Label::new(RichText::new(format!("Dernière : {}", elide_plain(example, 200).0)).small().color(theme::WEAK())).wrap());
+                                }
+                                ui.horizontal(|ui| {
+                                    let allow = ui.button("Toujours autoriser");
+                                    allow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Toujours autoriser : {family}")));
+                                    if allow.clicked() {
+                                        match self.atelier.always_allow(&project, &family) {
+                                            Ok(_) => self.notice.clear(),
+                                            Err(problem) => self.notice = problem.to_string(),
+                                        }
+                                    }
+                                    let ignore = ui.button("Ne plus proposer");
+                                    ignore.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ne plus proposer : {family}")));
+                                    if ignore.clicked() {
+                                        self.atelier.ignore_often_asked(&project, &family);
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    if !self.notice.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(self.notice.as_str()).small().color(theme::ACCENT())).wrap());
+                    }
                     if ui.button("Fermer").clicked() {
                         keep = false;
                     }
