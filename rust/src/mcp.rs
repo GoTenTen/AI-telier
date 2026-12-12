@@ -14,8 +14,8 @@ use crate::config::DEFAULT_PORT;
 use crate::http::request;
 use crate::system::now;
 
-pub const AGENT_TOOLS: [&str; 7] =
-    ["spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
+pub const AGENT_TOOLS: [&str; 8] =
+    ["start_local_model", "spawn_agent", "wait_agent", "list_agents", "agent_log", "agent_diff", "stop_agent", "discard_agent"];
 // An agent in these is not over yet; any other status (done, failed, stopped) is its end.
 /// What a chief has, besides the local agents.
 pub const CHIEF_TOOLS: [&str; 13] = ["start_mission", "start_subagent", "list_branches", "list_tasks", "task_diff", "mission_screen", "tell_mission", "list_requests", "answer_request", "close_task", "remove_task", "merge_task", "push_branch"];
@@ -27,6 +27,9 @@ pub const BLENDER_TOOLS: [&str; 8] = ["blender_scene", "blender_object", "blende
 pub const BLENDER_LOOKING: [&str; 6] = ["blender_scene", "blender_object", "blender_look", "blender_look_around", "blender_save_model", "blender_models"];
 /// The sides blender_look_around shows, in its picture's order: (name, yaw, pitch).
 pub const AROUND: [(&str, f64, f64); 4] = [("front", -90.0, 0.0), ("right side", 0.0, 0.0), ("top", -90.0, 89.0), ("three-quarter", -45.0, 22.0)];
+/// How long start_local_model waits for the model to load, and how often it looks.
+const MODEL_WAIT: f64 = 240.0;
+const MODEL_POLL: f64 = 2.0;
 /// How long a script in Blender may take.
 const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
 const BLENDER_WAIT: Duration = Duration::from_secs(60);
@@ -53,6 +56,9 @@ fn id_only() -> Value {
 
 fn all_tools() -> Vec<Value> {
     vec![
+        json!({"name": "start_local_model",
+               "description": "Start the local model the user chose, which the local agents (spawn_agent) run on. It takes the graphics card; loading takes up to a few minutes, and this waits until it is ready (or says it is still loading: call again). Start it only when you are about to give agents work.",
+               "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "spawn_agent",
                "description": "Start a local model agent (OpenCode) on one precise task, in its own git working copy and branch (atelier/<id>). Agents run one at a time: later ones wait their turn. Returns its id. The task should name the files, the expected result and how to check it.",
                "inputSchema": {"type": "object", "properties": {"title": title_schema(), "task": {"type": "string"},
@@ -224,6 +230,26 @@ impl Mcp {
         }
     }
 
+    /// Starts the local model, then waits for it to be ready, for a while.
+    pub fn start_local_model(&self, wait: f64, poll: f64, clock: &dyn Fn() -> f64, sleep: &dyn Fn(f64)) -> Value {
+        let mut view = self.call("/api/model/start", Some(json!({})));
+        let start = clock();
+        loop {
+            if view.get("error").is_some() || view["kind"] != "starting" {
+                if view.get("error").is_none() && view["ready"] != true {
+                    view["note"] = json!("the local model did not start: the user can see why in the Ai-telier's Modèle tab; do this part yourself");
+                }
+                return view;
+            }
+            if clock() - start >= wait {
+                view["note"] = json!("still loading: call start_local_model again");
+                return view;
+            }
+            sleep(poll);
+            view = self.call("/api/model", None);
+        }
+    }
+
     /// Asks, then waits for the answer, for a while: a tool call should not stay open for long.
     pub fn ask_chief(&self, task: &str, args: &Value, wait: f64, poll: f64, clock: &dyn Fn() -> f64, sleep: &dyn Fn(f64)) -> Value {
         let mut view = self.call("/api/requests", Some(json!({"task": task, "command": args["command"], "why": args["why"]})));
@@ -341,6 +367,7 @@ impl Mcp {
                 }
                 self.call("/api/agents", Some(body))
             }
+            "start_local_model" => self.start_local_model(MODEL_WAIT, MODEL_POLL, &now, &|seconds| std::thread::sleep(Duration::from_secs_f64(seconds))),
             "start_task" => self.call("/api/tasks", Some(json!({"task": args["task"], "project": args["project"]}))),
             "list_tasks" => {
                 let state = self.call("/api/state", None);
@@ -508,6 +535,53 @@ mod tests {
             (200, json!({"id": "a1", "status": status}))
         });
         (crate::http::serve(0, route).unwrap().port, asked)
+    }
+
+    /// An Atelier whose model answers `kinds` in turn, then the last one for good.
+    fn fake_model(kinds: Vec<&'static str>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let kinds = std::sync::Mutex::new(kinds);
+        let route: std::sync::Arc<crate::http::Route> = std::sync::Arc::new(move |method, parts, _| {
+            log.lock().unwrap().push(format!("{method} /{}", parts.join("/")));
+            let mut kinds = kinds.lock().unwrap();
+            let kind = if kinds.len() > 1 { kinds.remove(0) } else { kinds[0] };
+            (200, json!({"kind": kind, "ready": kind == "llama.cpp", "model": "bonsai"}))
+        });
+        (crate::http::serve(0, route).unwrap().port, asked)
+    }
+
+    #[test]
+    fn the_local_model_is_started_and_waited_for() {
+        let (port, asked) = fake_model(vec!["starting", "starting", "starting", "llama.cpp"]);
+        let mcp = Mcp { port, task: Some("t".to_owned()), mission: false, chief: false, subagent: false, blender_port: 1 };
+        let time = Cell::new(0.0);
+        let (clock, sleep) = (|| time.get(), |seconds: f64| time.set(time.get() + seconds));
+        let view = mcp.start_local_model(240.0, 2.0, &clock, &sleep);
+        assert_eq!(view["ready"], true, "{view}");
+        assert!(view.get("note").is_none(), "{view}");
+        assert_eq!(time.get(), 6.0);
+        assert_eq!(*asked.lock().unwrap(), ["POST /api/model/start", "GET /api/model", "GET /api/model", "GET /api/model"]);
+
+        // Still loading after the wait: says to call again.
+        let (port, _) = fake_model(vec!["starting"]);
+        let mcp = Mcp { port, ..mcp };
+        time.set(0.0);
+        let view = mcp.start_local_model(10.0, 2.0, &clock, &sleep);
+        assert!(view["note"].as_str().unwrap().contains("call start_local_model again"), "{view}");
+        assert_eq!(time.get(), 10.0);
+
+        // Failed to start: says what to do instead.
+        let (port, _) = fake_model(vec!["starting", "stopped"]);
+        let mcp = Mcp { port, ..mcp };
+        let view = mcp.start_local_model(240.0, 2.0, &clock, &sleep);
+        assert!(view["note"].as_str().unwrap().contains("do this part yourself"), "{view}");
+
+        // Every session that has agents has it, through run_tool.
+        let (port, _) = fake_model(vec!["llama.cpp"]);
+        let mcp = Mcp { port, ..mcp };
+        assert_eq!(mcp.run_tool("start_local_model", &json!({}))["ready"], true);
+        assert!(mcp.tools().iter().any(|t| t["name"] == "start_local_model"));
     }
 
     #[test]
