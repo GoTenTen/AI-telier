@@ -249,6 +249,9 @@ pub struct Conversation {
     pub items: Vec<Item>,
     /// A line cut in two by a read made while it was being written.
     rest: String,
+    /// Antigravity's tool calls still waiting for their answer, in order: its
+    /// answers come one step each, in the order the calls were made.
+    waiting: std::collections::VecDeque<String>,
 }
 
 impl Conversation {
@@ -264,6 +267,9 @@ impl Conversation {
     }
 
     fn line(&mut self, line: &Value) {
+        if line.get("step_index").is_some() {
+            return self.antigravity_line(line);
+        }
         if line["isSidechain"] == true || line["isMeta"] == true || line["isCompactSummary"] == true {
             return;
         }
@@ -295,6 +301,45 @@ impl Conversation {
                         _ => {}
                     }
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// A step of Antigravity's conversation file
+    /// (`<home>/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`):
+    /// what the player wrote, what the model answered and the tools it called,
+    /// then each tool's answer as a step of its own.
+    fn antigravity_line(&mut self, line: &Value) {
+        let content = line["content"].as_str().unwrap_or("");
+        match line["type"].as_str() {
+            Some("USER_INPUT") => {
+                // The request in its tags, after the settings changed and the like.
+                let request = match (content.find("<USER_REQUEST>"), content.find("</USER_REQUEST>")) {
+                    (Some(start), Some(end)) if end > start => &content[start + "<USER_REQUEST>".len()..end],
+                    _ => content,
+                };
+                self.asked(request);
+            }
+            Some("PLANNER_RESPONSE") => {
+                let text = content.trim();
+                if !text.is_empty() {
+                    self.items.push(Item::Said(text.to_owned()));
+                }
+                for (at, call) in line["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                    let id = format!("{}-{at}", line["step_index"]);
+                    let (name, input) = antigravity_tool(call);
+                    self.called(&serde_json::json!({"id": id, "name": name, "input": input}));
+                    self.waiting.push_back(id);
+                }
+            }
+            Some("GENERIC") => {
+                let Some(id) = self.waiting.pop_front() else { return };
+                // Its first lines say when it started and ended.
+                let answer: Vec<&str> = content.lines().skip_while(|l| l.starts_with("Created At:") || l.starts_with("Completed At:")).collect();
+                let failed = line["status"] == "ERROR";
+                let text = if failed { line["error"].as_str().map(str::to_owned).unwrap_or_else(|| answer.join("\n")) } else { answer.join("\n") };
+                self.answered(&serde_json::json!({"tool_use_id": id, "content": text, "is_error": failed}));
             }
             _ => {}
         }
@@ -346,6 +391,81 @@ impl Conversation {
             }
         }
     }
+}
+
+/// An Antigravity tool call as the Claude Code tool that does the same, to be
+/// shown the same way. Its arguments are each written as JSON in a string.
+fn antigravity_tool(call: &Value) -> (String, Value) {
+    let mut args = serde_json::Map::new();
+    for (key, value) in call["args"].as_object().into_iter().flatten() {
+        let parsed = value.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_else(|| value.clone());
+        args.insert(key.clone(), parsed);
+    }
+    let arg = |key: &str| args.get(key).cloned().unwrap_or(Value::Null);
+    let name = call["name"].as_str().unwrap_or("");
+    use serde_json::json;
+    match name {
+        "read_file" | "view_file" => ("Read".to_owned(), json!({"file_path": arg("Path")})),
+        "list_dir" => ("LS".to_owned(), json!({"path": arg("Path")})),
+        "grep_search" | "find_by_name" => ("Grep".to_owned(), json!({"pattern": arg("Query"), "path": arg("SearchPath")})),
+        "run_command" => ("Bash".to_owned(), json!({"command": arg("CommandLine")})),
+        "write_file" => ("Write".to_owned(), json!({"file_path": arg("Path"), "content": arg("Content")})),
+        "edit_file" => {
+            let new = if arg("New").is_null() { arg("Replacement") } else { arg("New") };
+            let old = if arg("Old").is_null() { arg("Target") } else { arg("Old") };
+            let edits = arg("Edits");
+            if edits.is_array() {
+                let edits: Vec<Value> = edits.as_array().into_iter().flatten().map(|e| {
+                    let field = |a: &str, b: &str| if e[a].is_null() { e[b].clone() } else { e[a].clone() };
+                    json!({"new_string": field("New", "Replacement"), "old_string": field("Old", "Target")})
+                }).collect();
+                ("MultiEdit".to_owned(), json!({"file_path": arg("Path"), "edits": edits}))
+            } else {
+                ("Edit".to_owned(), json!({"file_path": arg("Path"), "new_string": new, "old_string": old}))
+            }
+        }
+        "search_web" => ("WebSearch".to_owned(), json!({"query": arg("query")})),
+        "read_url" | "read_url_content" => ("WebFetch".to_owned(), json!({"url": arg("Url")})),
+        "update_steps" | "manage_task" => ("TodoWrite".to_owned(), Value::Object(args)),
+        "invoke_subagent" => ("Agent".to_owned(), json!({"prompt": arg("Prompt")})),
+        "call_mcp_tool" => {
+            let server = arg("ServerName").as_str().unwrap_or("").to_owned();
+            let tool = arg("ToolName").as_str().unwrap_or("").to_owned();
+            (format!("mcp__{server}__{tool}"), arg("Arguments"))
+        }
+        "ask_chief" | "tell_chief" => (format!("mcp__atelier__{name}"), Value::Object(args)),
+        other => (other.to_owned(), Value::Object(args)),
+    }
+}
+
+/// How much of the end of Antigravity's history is read: hundreds of messages.
+const HISTORY_TAIL: u64 = 256 * 1024;
+
+/// Where Antigravity keeps a conversation, by its id.
+pub fn antigravity_transcript(home: &Path, conversation: &str) -> PathBuf {
+    home.join("antigravity-cli").join("brain").join(conversation).join(".system_generated").join("logs").join("transcript.jsonl")
+}
+
+/// The conversation an Antigravity session in this folder is having: the last
+/// one its history (`<home>/antigravity-cli/history.jsonl`, a line for each
+/// message sent) gives for this folder since `since` (Unix seconds).
+pub fn antigravity_conversation(home: &Path, folder: &Path, since: f64) -> Option<String> {
+    // Only its end: it keeps every message ever sent.
+    let mut file = fs::File::open(home.join("antigravity-cli").join("history.jsonl")).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(HISTORY_TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let history = String::from_utf8_lossy(&bytes);
+    let same = |workspace: &str| {
+        let tidy = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        tidy(workspace) == tidy(&folder.to_string_lossy())
+    };
+    history.lines().rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .take_while(|entry| entry["timestamp"].as_f64().is_none_or(|ms| ms / 1000.0 >= since))
+        .find(|entry| same(entry["workspace"].as_str().unwrap_or("")) && entry["conversationId"].as_str().is_some_and(|id| !id.is_empty()))
+        .and_then(|entry| entry["conversationId"].as_str().map(str::to_owned))
 }
 
 /// Claude Code's folder name for a working folder: each sign that is not a
@@ -586,6 +706,62 @@ mod tests {
         assert!(conversation.items.is_empty());
         conversation.feed(&format!("{b}\n"));
         assert_eq!(conversation.items, [Item::Asked("Bonjour".to_owned())]);
+    }
+
+    #[test]
+    fn an_antigravity_conversation_reads_like_a_claude_one() {
+        let step = |value: Value| format!("{value}\n");
+        let mut conversation = Conversation::default();
+        let mut text = step(json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                                   "content": "<USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>\n<USER_REQUEST>\nAjoute un bouton.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>"}));
+        text += &step(json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+            {"name": "read_file", "args": {"Path": "\"C:\\\\p\\\\Shop.luau\""}},
+            {"name": "read_file", "args": {"Path": "\"C:\\\\p\\\\Sell.luau\""}}]}));
+        text += &step(json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Created At: x\nCompleted At: y\nShowing lines 1-2 of 2\n1: local Shop = {}"}));
+        text += &step(json!({"step_index": 3, "type": "GENERIC", "status": "ERROR", "error": "file does not exist", "content": "Created At: x\nCompleted At: y\nEncountered error"}));
+        text += &step(json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Je modifie la boutique.", "tool_calls": [
+            {"name": "edit_file", "args": {"Path": "\"C:\\\\p\\\\Shop.luau\"", "Old": "\"a\"", "New": "\"b\\nc\""}},
+            {"name": "run_command", "args": {"CommandLine": "\"bash tools/test.sh\"", "WaitMsBeforeAsync": "5000"}},
+            {"name": "call_mcp_tool", "args": {"ServerName": "\"atelier\"", "ToolName": "\"ask_chief\"", "Arguments": "{\"command\":\"make\"}"}}]}));
+        text += &step(json!({"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "Created At: x\nCompleted At: y\nok"}));
+        text += &step(json!({"step_index": 6, "type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "hidden"}));
+        conversation.feed(&text);
+        let items = &conversation.items;
+        assert_eq!(items[0], Item::Asked("Ajoute un bouton.".to_owned()), "the request alone, without its tags");
+        let Item::Tools(reads) = &items[1] else { panic!("{items:?}") };
+        assert_eq!(reads.summary(), "A lu 2 fichiers");
+        assert_eq!(reads.calls[0].detail, "C:\\p\\Shop.luau");
+        assert_eq!(reads.calls[0].result, "Showing lines 1-2 of 2\n1: local Shop = {}", "without when it ran");
+        assert!(reads.calls[1].failed && reads.calls[1].result == "file does not exist");
+        assert_eq!(items[2], Item::Said("Je modifie la boutique.".to_owned()));
+        let Item::Tools(edit) = &items[3] else { panic!("{items:?}") };
+        assert_eq!((edit.family, edit.added(), edit.removed()), (Family::Edit, 2, 1));
+        assert_eq!(edit.calls[0].result, "ok");
+        let Item::Tools(run) = &items[4] else { panic!("{items:?}") };
+        assert_eq!((run.family, run.calls[0].detail.as_str()), (Family::Run, "bash tools/test.sh"));
+        assert!(run.running(), "no answer yet");
+        let Item::Tools(asked) = &items[5] else { panic!("{items:?}") };
+        assert_eq!(asked.family, Family::Atelier);
+        assert_eq!(items.len(), 6, "nothing of the system's");
+    }
+
+    #[test]
+    fn an_antigravity_session_finds_its_conversation_in_the_history() {
+        let home = std::env::temp_dir().join(format!("atelier-agy-{}", crate::system::random_id()));
+        let folder = PathBuf::from(r"C:\Users\Someone\.atelier\work\tache-6");
+        assert_eq!(antigravity_conversation(&home, &folder, 0.0), None, "no history yet");
+        fs::create_dir_all(home.join("antigravity-cli")).unwrap();
+        let entry = |workspace: &str, id: Option<&str>, at: f64| format!("{}\n", json!({"display": "x", "timestamp": at * 1000.0, "workspace": workspace, "conversationId": id}));
+        let history = entry(r"C:\Users\Someone\.atelier\work\tache-6", Some("old"), 100.0)
+            + &entry(r"C:\Users\Someone\.atelier\work\tache-6", None, 200.0)
+            + &entry(r"C:\Users\Someone\.atelier\work\tache-6", Some("mine"), 201.0)
+            + &entry(r"C:\Users\Someone\.atelier\work\tache-7", Some("other"), 202.0);
+        fs::write(home.join("antigravity-cli").join("history.jsonl"), history).unwrap();
+        assert_eq!(antigravity_conversation(&home, &folder, 150.0).as_deref(), Some("mine"), "its folder's, the last");
+        assert_eq!(antigravity_conversation(&home, Path::new("c:/users/someone/.atelier/work/tache-6/"), 150.0).as_deref(), Some("mine"), "however written");
+        assert_eq!(antigravity_conversation(&home, &folder, 300.0), None, "none since it started");
+        assert!(antigravity_transcript(&home, "mine").ends_with("antigravity-cli/brain/mine/.system_generated/logs/transcript.jsonl"));
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

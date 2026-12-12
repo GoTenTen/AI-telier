@@ -1334,6 +1334,11 @@ impl Atelier {
     /// The session's own panel, if it runs.
     /// The file Claude Code writes a session's conversation to, for the chat view.
     pub fn transcript(&self, terminal: &Terminal) -> Option<PathBuf> {
+        if terminal.spec.kind == "antigravity" {
+            // Known once a message is sent: Antigravity notes it in its history.
+            let conversation = crate::chat::antigravity_conversation(&self.paths.gemini_home, &terminal.spec.folder, terminal.started - 5.0)?;
+            return Some(crate::chat::antigravity_transcript(&self.paths.gemini_home, &conversation));
+        }
         if terminal.spec.kind != "claude" {
             return None;
         }
@@ -2556,6 +2561,7 @@ impl Atelier {
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
             "motion" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
+            "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
             "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,
