@@ -2561,6 +2561,7 @@ impl Atelier {
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
             "motion" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
+            "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
             "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,

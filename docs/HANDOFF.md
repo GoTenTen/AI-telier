@@ -197,6 +197,8 @@ lancement ; on n'en lit que la fin. Ses outils sont traduits en ceux de Claude
 (`antigravity_tool`) pour s'afficher pareil. Une question que le chat ne sait
 pas dessiner en boutons (`asks_the_player` sans menu) donne « Répondre dans le
 terminal ».
+Le joueur choisit pour qui (réglage `aesthetic_for` : `both` par défaut,
+`claude` ou `antigravity`), dans une liste à côté de la case.
 Micro et + à côté de la barre d'écriture du chat (branche
 `claude/chat-dictation`) ; la dictée lancée depuis le chat va dans cette barre
 (`toggle_dictation_for_window`, rien n'est tapé dans le terminal derrière). En

@@ -2427,8 +2427,14 @@ impl App {
             // Side by side: the settings page stays short.
             ui.horizontal(|ui| {
                 let mut aesthetic = self.state["settings"]["aesthetic"] == "on";
-                if ui.checkbox(&mut aesthetic, "Mode esthétique").on_hover_text("Montre les sessions Claude comme un chat. Le terminal tourne toujours derrière : « Voir le terminal » en haut de chaque session.").changed() {
+                if ui.checkbox(&mut aesthetic, "Mode esthétique").on_hover_text("Montre les sessions comme un chat. Le terminal tourne toujours derrière : « Voir le terminal » en haut de chaque session.").changed() {
                     self.setting("aesthetic", if aesthetic { "on" } else { "off" });
+                }
+                if aesthetic {
+                    let choices = [("both".to_owned(), "Claude et Antigravity".to_owned()), ("claude".to_owned(), "Claude seul".to_owned()), ("antigravity".to_owned(), "Antigravity seul".to_owned())];
+                    if let Some(value) = pick(ui, "aesthetic_for", self.state["settings"]["aesthetic_for"].as_str().unwrap_or("both"), &choices) {
+                        self.setting("aesthetic_for", &value);
+                    }
                 }
                 let mut moving = self.state["settings"]["motion"] != "off";
                 if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {

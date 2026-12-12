@@ -3068,6 +3068,14 @@ fn the_aesthetic_mode_shows_an_antigravity_session_as_a_chat() {
     wait_for(&mut window, "the empty chat", |w| w.query_by_label_contains("La conversation apparaîtra ici").is_some());
     assert!(window.query_by_label("Message à Antigravity").is_some());
 
+    // The player chooses which programs: Claude alone leaves Antigravity in its terminal.
+    assert!(atelier.change_setting("aesthetic_for", "nobody").is_err());
+    atelier.change_setting("aesthetic_for", "claude").unwrap();
+    wait_for(&mut window, "its terminal", |w| w.query_by_label("Message à Antigravity").is_none());
+    assert!(window.query_by_label("Voir le chat").is_none() && window.query_by_label("Voir le terminal").is_none(), "no switch either");
+    atelier.change_setting("aesthetic_for", "antigravity").unwrap();
+    wait_for(&mut window, "the chat again", |w| w.query_by_label("Message à Antigravity").is_some());
+
     let gemini = atelier.paths.gemini_home.join("antigravity-cli");
     let logs = gemini.join("brain").join("c0nv").join(".system_generated").join("logs");
     fs::create_dir_all(&logs).unwrap();
@@ -3089,4 +3097,22 @@ fn the_aesthetic_mode_shows_an_antigravity_session_as_a_chat() {
     assert!(window.query_by_label("Message à Antigravity").is_none(), "its terminal");
     assert!(window.query_by_label("Voir le chat").is_some(), "and back on demand");
     atelier.shutdown();
+}
+
+/// In the settings, once the aesthetic mode is on: for both programs, or one.
+#[test]
+fn the_aesthetic_mode_is_chosen_for_claude_antigravity_or_both() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Paramètres");
+    let chooser = |w: &Harness<'_, App>| w.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Claude et Antigravity"));
+    assert!(!chooser(&window), "nothing to choose while it is off");
+    click(&mut window, "Mode esthétique");
+    wait_for(&mut window, "both by default", |w| chooser(w));
+    window.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Claude et Antigravity")).unwrap().click();
+    frames(&mut window);
+    click(&mut window, "Antigravity seul");
+    assert_eq!(world.atelier.config()["settings"]["aesthetic_for"], "antigravity");
 }

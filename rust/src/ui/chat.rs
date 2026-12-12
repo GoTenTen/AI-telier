@@ -53,13 +53,22 @@ pub(super) type Chats = HashMap<String, Chat>;
 impl App {
     /// Whether this session is drawn as a chat now.
     pub(super) fn shows_chat(&self, terminal: &Terminal) -> bool {
-        self.state["settings"]["aesthetic"] == "on" && chat_kind(terminal)
+        self.chat_wanted(terminal)
             && !self.chats.get(&terminal.id).is_some_and(|chat| chat.terminal)
+    }
+
+    /// Whether the aesthetic mode is on for this program: Claude and Antigravity,
+    /// or only one of them, as the player chose.
+    fn chat_wanted(&self, terminal: &Terminal) -> bool {
+        let settings = &self.state["settings"];
+        let kind = terminal.spec.kind.as_str();
+        let chosen = settings["aesthetic_for"].as_str().unwrap_or("both");
+        settings["aesthetic"] == "on" && matches!(kind, "claude" | "antigravity") && (chosen == "both" || chosen == kind)
     }
 
     /// The small switch in the session's top bar: the chat or the terminal behind it.
     pub(super) fn chat_switch(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
-        if self.state["settings"]["aesthetic"] != "on" || !chat_kind(terminal) {
+        if !self.chat_wanted(terminal) {
             return;
         }
         let chat = self.chats.entry(terminal.id.clone()).or_default();
@@ -283,10 +292,6 @@ impl App {
     }
 }
 
-/// The programs whose conversations are read: see `crate::chat`.
-fn chat_kind(terminal: &Terminal) -> bool {
-    matches!(terminal.spec.kind.as_str(), "claude" | "antigravity")
-}
 
 /// Who the player talks to in a session.
 fn who(terminal: &Terminal) -> &'static str {
