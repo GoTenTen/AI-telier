@@ -2249,6 +2249,7 @@ fn a_session_saves_a_model_only_once_it_has_looked_at_it() {
 
 #[test]
 fn an_app_not_built_on_this_pc_does_not_update_itself() {
+    let _guard = one_at_a_time();
     let world = World::new(json!({}));
     assert_eq!(world.atelier.app_source(), None);
     world.atelier.check_app_update();
