@@ -351,6 +351,23 @@ joueur validait chaque jour des dizaines de commandes.
 - Reprendre une session libre Antigravity : le dossier propre à chaque
   session peut demander une autorisation au joueur la première fois.
 
+## À faire, demandé par le joueur (pas encore commencé)
+
+Noté le 2026-12-12, après le premier essai du mode esthétique :
+
+1. **Dictée** : le texte dicté s'écrit bien dans le terminal, mais ne part
+   pas tout seul. En mode esthétique, il n'arrive pas dans la barre
+   d'écriture du chat : il faut couper le mode, envoyer, le remettre. Le
+   texte dicté doit aller dans la barre du chat quand elle est affichée.
+2. **Mode esthétique plus proche de la maquette**, de très peu : le micro
+   (et le +) à côté de la barre d'écriture, comme sur la maquette, plutôt
+   qu'en haut à droite.
+3. **Mode esthétique pour Antigravity** aussi (il faut trouver où il
+   écrit ses conversations).
+4. Vu sur la capture : un texte collé s'affiche dans la bulle avec ses
+   balises `<pasted_content …>` et en entier ; les cacher et plier les
+   longs messages.
+
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.
