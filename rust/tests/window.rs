@@ -3334,3 +3334,114 @@ fn dictating_in_the_roulettes_bar_writes_in_its_line() {
     wait_until(&mut window, "the chief has it", || chief.screen_text().contains("dicte quarante-deux"));
     atelier.shutdown();
 }
+
+/// In the aesthetic mode a pasted picture shows above the line, can be taken off,
+/// goes with the message, and shows in the conversation; as a grid or a roulette.
+#[test]
+fn a_picture_pasted_in_a_chat_shows_before_and_after_it_is_sent() {
+    use atelier::view::{Copied, ask_paste};
+    let _guard = one_at_a_time();
+    for layout in ["grid", "roulette"] {
+        let world = World::new();
+        world.atelier.change_setting("aesthetic", "on").unwrap();
+        world.atelier.change_setting("layout", layout).unwrap();
+        let picture = atelier::view::png_from_rgba(40, 20, &[90; 40 * 20 * 4]);
+        let copied = Arc::new(Mutex::new(Copied { text: false, image: Some(picture.clone()) }));
+        let (atelier, mut window) = copying_window(&world, copied.clone());
+        let folder = world.top.join("home").join("images").join("sessions");
+        let terminal = atelier.open_free_session("claude").unwrap();
+        wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+        window.state_mut().show_terminal(&terminal.id);
+        frames(&mut window);
+
+        ask_paste();
+        frames(&mut window);
+        assert!(window.query_by_label("Image 1 à envoyer").is_some(), "{layout}: it shows");
+        let (shot, line) = (window.get_by_label("Image 1 à envoyer").rect(), window.get_by_label("Message à Claude").rect());
+        assert!(shot.bottom() <= line.top() + 1.0, "{layout}: above the line: {shot:?} {line:?}");
+        assert!(!folder.exists(), "{layout}: nothing typed in the terminal behind");
+        click(&mut window, "+");
+        click(&mut window, "Coller une image");
+        assert!(window.query_by_label("Image 2 à envoyer").is_some());
+        click(&mut window, "Retirer l'image 1");
+        assert!(window.query_by_label("Image 1 à envoyer").is_some() && window.query_by_label("Image 2 à envoyer").is_none(), "{layout}: one left");
+
+        // Not a picture after all: said, and nothing added.
+        copied.lock().unwrap().image = Some(b"\x89PNG\r\n\x1a\nrest".to_vec());
+        ask_paste();
+        frames(&mut window);
+        assert!(window.query_by_label("Image 2 à envoyer").is_none());
+
+        // The line has the keyboard, to add words; Enter sends both.
+        window.get_by_label("Message à Claude").type_text("que vois-tu");
+        frames(&mut window);
+        window.key_press(egui::Key::Enter);
+        frames(&mut window);
+        assert!(window.query_by_label("Image 1 à envoyer").is_none(), "{layout}: gone from the line");
+        assert_eq!(fs::read(folder.join("screen-1.png")).unwrap(), picture);
+        let received = || terminal.screen_text().replace('\n', "");
+        wait_until(&mut window, "picture and words, in one message", || {
+            let screen = received();
+            screen.find("received:").is_some_and(|at| screen[at..].contains("screen-1.png") && screen[at..].contains("que vois-tu"))
+        });
+
+        // A picture alone is a message too.
+        copied.lock().unwrap().image = Some(picture.clone());
+        ask_paste();
+        wait_for(&mut window, "the way clear", |w| w.query_by_label("Envoi de l'image…").is_none());
+        click(&mut window, "Envoyer à Claude");
+        wait_until(&mut window, "the second message", || { let s = received(); s.find("received:").is_some_and(|at| s[at..].contains("screen-2.png")) });
+
+        // Claude Code's file has it: it shows in the conversation.
+        let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+        let place = atelier.paths.claude_home.join("projects").join("somewhere");
+        fs::create_dir_all(&place).unwrap();
+        // The same 1x1 picture, as Claude Code keeps it.
+        let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Image #1] que vois-tu"},
+                          {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}});
+        fs::write(place.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap())), format!("{line}\n")).unwrap();
+        wait_for(&mut window, "the picture in the conversation", |w| w.query_by_label("Image envoyée").is_some());
+        assert!(window.query_by_label("que vois-tu").is_some(), "{layout}: its words, without the mark");
+
+        // Behind the chat, the terminal takes a picture as before.
+        click(&mut window, "Voir le terminal");
+        window.state_mut().show_terminal(&terminal.id);
+        frames(&mut window);
+        ask_paste();
+        frames(&mut window);
+        assert!(folder.join("screen-3.png").exists(), "{layout}");
+        atelier.shutdown();
+    }
+}
+
+/// A picture pasted with an agent in the middle goes to the chief's bar, and along when the player turns to the agent.
+#[test]
+fn a_picture_in_the_roulettes_bar_goes_where_the_message_goes() {
+    use atelier::view::{Copied, ask_paste};
+    let _guard = one_at_a_time();
+    let world = World::new();
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("super_account", "claude")] {
+        world.atelier.change_setting(key, value).unwrap();
+    }
+    let picture = atelier::view::png_from_rgba(2, 2, &[7; 16]);
+    let (atelier, mut window) = copying_window(&world, Arc::new(Mutex::new(Copied { text: false, image: Some(picture) })));
+    let chief = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chief.prompt_box().is_some());
+    let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let agent = atelier.terminals().into_iter().find(|t| mission["terminal"] == t.id.as_str()).unwrap();
+    window.state_mut().show_terminal(&agent.id);
+    turned(&mut window);
+    wait_for(&mut window, "the bar, to the chief", |w| w.query_by_label_contains("(chef)").is_some());
+    ask_paste();
+    frames(&mut window);
+    assert!(window.query_by_label("Image 1 à envoyer").is_some());
+    window.get_by_label_contains("Destinataire : ").click();
+    turned(&mut window);
+    assert!(window.query_by_label_contains("(chef)").is_none());
+    assert!(window.query_by_label("Image 1 à envoyer").is_some(), "along with the words");
+    click(&mut window, "Envoyer à Claude");
+    wait_until(&mut window, "the agent has it", || agent.screen_text().replace('\n', "").contains("screen-1.png"));
+    assert!(!chief.screen_text().replace('\n', "").contains("screen-1.png"));
+    atelier.shutdown();
+}

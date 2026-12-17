@@ -396,6 +396,13 @@ Paramètres.
 - En mode esthétique, une seule barre d'écriture en bas (`bar_to`). Avec un
   agent au milieu elle écrit à son chef ; « À : » permet de lui écrire
   directement, et le bord de la barre devient arc-en-ciel.
+- Images (`ui/pictures.rs`) : collées ou déposées dans un chat, elles
+  attendent en vignettes au-dessus de la ligne et partent avec le message
+  (`send_with_images` laisse à Claude Code le temps de les joindre, vérifié
+  avec le vrai : `a_picture_and_its_words_reach_the_real_claude_together`).
+  La conversation les montre : lues dans le fichier de Claude Code, ou dans
+  `.agents/screens` pour Antigravity. `ATELIER_PROBE_PASTED=image.png` en
+  met une dans la ligne d'un `--probe`.
 - Voir sans ouvrir de fenêtre : `ATELIER_PROBE_SESSIONS="claude,mission:Titre"`
   et `ATELIER_PROBE_MIDDLE=1` avec `--probe`.
 - Ensuite, vu chez T3 Code : réveiller le chef tout seul quand un agent

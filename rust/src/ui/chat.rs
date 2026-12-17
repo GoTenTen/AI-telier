@@ -7,7 +7,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Stroke};
 
 use super::*;
-use crate::chat::{Family, Follower, Item, Menu};
+use crate::chat::{Family, Follower, Item, Menu, Picture};
 
 /// How often the conversation's file is looked for again (a new conversation
 /// can start in the same session), and read for what is new.
@@ -32,26 +32,35 @@ pub(super) struct Chat {
     read_at: Option<Instant>,
     shown: usize,
     draft: String,
+    /// Pictures to send with what is written.
+    pub pictures: Vec<Picture>,
+    /// A message with pictures is on its way: they take a moment.
+    pub sending: Arc<AtomicBool>,
     /// The tool lines unfolded, by their place in the conversation.
     open: HashSet<usize>,
     /// The player asked to see the terminal instead.
     pub terminal: bool,
     /// How tall the bottom part was drawn last time.
-    bottom: f32,
+    pub bottom: f32,
     /// A dictation started here goes into `draft`, not the terminal.
     pub dictating: bool,
     /// The keyboard goes to `draft` at the next frame.
-    focus_draft: bool,
+    pub focus_draft: bool,
 }
 
 impl Default for Chat {
     fn default() -> Self {
         Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
-               shown: SHOWN, draft: String::new(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false }
+               shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false }
     }
 }
 
 impl Chat {
+    /// Something to send, and nothing still on its way.
+    fn ready(&self) -> bool {
+        (!self.draft.trim().is_empty() || !self.pictures.is_empty()) && !self.sending.load(Ordering::SeqCst)
+    }
+
     /// What was said, as last read.
     pub(super) fn said(&self) -> Arc<Vec<Item>> {
         self.items.lock().unwrap().clone()
@@ -159,6 +168,11 @@ impl App {
 
     /// Looks for what is new, in the background, now and then.
     pub(super) fn refresh_chat(&mut self, ui: &egui::Ui, terminal: &Arc<Terminal>, every: f32) {
+        // To see one waiting, in a probe's picture: ATELIER_PROBE_PASTED=file.png.
+        if self.probe.is_some() && self.chats.get(&terminal.id).is_none_or(|chat| chat.read_at.is_none())
+            && let Some(raw) = std::env::var_os("ATELIER_PROBE_PASTED").and_then(|file| std::fs::read(file).ok()) {
+            self.picture_in_chat(terminal, &raw);
+        }
         let chat = self.chats.entry(terminal.id.clone()).or_default();
         let due = |at: Option<Instant>, every: f32| at.is_none_or(|at| at.elapsed().as_secs_f32() >= every);
         if !due(chat.read_at, every) || chat.reading.swap(true, Ordering::SeqCst) {
@@ -210,6 +224,7 @@ impl App {
                         if open { chat.open.remove(&at); } else { chat.open.insert(at); }
                     }
                 }
+                Item::Pictures(sent) => pictures::sent(ui, &mut self.textures, sent, width),
                 Item::Said(text) => bubble(ui, text, width, theme::CARD(), theme::TEXT(), false),
                 Item::Note(text) => {
                     ui.vertical_centered(|ui| ui.label(RichText::new(text).small().color(theme::WEAK())));
@@ -230,6 +245,7 @@ impl App {
 
     fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let mut send = false;
+        self.waiting_pictures(ui, terminal);
         // Aligned at the top: centred, the line would take all the height there is.
         // From the right: send, the microphone, the line, the + for images.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -251,7 +267,7 @@ impl App {
     /// The round button that sends what is written. True when clicked with something to send.
     pub(super) fn send_button(&mut self, ui: &mut egui::Ui, terminal: &Terminal) -> bool {
         let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-        let ready = !self.chats.entry(terminal.id.clone()).or_default().draft.trim().is_empty();
+        let ready = self.chats.entry(terminal.id.clone()).or_default().ready();
         let fill = if !ready { theme::IDLE() } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
         ui.painter().circle_filled(rect.center(), 17.0, fill);
         match theme::icon_font(15.0) {
@@ -288,28 +304,66 @@ impl App {
             while chat.draft.ends_with('\n') {
                 chat.draft.pop();
             }
-            send = !chat.draft.trim().is_empty();
+            send = chat.ready();
             written.request_focus();
+        }
+        if written.has_focus() {
+            // What is pasted or dropped now is for this session.
+            self.focused = Some(terminal.id.clone());
         }
         (send, written)
     }
 
     /// Sends what is written to a session, and empties its line.
     pub(super) fn send_draft(&mut self, terminal: &Arc<Terminal>) {
-        let text = std::mem::take(&mut self.chats.entry(terminal.id.clone()).or_default().draft);
-        self.atelier.send_text(terminal, text.trim());
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if chat.pictures.is_empty() {
+            let text = std::mem::take(&mut chat.draft);
+            self.atelier.send_text(terminal, text.trim());
+        } else {
+            let images: Vec<&[u8]> = chat.pictures.iter().map(|picture| picture.bytes()).collect();
+            match self.atelier.send_with_images(terminal, &images, chat.draft.trim(), chat.sending.clone()) {
+                Ok(()) => {
+                    chat.pictures.clear();
+                    chat.draft.clear();
+                }
+                // Nothing is lost: it can be sent again.
+                Err(problem) => self.notice = problem.to_string(),
+            }
+        }
         terminal.acknowledge();
     }
 
     /// What is being written to a session goes to another's line instead, unless something is there.
     pub(super) fn move_draft(&mut self, from: &str, to: &str) {
-        if self.chats.get(to).is_some_and(|chat| !chat.draft.trim().is_empty()) {
+        if self.chats.get(to).is_some_and(|chat| !chat.draft.trim().is_empty() || !chat.pictures.is_empty()) {
             return;
         }
-        let text = self.chats.get_mut(from).map(|chat| std::mem::take(&mut chat.draft)).unwrap_or_default();
+        let (text, pictures) = self.chats.get_mut(from).map(|chat| (std::mem::take(&mut chat.draft), std::mem::take(&mut chat.pictures))).unwrap_or_default();
         let chat = self.chats.entry(to.to_owned()).or_default();
         chat.draft = text;
+        chat.pictures = pictures;
         chat.focus_draft = true;
+    }
+
+    /// A picture to send with what is written to a session shown as a chat.
+    pub(super) fn picture_in_chat(&mut self, terminal: &Terminal, raw: &[u8]) {
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if chat.pictures.len() >= IMAGE_COUNT {
+            self.notice = format!("{IMAGE_COUNT} images au plus par message.");
+            return;
+        }
+        if let Err(problem) = crate::atelier::check_images(&[raw.to_vec()]) {
+            self.notice = problem.to_string();
+            return;
+        }
+        match Picture::new(raw.to_vec()) {
+            Some(picture) => {
+                chat.pictures.push(picture);
+                chat.focus_draft = true;
+            }
+            None => self.notice = "Cette image est abîmée : elle ne peut pas être lue.".to_owned(),
+        }
     }
 
     /// Whether the player writes to this session in a chat's line: its own, or the roulette's bar.

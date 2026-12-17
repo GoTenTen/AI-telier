@@ -12,11 +12,102 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// A picture of the conversation, as it was sent; drawn by the window.
+#[derive(Clone)]
+pub struct Picture {
+    /// Tells pictures apart without comparing them whole.
+    pub key: u64,
+    pub size: [u32; 2],
+    bytes: std::sync::Arc<Vec<u8>>,
+}
+
+impl Picture {
+    /// None when it is not a picture that can be shown.
+    pub fn new(bytes: Vec<u8>) -> Option<Picture> {
+        use std::hash::{Hash, Hasher};
+        let (width, height) = reader(&bytes)?.into_dimensions().ok()?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(Picture { key: hasher.finish(), size: [width, height], bytes: std::sync::Arc::new(bytes) })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Its pixels, four bytes each. Slow for a big one: away from the window.
+    pub fn pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let pixels = reader(&self.bytes)?.decode().ok()?.into_rgba8();
+        Some((pixels.width(), pixels.height(), pixels.into_raw()))
+    }
+}
+
+fn reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Picture) -> bool {
+        self.key == other.key
+    }
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}x{})", self.size[0], self.size[1])
+    }
+}
+
+/// What the Ai-telier writes before a picture's path for Antigravity, which has to be told to look.
+pub const LOOK: &str = "Regarde cette image : ";
+
+/// The pictures an Antigravity message names that way, and the message without
+/// them. Only those the Ai-telier put in the session's own folder.
+fn named_pictures(text: &str) -> (String, Vec<PathBuf>) {
+    let (mut kept, mut found, mut rest) = (String::new(), Vec::new(), text);
+    while let Some(start) = rest.find(LOOK) {
+        let after = &rest[start + LOOK.len()..];
+        let (path, left) = match after.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+            None => after.split_at(after.find(char::is_whitespace).unwrap_or(after.len())),
+        };
+        if path.replace('/', "\\").contains("\\.agents\\screens\\") {
+            kept.push_str(&rest[..start]);
+            found.push(PathBuf::from(path));
+        } else {
+            kept.push_str(&rest[..rest.len() - left.len()]);
+        }
+        rest = left;
+    }
+    kept.push_str(rest);
+    (kept.trim().to_owned(), found)
+}
+
+/// A message without Claude Code's marks for its pictures ("[Image #2]").
+fn without_marks(text: &str) -> String {
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(start) = rest.find("[Image #") {
+        let number = &rest[start + "[Image #".len()..];
+        let digits = number.chars().take_while(char::is_ascii_digit).count();
+        kept.push_str(&rest[..start]);
+        if digits > 0 && number[digits..].starts_with(']') {
+            rest = number[digits + 1..].trim_start_matches(' ');
+        } else {
+            kept.push_str("[Image #");
+            rest = number;
+        }
+    }
+    kept.push_str(rest);
+    kept.trim().to_owned()
+}
+
 /// One thing in the conversation, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     /// What the player wrote.
     Asked(String),
+    /// The pictures sent with it, before its words.
+    Pictures(Vec<Picture>),
     /// What Claude answered.
     Said(String),
     /// Tools in a row, of one family: shown as one line, unfolded on demand.
@@ -278,8 +369,17 @@ impl Conversation {
             Some("user") => match content {
                 Value::String(text) => self.asked(text),
                 Value::Array(blocks) => {
+                    use base64::Engine;
+                    let pictures: Vec<Picture> = blocks.iter().filter(|block| block["type"] == "image")
+                        .filter_map(|block| base64::engine::general_purpose::STANDARD.decode(block["source"]["data"].as_str()?).ok())
+                        .filter_map(Picture::new).collect();
+                    let shown = !pictures.is_empty();
+                    if shown {
+                        self.items.push(Item::Pictures(pictures));
+                    }
                     for block in blocks {
                         match block["type"].as_str() {
+                            Some("text") if shown => self.asked(&without_marks(block["text"].as_str().unwrap_or(""))),
                             Some("text") => self.asked(block["text"].as_str().unwrap_or("")),
                             Some("tool_result") => self.answered(block),
                             _ => {}
@@ -319,7 +419,15 @@ impl Conversation {
                     (Some(start), Some(end)) if end > start => &content[start + "<USER_REQUEST>".len()..end],
                     _ => content,
                 };
-                self.asked(request);
+                let (words, named) = named_pictures(request);
+                let pictures: Vec<Picture> = named.iter().filter_map(|path| Picture::new(fs::read(path).ok()?)).collect();
+                if pictures.len() == named.len() && !named.is_empty() {
+                    self.items.push(Item::Pictures(pictures));
+                    self.asked(&words);
+                } else {
+                    // One is gone: its name is all there is left to show.
+                    self.asked(request);
+                }
             }
             Some("PLANNER_RESPONSE") => {
                 let text = content.trim();
@@ -355,7 +463,7 @@ impl Conversation {
             return;
         }
         // Claude Code's own: commands typed, their output, reminders, hooks.
-        if text.starts_with('<') {
+        if text.starts_with('<') && !text.starts_with("<pasted_content") {
             return;
         }
         self.items.push(Item::Asked(text.to_owned()));
@@ -617,6 +725,56 @@ mod tests {
         user(json!([{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": error}]))
     }
 
+    fn shot(shade: u8) -> Vec<u8> {
+        crate::view::png_from_rgba(4, 2, &[shade; 4 * 4 * 2])
+    }
+
+    #[test]
+    fn pictures_sent_show_before_their_words_without_their_marks() {
+        use base64::Engine;
+        let image = |raw: &[u8]| json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(raw)}});
+        let mut conversation = Conversation::default();
+        let mut user = |content: Value| conversation.feed(&format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": content}})));
+        user(json!([{"type": "text", "text": "[Image #1] [Image #2] Pourquoi c'est vide ?"}, image(&shot(10)), image(&shot(20))]));
+        user(json!([{"type": "text", "text": "[Image #3]"}, image(&shot(30))]));
+        user(json!([{"type": "text", "text": "[Image #4] reste"}, image(b"not a picture")]));
+        user(json!("<pasted_content id=\"a\">\nlong\n</pasted_content>"));
+        let of = |shades: &[u8]| Item::Pictures(shades.iter().map(|s| Picture::new(shot(*s)).unwrap()).collect());
+        assert_eq!(conversation.items[..5], [of(&[10, 20]), Item::Asked("Pourquoi c'est vide ?".to_owned()), of(&[30]),
+                                             Item::Asked("[Image #4] reste".to_owned()), Item::Asked("<pasted_content id=\"a\">\nlong\n</pasted_content>".to_owned())]);
+        let Item::Pictures(pictures) = &conversation.items[0] else { panic!() };
+        assert_eq!(pictures[0].size, [4, 2]);
+        assert_eq!(pictures[0].pixels().unwrap(), (4, 2, vec![10; 32]));
+        assert_ne!(pictures[0], pictures[1]);
+    }
+
+    #[test]
+    fn a_picture_named_to_antigravity_shows_and_only_the_ateliers_own() {
+        let folder = std::env::temp_dir().join(format!("atelier shots {}", crate::system::random_id()));
+        let screens = folder.join(".agents").join("screens");
+        fs::create_dir_all(&screens).unwrap();
+        fs::write(screens.join("screen-1.png"), shot(1)).unwrap();
+        fs::write(folder.join("secret.png"), shot(2)).unwrap();
+        let asked = |text: String| {
+            let mut conversation = Conversation::default();
+            conversation.feed(&format!("{}\n", json!({"step_index": 0, "type": "USER_INPUT", "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")})));
+            conversation.items
+        };
+        let own = format!("{LOOK}\"{}\"", screens.join("screen-1.png").display());
+        assert_eq!(asked(format!("{own} Corrige ça.")), [Item::Pictures(vec![Picture::new(shot(1)).unwrap()]), Item::Asked("Corrige ça.".to_owned())]);
+        assert_eq!(asked(own), [Item::Pictures(vec![Picture::new(shot(1)).unwrap()])], "no words");
+        for other in [folder.join("secret.png"), screens.join("gone.png")] {
+            let text = format!("{LOOK}\"{}\" Corrige ça.", other.display());
+            assert_eq!(asked(text.clone()), [Item::Asked(text)]);
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_real_marks_go() {
+        assert_eq!(without_marks("[Image #12] a [Image #x] b [Image #3"), "a [Image #x] b [Image #3");
+    }
+
     #[test]
     fn pasted_texts_are_set_apart_without_their_tags() {
         use Piece::*;
@@ -853,6 +1011,7 @@ fn chat_real_conversation_reads_whole() {
     for item in items.iter().take(12) {
         match item {
             Item::Asked(t) => println!("ASKED {}", first_line(t, 80)),
+            Item::Pictures(p) => println!("PICTURES {p:?}"),
             Item::Said(t) => println!("SAID  {}", first_line(t, 80)),
             Item::Tools(t) => println!("TOOLS {} ({} calls, running {})", t.summary(), t.calls.len(), t.running()),
             Item::Note(t) => println!("NOTE  {t}"),

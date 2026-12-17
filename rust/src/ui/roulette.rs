@@ -211,6 +211,17 @@ impl App {
         }
     }
 
+    /// How tall what is written in takes at the bottom: the roulette's bar, or the
+    /// tallest of the chats side by side.
+    pub(super) fn writing_height(&self) -> f32 {
+        if self.bar_to.is_some() {
+            return self.roulette.bar;
+        }
+        let terminals = self.atelier.terminals();
+        let chats = terminals.iter().filter(|t| self.shows_chat(t)).filter_map(|t| self.chats.get(&t.id));
+        chats.map(|chat| chat.bottom + 10.0).fold(0.0, f32::max)
+    }
+
     /// The card in the middle and its session, as the tests see it.
     pub(super) fn middle_card(&self) -> Option<(Pane, Rect)> {
         Some((self.roulette.at.clone()?, self.roulette.middle?))
@@ -547,11 +558,9 @@ impl App {
                 ui.set_width(room);
                 let (shown, cut) = elide_plain(&name, 40);
                 let shown = if cut { shown } else { format!("{shown}…") };
-                let (asked, written) = self.draft_field(ui, to, room, &format!("Écris à {shown}  (Maj+Entrée : à la ligne)"), false);
+                self.waiting_pictures(ui, to);
+                let (asked, _) = self.draft_field(ui, to, room, &format!("Écris à {shown}  (Maj+Entrée : à la ligne)"), false);
                 send = asked;
-                if written.gained_focus() || written.clicked() {
-                    self.focused = Some(to.id.clone());
-                }
                 ui.allocate_ui_with_layout(vec2(room, 34.0), Layout::right_to_left(Align::Center), |ui| {
                     send |= self.send_button(ui, to);
                     let (mic, _) = ui.allocate_exact_size(vec2(TOOLS.y, TOOLS.y), Sense::hover());
@@ -633,6 +642,7 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
                 }).collect();
                 (words.join("\n"), theme::TEXT(), true, true)
             }
+            Item::Pictures(pictures) => (if pictures.len() > 1 { format!("{} images", pictures.len()) } else { "Image".to_owned() }, theme::WEAK(), true, true),
             Item::Said(text) => (text.replace("**", "").replace('`', ""), theme::TEXT(), false, true),
             Item::Tools(tools) => (tools.summary(), theme::WEAK(), false, false),
             Item::Note(text) => (text.clone(), theme::WEAK(), false, false),

@@ -175,6 +175,18 @@ fn keep_agents_out_of_git(folder: &Path) {
     }
 }
 
+/// How long Claude Code is given to attach a picture before the words follow.
+const PICTURE_WAIT: Duration = Duration::from_millis(2500);
+
+/// Writes where a picture is at a session's prompt: Claude Code attaches it from
+/// the path alone, Antigravity needs to be told to look.
+fn show_picture(terminal: &Terminal, file: &Path) {
+    let shown = file.to_string_lossy();
+    let shown = if shown.contains(' ') { format!("\"{shown}\"") } else { shown.into_owned() };
+    crate::view::paste(terminal, &if terminal.spec.kind == "antigravity" { format!("{}{shown}", crate::chat::LOOK) } else { shown });
+    terminal.write(b" ".to_vec()); // apart from the paste, or Claude Code no longer sees a path
+}
+
 /// One line for the chief's console: nothing a console would read as a key or a command.
 fn console_block(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
@@ -1673,10 +1685,42 @@ impl Atelier {
         Ok(shared)
     }
 
-    /// Keeps a picture for a session and writes where it is at its prompt: Claude
-    /// Code attaches it from the path alone, Antigravity needs to be told to look.
+    /// Keeps a picture for a session and writes where it is at its prompt.
     /// The player then adds their words, and sends.
     pub fn attach_image(&self, terminal: &Terminal, raw: &[u8]) -> Answer<PathBuf> {
+        let file = self.keep_image(terminal, raw)?;
+        show_picture(terminal, &file);
+        Ok(file)
+    }
+
+    /// Sends pictures and the words written with them, as one message. Each is given
+    /// the time to be attached; `sending` is true until the message has gone.
+    pub fn send_with_images(self: &Arc<Self>, terminal: &Arc<Terminal>, images: &[&[u8]], text: &str, sending: Arc<AtomicBool>) -> Answer<()> {
+        let files = images.iter().map(|raw| self.keep_image(terminal, raw)).collect::<Answer<Vec<PathBuf>>>()?;
+        sending.store(true, Ordering::SeqCst);
+        let (atelier, terminal, text) = (self.clone(), terminal.clone(), text.to_owned());
+        std::thread::spawn(move || {
+            for file in &files {
+                let attached = || terminal.screen_text().matches("[Image #").count();
+                let before = attached();
+                show_picture(&terminal, file);
+                // Claude Code reads the file, then shows its mark; words pasted sooner could come before it.
+                let started = std::time::Instant::now();
+                while terminal.spec.kind == "claude" && attached() <= before && started.elapsed() < PICTURE_WAIT {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            // Enter alone is a message too: apart from the last paste, or it joins it.
+            std::thread::sleep(Duration::from_millis(300));
+            atelier.send_text(&terminal, &text);
+            std::thread::sleep(Duration::from_millis(400));
+            sending.store(false, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+
+    /// A picture's file, where the session can open it.
+    fn keep_image(&self, terminal: &Terminal, raw: &[u8]) -> Answer<PathBuf> {
         if !terminal.alive() {
             return bad("cette session est fermée");
         }
@@ -1691,10 +1735,6 @@ impl Atelier {
         fs::create_dir_all(&place).map_err(|e| e.to_string())?;
         let file = (1..).map(|number| place.join(format!("screen-{number}.{kind}"))).find(|file| !file.exists()).expect("endless");
         fs::write(&file, raw).map_err(|e| e.to_string())?;
-        let shown = file.to_string_lossy();
-        let shown = if shown.contains(' ') { format!("\"{shown}\"") } else { shown.into_owned() };
-        crate::view::paste(terminal, &if terminal.spec.kind == "antigravity" { format!("Regarde cette image : {shown}") } else { shown });
-        terminal.write(b" ".to_vec()); // apart from the paste, or Claude Code no longer sees a path
         Ok(file)
     }
 
