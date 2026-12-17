@@ -380,6 +380,28 @@ joueur validait chaque jour des dizaines de commandes.
 - Reprendre une session libre Antigravity : le dossier propre à chaque
   session peut demander une autorisation au joueur la première fois.
 
+## La roulette (`ui/roulette.rs`)
+
+Choix du joueur (maquette : `C:\Dev\maquettes\atelier-carrousel.html`,
+inspirée de T3 Code) : réglage `layout`, `roulette` par défaut ou `grid`
+(les tuiles d'avant), changé à droite de « En cours » ou dans les
+Paramètres.
+
+- Seule la session du milieu est la vraie ; celles de derrière sont des
+  dessins (dernières lignes du chat ou du terminal), réduits avec
+  `transform_range`. Pendant le glissement, seule l'image du milieu bouge :
+  sa taille ne change pas, donc le programme n'est pas redimensionné.
+- Tourner : flèches, médaillons, clic sur une carte, molette sur les
+  médaillons, Ctrl+Tab et Ctrl+Maj+Tab, ← et → si rien n'a le clavier.
+- En mode esthétique, une seule barre d'écriture en bas (`bar_to`). Avec un
+  agent au milieu elle écrit à son chef ; « À : » permet de lui écrire
+  directement, et le bord de la barre devient arc-en-ciel.
+- Voir sans ouvrir de fenêtre : `ATELIER_PROBE_SESSIONS="claude,mission:Titre"`
+  et `ATELIER_PROBE_MIDDLE=1` avec `--probe`.
+- Ensuite, vu chez T3 Code : réveiller le chef tout seul quand un agent
+  finit, puis parler aux programmes par une vraie liaison (SDK de Claude,
+  `agy acp`) plutôt que par le terminal.
+
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.

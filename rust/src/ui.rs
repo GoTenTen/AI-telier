@@ -20,6 +20,7 @@ use crate::view;
 mod chat;
 mod insight;
 mod pages;
+mod roulette;
 use pages::Library;
 
 const PANE_MIN: f32 = 160.0;
@@ -189,17 +190,7 @@ struct Panes<'a> {
 
 impl Panes<'_> {
     fn title(&self, pane: &Pane) -> String {
-        match pane {
-            Pane::Terminal(id) => self.terminals.iter().find(|t| t.id == *id).map(|t| {
-                let task = t.spec.task.as_deref().and_then(|task| self.app.state["tasks"].as_array()?.iter().find(|x| x["id"] == task)?["title"].as_str());
-                // A kept free session, under the name it has now.
-                let named = || self.app.state["free_sessions"].as_array()?.iter().find(|x| x["terminal"] == t.id.as_str())?["name"].as_str();
-                task.or_else(named).map(str::to_owned).unwrap_or_else(|| t.spec.title.clone())
-            }),
-            Pane::Agent(id) => self.agents.iter().find(|a| a.setup.ident == *id)
-                .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
-            Pane::Blender => Some("Blender".to_owned()),
-        }.unwrap_or_default()
+        self.app.pane_name(pane, &self.terminals, &self.agents)
     }
 }
 
@@ -468,6 +459,9 @@ pub struct App {
     done_rx: Receiver<Result<(), String>>,
     /// The aesthetic mode's chats, by session.
     chats: chat::Chats,
+    roulette: roulette::Roulette,
+    /// The session the roulette's bar writes to, when it shows one.
+    bar_to: Option<String>,
 }
 
 /// Where the window was and how big, as the settings keep it: "x,y,width,height,maximized".
@@ -1231,7 +1225,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default() }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -1529,6 +1523,7 @@ impl App {
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         ui.painter().text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "En cours", theme::bold(12.5), theme::WEAK());
+        self.layout_switch(ui, rect);
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
@@ -2436,6 +2431,10 @@ impl App {
                         self.setting("aesthetic_for", &value);
                     }
                 }
+                let layouts = [("roulette".to_owned(), "Sessions en roulette".to_owned()), ("grid".to_owned(), "Sessions en grille".to_owned())];
+                if let Some(value) = pick(ui, "layout", if self.shows_roulette() { "roulette" } else { "grid" }, &layouts) {
+                    self.setting("layout", &value);
+                }
                 let mut moving = self.state["settings"]["motion"] != "off";
                 if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
                     self.setting("motion", if moving { "on" } else { "off" });
@@ -2692,6 +2691,10 @@ impl App {
             self.welcome(ui);
             return;
         }
+        if self.shows_roulette() {
+            self.show_roulette(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
+            return;
+        }
         if let Some(wanted) = self.reveal.take() {
             let wanted = if let Some(id) = wanted.strip_prefix("t-") { Pane::Terminal(id.to_owned()) } else { Pane::Agent(wanted[2..].to_owned()) };
             self.tree.make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(pane) if *pane == wanted));
@@ -2794,8 +2797,26 @@ impl App {
         }
     }
 
-    /// Where each session on show sits, as the tests see it.
+    /// What a session is called, in its tab or on its card.
+    fn pane_name(&self, pane: &Pane, terminals: &[Arc<Terminal>], agents: &[Arc<Agent>]) -> String {
+        match pane {
+            Pane::Terminal(id) => terminals.iter().find(|t| t.id == *id).map(|t| {
+                let task = t.spec.task.as_deref().and_then(|task| self.state["tasks"].as_array()?.iter().find(|x| x["id"] == task)?["title"].as_str());
+                // A kept free session, under the name it has now.
+                let named = || self.state["free_sessions"].as_array()?.iter().find(|x| x["terminal"] == t.id.as_str())?["name"].as_str();
+                task.or_else(named).map(str::to_owned).unwrap_or_else(|| t.spec.title.clone())
+            }),
+            Pane::Agent(id) => agents.iter().find(|a| a.setup.ident == *id)
+                .map(|a| if a.setup.title.is_empty() { "Agent local".to_owned() } else { a.setup.title.clone() }),
+            Pane::Blender => Some("Blender".to_owned()),
+        }.unwrap_or_default()
+    }
+
+    /// Where each session on show sits, as the tests see it: as a roulette, only the middle one.
     pub fn pane_places(&self) -> Vec<(Pane, egui::Rect)> {
+        if self.shows_roulette() {
+            return self.middle_card().into_iter().collect();
+        }
         self.tree.active_tiles().into_iter().filter_map(|tile| {
             Some((self.tree.tiles.get_pane(&tile)?.clone(), self.tree.tiles.rect(tile)?))
         }).collect()
@@ -2823,7 +2844,7 @@ impl App {
             if !live.is_empty() {
                 ui.small(live);
             }
-            if terminal.spec.kind == "claude" {
+            if terminal.spec.kind == "claude" && self.bar_to.as_deref() != Some(&terminal.id) {
                 for (key, command, options, hint) in [("model", "/model", &CLAUDE_MODELS[1..], "modèle…"), ("effort", "/effort", &CLAUDE_EFFORTS[1..], "effort…")] {
                     // Switching a running session: type Claude Code's own commands into it.
                     let id = format!("{key}-{}", terminal.id);
@@ -3035,11 +3056,11 @@ impl App {
                 paint_microphone(ui.painter(), place.center(), theme::TEXT());
             }
         }
-        let line = if self.shows_chat(terminal) { "dans la barre d'écriture" } else { "sur la ligne de la session" };
+        let line = if self.writes_in_chat(terminal) { "dans la barre d'écriture" } else { "sur la ligne de la session" };
         let hint = blocked.clone().unwrap_or_else(|| format!("Clique, parle, puis reclique : le texte arrive {line}, à toi de le relire et de l'envoyer avec Entrée."));
         let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked();
         if clicked && stage != Some("writing") && blocked.is_none() {
-            let into_chat = self.shows_chat(terminal);
+            let into_chat = self.writes_in_chat(terminal);
             let started = if stage.is_none() && into_chat { self.atelier.toggle_dictation_for_window(terminal) } else { self.atelier.toggle_dictation(terminal) };
             match started {
                 Ok(()) if stage.is_none() => self.chats.entry(terminal.id.clone()).or_default().dictating = into_chat,
@@ -4116,6 +4137,7 @@ impl App {
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.bar_to = None;
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.
         let open = self.state["settings"]["side"] != "closed";
