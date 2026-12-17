@@ -2000,7 +2000,7 @@ impl Atelier {
     }
 
     /// The session the requests go to: the one the player chose, or the first there is.
-    fn chief(&self) -> Option<Arc<Terminal>> {
+    pub fn chief(&self) -> Option<Arc<Terminal>> {
         let candidates = self.chief_candidates();
         let chosen = self.chosen_chief.lock().unwrap().clone();
         candidates.iter().find(|t| Some(&t.id) == chosen.as_ref()).cloned().or_else(|| candidates.into_iter().next())
@@ -2581,6 +2581,7 @@ impl Atelier {
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
             "motion" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
+            "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
             "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),

@@ -84,6 +84,8 @@ impl World {
         let paths = Paths::under(&top.join("home"));
         let mut stored = json!({"projects": {"Demo": {"path": repo.to_string_lossy(), "test": null}},
                                 "claude": fake_cli().to_string_lossy(), "antigravity": "C:/nowhere/agy.exe",
+                                // Side by side, as most of these tests look at them; the roulette has its own.
+                                "settings": {"layout": "grid"},
                                 "blender": match blender { "fake" => example("fake_blender"), "broken" => top.join("blender.exe"), _ => PathBuf::from("C:/nowhere/blender.exe") }.to_string_lossy()});
         if blender == "broken" {
             fs::write(top.join("blender.exe"), "not a program").unwrap();
@@ -2727,6 +2729,7 @@ fn put_in_front(window: &mut Harness<'_, App>, front: bool) {
 /// for it, and news from the sessions waits a little longer to be drawn.
 #[test]
 fn a_window_behind_the_others_stops_its_aurora_and_draws_news_less_often() {
+    let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
     click(&mut window, "Paramètres");
@@ -2756,6 +2759,7 @@ fn a_window_behind_the_others_stops_its_aurora_and_draws_news_less_often() {
 /// With motion off, the aurora never asks for frames, in front or not.
 #[test]
 fn without_motion_the_aurora_asks_for_no_frames() {
+    let _guard = one_at_a_time();
     let world = World::new();
     world.atelier.change_setting("motion", "off").unwrap();
     let mut window = world.window();
@@ -2767,7 +2771,8 @@ fn without_motion_the_aurora_asks_for_no_frames() {
     assert_eq!(own_repaints(&window), front);
     world.atelier.change_setting("motion", "on").unwrap();
     put_in_front(&mut window, true);
-    assert_eq!(own_repaints(&window).len(), front.len() + 1, "the aurora is back with motion");
+    // The window reads its settings in the background: a moment later on a busy PC.
+    wait_for(&mut window, "the aurora back with motion", |w| own_repaints(w).len() == front.len() + 1);
 }
 
 /// After a restart the requests are still there to read: one left waiting says it went unanswered.
@@ -3151,4 +3156,181 @@ fn the_aesthetic_mode_is_chosen_for_claude_antigravity_or_both() {
     frames(&mut window);
     click(&mut window, "Antigravity seul");
     assert_eq!(world.atelier.config()["settings"]["aesthetic_for"], "antigravity");
+}
+
+/// The session in the middle of the roulette.
+fn in_the_middle(window: &Harness<'_, App>) -> String {
+    match &window.state().pane_places()[..] {
+        [(atelier::ui::Pane::Terminal(id), _)] => id.clone(),
+        other => panic!("one session in the middle: {other:?}"),
+    }
+}
+
+/// Until the roulette has stopped sliding.
+fn turned(window: &mut Harness<'_, App>) {
+    for _ in 0..60 {
+        window.step();
+    }
+}
+
+#[test]
+fn the_roulette_shows_one_session_and_turns_to_the_others() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    assert!(atelier.change_setting("layout", "pile").is_err());
+    atelier.change_setting("layout", "roulette").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    let first = atelier.open_free_session("shell").unwrap();
+    frames(&mut window);
+    assert_eq!(in_the_middle(&window), first.id);
+    assert!(window.query_by_label("Session suivante").is_none(), "alone, nowhere to turn");
+
+    let others: Vec<_> = (0..3).map(|_| atelier.open_free_session("shell").unwrap()).collect();
+    let all: Vec<String> = std::iter::once(&first).chain(&others).map(|t| t.id.clone()).collect();
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), first.id, "what opens behind does not take the middle");
+    let place = window.state().pane_places()[0].1;
+    assert_eq!(window.query_all_by_label_contains("Aller à ").count(), 4, "a medallion each");
+    assert_eq!(window.query_all_by_label_contains("Voir ").count(), 3, "the others behind");
+
+    // The arrows, the keys, all the way round.
+    click(&mut window, "Session suivante");
+    assert_eq!(in_the_middle(&window), all[1]);
+    turned(&mut window);
+    assert_eq!(window.state().pane_places()[0].1, place, "each takes the same place");
+    click(&mut window, "Session précédente");
+    click(&mut window, "Session précédente");
+    assert_eq!(in_the_middle(&window), all[3], "before the first, the last");
+    window.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    frames(&mut window);
+    assert_eq!(in_the_middle(&window), all[0]);
+    window.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab);
+    frames(&mut window);
+    assert_eq!(in_the_middle(&window), all[3]);
+    turned(&mut window);
+
+    // Only the middle one hears the keyboard.
+    window.event(egui::Event::Text("echo au-milieu".to_owned()));
+    frames(&mut window);
+    wait_until(&mut window, "the words", || others[2].screen_text().contains("au-milieu"));
+    assert!(!first.screen_text().contains("au-milieu") && !others[0].screen_text().contains("au-milieu"));
+
+    // A card behind comes to the front, by the part of it that shows.
+    let beside = egui::pos2(place.right() + 30.0, place.center().y - 60.0);
+    tap(&mut window, beside);
+    assert_eq!(in_the_middle(&window), all[0], "the next one, on the right");
+
+    // The middle one closed, the next takes its place.
+    atelier.close_terminal(&all[0]);
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), all[1]);
+
+    // From the list on the left too; and side by side again on demand.
+    window.state_mut().show_terminal(&all[3]);
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), all[3]);
+    click(&mut window, "Affichage : Grille");
+    assert_eq!(atelier.config()["settings"]["layout"], "grid", "kept for the next start");
+    assert_eq!(window.state().pane_places().len(), 3);
+    assert!(window.query_by_label("Session suivante").is_none());
+    click(&mut window, "Affichage : Roulette");
+    assert_eq!(in_the_middle(&window), all[3], "where it was");
+    atelier.shutdown();
+}
+
+/// The bar under the roulette writes to the chief, even with an agent in the
+/// middle, unless the player chooses to write to that agent.
+#[test]
+fn the_roulettes_bar_writes_to_the_chief_or_to_the_agent() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("super_account", "claude")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    frames(&mut window);
+    let chief = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chief.prompt_box().is_some());
+    let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let agent = atelier.terminals().into_iter().find(|t| t.id != chief.id).unwrap();
+    assert_eq!(mission["terminal"], agent.id.as_str());
+    wait_until(&mut window, "the agent's input line", || agent.prompt_box().is_some());
+    wait_for(&mut window, "its medallion", |w| w.query_all_by_label_contains("Aller à ").count() == 2);
+    let aim = |w: &Harness<'_, App>, chief: bool| w.query_by_label_contains("Destinataire : ").is_some() && w.query_by_label_contains("(chef)").is_some() == chief;
+
+    window.state_mut().show_terminal(&agent.id);
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), agent.id);
+    assert_eq!(window.query_all_by_label("Message à Claude").count(), 1, "one bar, not a line in the card as well");
+    wait_for(&mut window, "the bar, to the chief of the agent", |w| aim(w, true));
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("pour-le-chef");
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the chief has it", || chief.screen_text().contains("pour-le-chef"));
+    assert!(!agent.screen_text().contains("pour-le-chef"));
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), chief.id, "to see the answer come");
+
+    // Written to directly: what was being written goes along.
+    window.state_mut().show_terminal(&agent.id);
+    turned(&mut window);
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("pour-lui");
+    frames(&mut window);
+    window.get_by_label_contains("Destinataire : ").click();
+    turned(&mut window);
+    assert!(aim(&window, false));
+    assert_eq!(window.get_by_label("Message à Claude").value().as_deref(), Some("pour-lui"));
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the agent has it", || agent.screen_text().contains("pour-lui"));
+    assert!(!chief.screen_text().contains("pour-lui"));
+    assert_eq!(in_the_middle(&window), agent.id, "still there");
+
+    // Back and forth, the bar goes to the chief again.
+    window.state_mut().show_terminal(&chief.id);
+    turned(&mut window);
+    window.state_mut().show_terminal(&agent.id);
+    turned(&mut window);
+    assert!(aim(&window, true));
+    atelier.shutdown();
+}
+
+/// What is dictated in the roulette's bar goes into its line, for the chief
+/// when an agent is in the middle.
+#[test]
+fn dictating_in_the_roulettes_bar_writes_in_its_line() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("super_account", "claude")] {
+        world.atelier.change_setting(key, value).unwrap();
+    }
+    fake_whisper(&world, "dicte quarante-deux\n");
+    let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
+    let chief = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chief.prompt_box().is_some());
+    let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let agent = mission["terminal"].as_str().unwrap().to_owned();
+    window.state_mut().show_terminal(&agent);
+    turned(&mut window);
+    wait_for(&mut window, "the bar, to the chief", |w| w.query_by_label_contains("(chef)").is_some());
+    assert_eq!(in_the_middle(&window), agent);
+    assert_eq!(window.get_all_by_label("Micro").count(), 1, "in the bar, not in the card as well");
+    click(&mut window, "Micro");
+    assert_eq!(atelier.dictation_stage(&chief.id), Some("listening"));
+    click(&mut window, "Terminer la dictée");
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&chief.id).is_none());
+    wait_for(&mut window, "the words in the bar", |w| w.get_by_label("Message à Claude").value().as_deref() == Some("dicte quarante-deux"));
+    assert_eq!(in_the_middle(&window), agent, "nothing is sent yet");
+    assert!(!chief.screen_text().contains("dicte"));
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the chief has it", || chief.screen_text().contains("dicte quarante-deux"));
+    atelier.shutdown();
 }

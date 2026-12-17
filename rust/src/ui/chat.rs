@@ -51,6 +51,13 @@ impl Default for Chat {
     }
 }
 
+impl Chat {
+    /// What was said, as last read.
+    pub(super) fn said(&self) -> Arc<Vec<Item>> {
+        self.items.lock().unwrap().clone()
+    }
+}
+
 pub(super) type Chats = HashMap<String, Chat>;
 
 impl App {
@@ -85,17 +92,20 @@ impl App {
     pub(super) fn chat_view(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, rect: egui::Rect) {
         let view = terminal.view();
         let alive = view["alive"] == true;
-        self.refresh_chat(ui, terminal);
+        self.refresh_chat(ui, terminal, READ_EVERY);
         let screen = if alive { terminal.screen_text() } else { String::new() };
         let menu = crate::chat::menu(&screen);
         // A question the chat cannot draw as buttons (Antigravity's own): answered in the terminal.
         let elsewhere = alive && menu.is_none() && crate::terminal::asks_the_player(&screen);
-        ui.painter().rect_filled(rect, 8.0, theme::PANEL());
-        ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        // In the roulette, the card is its frame.
+        if !self.shows_roulette() {
+            ui.painter().rect_filled(rect, 8.0, theme::PANEL());
+            ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        }
         let inner = rect.shrink2(vec2(14.0, 10.0));
         // The bottom part (menu, "working", the box to write in) as tall as it was
         // last time; the conversation takes the rest.
-        let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(40.0, inner.height() * 0.7);
+        let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(if self.bar_to.is_some() { 0.0 } else { 40.0 }, inner.height() * 0.7);
         let bottom = inner.with_min_y(inner.bottom() - reserve).with_max_y(inner.bottom() + 400.0);
         let above = inner.with_max_y(bottom.top() - 8.0);
         let used = ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
@@ -123,7 +133,9 @@ impl App {
                 }
                 ui.add_space(6.0);
             }
-            if alive {
+            if alive && self.bar_to.is_some() {
+                // The roulette has one bar for them all.
+            } else if alive {
                 self.composer(ui, terminal);
             } else {
                 ui.weak("Session fermée.");
@@ -146,10 +158,10 @@ impl App {
     }
 
     /// Looks for what is new, in the background, now and then.
-    fn refresh_chat(&mut self, ui: &egui::Ui, terminal: &Arc<Terminal>) {
+    pub(super) fn refresh_chat(&mut self, ui: &egui::Ui, terminal: &Arc<Terminal>, every: f32) {
         let chat = self.chats.entry(terminal.id.clone()).or_default();
         let due = |at: Option<Instant>, every: f32| at.is_none_or(|at| at.elapsed().as_secs_f32() >= every);
-        if !due(chat.read_at, READ_EVERY) || chat.reading.swap(true, Ordering::SeqCst) {
+        if !due(chat.read_at, every) || chat.reading.swap(true, Ordering::SeqCst) {
             return;
         }
         chat.read_at = Some(Instant::now());
@@ -217,62 +229,92 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
-        let atelier = self.atelier.clone();
         let mut send = false;
         // Aligned at the top: centred, the line would take all the height there is.
         // From the right: send, the microphone, the line, the + for images.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-            let ready = !self.chats.entry(terminal.id.clone()).or_default().draft.trim().is_empty();
-            let fill = if !ready { theme::IDLE() } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
-            ui.painter().circle_filled(rect.center(), 17.0, fill);
-            match theme::icon_font(15.0) {
-                Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, '\u{E74A}', font, theme::DEEP()); }
-                None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "↑", FontId::proportional(16.0), theme::DEEP()); }
-            }
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Envoyer à {}", who(terminal))));
-            if response.on_hover_text("Envoyer (Entrée)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ready {
-                send = true;
-            }
+            send = self.send_button(ui, terminal);
             let (place, _) = ui.allocate_exact_size(vec2(TOOLS.y, 34.0), Sense::hover());
             let tool = |place: egui::Rect| egui::Rect::from_center_size(place.center(), vec2(TOOLS.y, TOOLS.y));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.microphone_button(ui, terminal));
             let room = ui.available_width() - TOOLS.y - ui.spacing().item_spacing.x;
-            let chat = self.chats.entry(terminal.id.clone()).or_default();
-            let field = egui::TextEdit::multiline(&mut chat.draft)
-                .hint_text(format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal)))
-                .desired_rows(1)
-                .desired_width(room)
-                .margin(vec2(12.0, 9.0))
-                .id_salt(("draft", &terminal.id));
-            let written = ui.add(field);
-            written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Message à {}", who(terminal))));
-            if std::mem::take(&mut chat.focus_draft) {
-                // What was just dictated: the keyboard goes after it.
-                written.request_focus();
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), written.id) {
-                    let end = egui::text::CCursor::new(chat.draft.chars().count());
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-                    state.store(ui.ctx(), written.id);
-                }
-            }
-            if written.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
-                // The Enter just typed went into the text: it is not part of the message.
-                while chat.draft.ends_with('\n') {
-                    chat.draft.pop();
-                }
-                send = !chat.draft.trim().is_empty();
-                written.request_focus();
-            }
+            let hint = format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal));
+            send |= self.draft_field(ui, terminal, room, &hint, true).0;
             let (place, _) = ui.allocate_exact_size(vec2(TOOLS.y, 34.0), Sense::hover());
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.bar_images_menu(ui, terminal));
         });
         if send {
-            let chat = self.chats.entry(terminal.id.clone()).or_default();
-            let text = std::mem::take(&mut chat.draft);
-            atelier.send_text(terminal, text.trim());
-            terminal.acknowledge();
+            self.send_draft(terminal);
         }
+    }
+
+    /// The round button that sends what is written. True when clicked with something to send.
+    pub(super) fn send_button(&mut self, ui: &mut egui::Ui, terminal: &Terminal) -> bool {
+        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+        let ready = !self.chats.entry(terminal.id.clone()).or_default().draft.trim().is_empty();
+        let fill = if !ready { theme::IDLE() } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
+        ui.painter().circle_filled(rect.center(), 17.0, fill);
+        match theme::icon_font(15.0) {
+            Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, '\u{E74A}', font, theme::DEEP()); }
+            None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "↑", FontId::proportional(16.0), theme::DEEP()); }
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Envoyer à {}", who(terminal))));
+        response.on_hover_text("Envoyer (Entrée)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ready
+    }
+
+    /// The line to write in, in a box of its own or not. True when Enter asks to send it.
+    pub(super) fn draft_field(&mut self, ui: &mut egui::Ui, terminal: &Terminal, room: f32, hint: &str, boxed: bool) -> (bool, egui::Response) {
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        let mut field = egui::TextEdit::multiline(&mut chat.draft)
+            .hint_text(hint)
+            .desired_rows(1)
+            .desired_width(room)
+            .id_salt(("draft", &terminal.id));
+        field = if boxed { field.margin(vec2(12.0, 9.0)) } else { field.frame(egui::Frame::NONE).margin(vec2(4.0, 6.0)) };
+        let written = ui.add(field);
+        written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Message à {}", who(terminal))));
+        if std::mem::take(&mut chat.focus_draft) {
+            // What was just dictated: the keyboard goes after it.
+            written.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), written.id) {
+                let end = egui::text::CCursor::new(chat.draft.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), written.id);
+            }
+        }
+        let mut send = false;
+        if written.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+            // The Enter just typed went into the text: it is not part of the message.
+            while chat.draft.ends_with('\n') {
+                chat.draft.pop();
+            }
+            send = !chat.draft.trim().is_empty();
+            written.request_focus();
+        }
+        (send, written)
+    }
+
+    /// Sends what is written to a session, and empties its line.
+    pub(super) fn send_draft(&mut self, terminal: &Arc<Terminal>) {
+        let text = std::mem::take(&mut self.chats.entry(terminal.id.clone()).or_default().draft);
+        self.atelier.send_text(terminal, text.trim());
+        terminal.acknowledge();
+    }
+
+    /// What is being written to a session goes to another's line instead, unless something is there.
+    pub(super) fn move_draft(&mut self, from: &str, to: &str) {
+        if self.chats.get(to).is_some_and(|chat| !chat.draft.trim().is_empty()) {
+            return;
+        }
+        let text = self.chats.get_mut(from).map(|chat| std::mem::take(&mut chat.draft)).unwrap_or_default();
+        let chat = self.chats.entry(to.to_owned()).or_default();
+        chat.draft = text;
+        chat.focus_draft = true;
+    }
+
+    /// Whether the player writes to this session in a chat's line: its own, or the roulette's bar.
+    pub(super) fn writes_in_chat(&self, terminal: &Terminal) -> bool {
+        self.shows_chat(terminal) || self.bar_to.as_deref() == Some(&terminal.id)
     }
 
     /// What was dictated in a session shown as a chat goes into its line to write
@@ -282,7 +324,8 @@ impl App {
         if !self.chats.get_mut(id).is_some_and(|chat| std::mem::take(&mut chat.dictating)) {
             return false;
         }
-        if self.shows_chat(&terminal) {
+        // Between frames, the roulette's bar is still the one last drawn.
+        if self.writes_in_chat(&terminal) {
             let chat = self.chats.entry(id.to_owned()).or_default();
             if !chat.draft.trim().is_empty() && !chat.draft.ends_with(char::is_whitespace) {
                 chat.draft.push(' ');

@@ -49,6 +49,17 @@ fn main() -> eframe::Result {
         for _ in 0..std::env::var("ATELIER_PROBE_SHELLS").ok().and_then(|n| n.parse().ok()).unwrap_or(0) {
             let _ = atelier.open_shell();
         }
+        // Or sessions of several kinds: ATELIER_PROBE_SESSIONS="claude,mission,subagent".
+        for kind in std::env::var("ATELIER_PROBE_SESSIONS").unwrap_or_default().split(',').filter(|kind| !kind.is_empty()) {
+            let (kind, title) = kind.split_once(':').unwrap_or((kind, kind));
+            let _ = match kind {
+                "mission" => atelier.start_mission(title, None, None).map(|_| ()),
+                "subagent" => atelier.start_subagent(title, None, None).map(|_| ()),
+                _ => atelier.open_free_session(kind).map(|_| ()),
+            };
+            // One after the other: stand-ins started together write over each other's log.
+            std::thread::sleep(Duration::from_millis(400));
+        }
     }
     let wanted = atelier.config()["port"].as_u64().unwrap_or(config::DEFAULT_PORT as u64) as u16;
     let route: Arc<Route> = {
