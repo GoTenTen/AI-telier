@@ -380,6 +380,15 @@ joueur validait chaque jour des dizaines de commandes.
 - Reprendre une session libre Antigravity : le dossier propre à chaque
   session peut demander une autorisation au joueur la première fois.
 
+## À faire, demandé par le joueur (pas encore commencé)
+
+1. **Mode esthétique, sous-agent visible d'un coup d'œil** (noté le
+   2026-12-12, juste esthétique, pas urgent) : en plus du losange, montrer
+   dans la fenêtre de chat que la session est un sous-agent. Idée du
+   joueur : un bord arc-en-ciel très léger tout autour de la barre
+   d'écriture, comme les lumières des boutons qui bougent. Une autre idée
+   qui rend mieux est bienvenue, tant qu'elle reste discrète.
+
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.
