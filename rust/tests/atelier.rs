@@ -2379,7 +2379,10 @@ fn a_command_asked_ten_times_is_offered_to_allow_for_good() {
     let _guard = one_at_a_time();
     for (command, family) in [("cargo test --release", "cargo test"), ("cargo  test", "cargo test"), ("cargo --quiet test", "cargo"),
                               ("python tools/check.py --fast", "python tools/check.py"), ("\"C:/Program Files/x.exe\" run it", "\"C:/Program Files/x.exe\" run"),
-                              ("npm", "npm"), ("echo hi > out.txt", "echo hi"), ("make $(x)", "make")] {
+                              ("npm", "npm"), ("echo hi > out.txt", "echo hi"), ("make $(x)", "make"),
+                              // A program that runs anything keeps its options up to what it runs.
+                              ("python -u tools/check.py --fast", "python -u tools/check.py"), ("python -u", "python"),
+                              ("blender.exe -b --python tools/kit/render.py -- after", "blender.exe -b --python tools/kit/render.py")] {
         assert_eq!(request_family(command), family, "{command}");
         assert!(atelier::atelier::allowed_by(&[family.to_owned()], command), "the group's rule lets {command:?} through");
     }
@@ -2424,4 +2427,12 @@ fn a_command_asked_ten_times_is_offered_to_allow_for_good() {
     assert_eq!(atelier.often_asked()[0]["family"], "make", "options left out: one group");
     atelier.always_allow("Demo", "make").unwrap();
     assert!(atelier.often_asked().is_empty());
+
+    // What could never be allowed for good is never offered, however often asked.
+    for n in 0..OFTEN_ASKED {
+        ask(&format!("C:/Tools/blender/blender.exe -b --factory-startup --python tools/kit/render.py -- n{n}"));
+        ask(&format!("python -c print({n})"));
+    }
+    assert!(atelier.often_asked().is_empty(), "{:?}", atelier.often_asked());
+    assert_eq!(atelier.state()["often_asked"], 0);
 }

@@ -81,12 +81,29 @@ pub fn forbidden(command: &str) -> Option<&'static str> {
     None
 }
 
+/// Programs that run whatever they are given: never allowed alone.
+const PROGRAMS: [&str; 16] = ["bash", "sh", "zsh", "python", "python3", "py", "node", "deno", "powershell", "pwsh", "cmd", "blender",
+                             "git", "npx", "lua", "luau"];
+
+/// A command's program, lowercased and without its folder nor `.exe`, and
+/// where the rest starts: a program by its full path, quoted (spaces and all)
+/// or not, is still that program.
+fn program_of(command: &str) -> (String, usize) {
+    let (first, rest_at) = match command.chars().next() {
+        Some(quote @ ('"' | '\'')) => match command[1..].find(quote) {
+            Some(end) => (&command[1..=end], end + 2),
+            None => (&command[1..], command.len()),
+        },
+        _ => (command.split(' ').next().unwrap_or(""), command.find(' ').unwrap_or(command.len())),
+    };
+    let program = first.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    (program.trim_end_matches(".exe").to_owned(), rest_at)
+}
+
 /// Why a command cannot be allowed for good, if it cannot: what a mission
 /// must never do, a line that runs more than its words, or a program alone
 /// or with its own way to run any code.
 pub fn too_wide(rule: &str) -> Option<String> {
-    const PROGRAMS: [&str; 16] = ["bash", "sh", "zsh", "python", "python3", "py", "node", "deno", "powershell", "pwsh", "cmd", "blender",
-                                  "git", "npx", "lua", "luau"];
     const ANY_CODE: [&str; 7] = ["-c", "-e", "--eval", "-command", "-encodedcommand", "--python-expr", "--python"];
     if rule.is_empty() {
         return Some("une commande vide autoriserait tout".to_owned());
@@ -98,16 +115,9 @@ pub fn too_wide(rule: &str) -> Option<String> {
         return Some("une seule commande, sans ; & | > ni $ : elle lancerait autre chose que ce qu'elle dit".to_owned());
     }
     let lowered = rule.to_lowercase();
-    // A program by its full path, quoted (spaces and all) or not, is still that program.
-    let (first, rest) = match lowered.chars().next() {
-        Some(quote @ ('"' | '\'')) => match lowered[1..].find(quote) {
-            Some(end) => (&lowered[1..=end], &lowered[end + 2..]),
-            None => (&lowered[1..], ""),
-        },
-        _ => lowered.split_once(' ').unwrap_or((&lowered, "")),
-    };
-    let program = first.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe");
-    let words: Vec<&str> = rest.split_whitespace().collect();
+    let (program, rest_at) = program_of(&lowered);
+    let program = program.as_str();
+    let words: Vec<&str> = lowered[rest_at.min(lowered.len())..].split_whitespace().collect();
     if words.is_empty() && PROGRAMS.contains(&program) {
         return Some(format!("« {program} » seul autoriserait n'importe quoi : écris aussi ce qu'il lance (par exemple « bash tools/test.sh »)"));
     }
@@ -118,20 +128,29 @@ pub fn too_wide(rule: &str) -> Option<String> {
 }
 
 /// How a command is counted among the requests: its program and, unless it
-/// is an option, the word after (`cargo test`, `python tools/check.py`).
-/// Always the start of the command as written, so a rule made of it lets
-/// every command of the group through.
+/// is an option, the word after (`cargo test`, `python tools/check.py`). A
+/// program that runs whatever it is given keeps its options up to what it
+/// runs (`python -u tools/check.py`). Always the start of the command as
+/// written, so a rule made of it lets every command of the group through.
 pub fn request_family(command: &str) -> String {
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    let program_end = match command.chars().next() {
-        Some(quote @ ('"' | '\'')) => command[1..].find(quote).map(|end| end + 2).unwrap_or(command.len()),
-        _ => command.find(' ').unwrap_or(command.len()),
-    };
-    let (program, rest) = command.split_at(program_end);
-    match rest.split_whitespace().next() {
-        Some(word) if !word.starts_with('-') && word.chars().all(|c| c.is_alphanumeric() || "._/\\:-".contains(c)) => format!("{program} {word}"),
-        _ => program.to_owned(),
+    let (program, program_end) = program_of(&command);
+    let plain = |word: &str| !word.starts_with('-') && word.chars().all(|c| c.is_alphanumeric() || "._/\\:-".contains(c));
+    let mut family = command[..program_end.min(command.len())].to_owned();
+    for word in command[program_end.min(command.len())..].split_whitespace() {
+        if !plain(word) && !(PROGRAMS.contains(&program.as_str()) && word.starts_with('-')) {
+            break;
+        }
+        family = format!("{family} {word}");
+        if plain(word) {
+            break;
+        }
     }
+    if family.split(' ').last().is_some_and(|last| last.starts_with('-')) {
+        // Options and nothing they run: the program alone.
+        return command[..program_end.min(command.len())].to_owned();
+    }
+    family
 }
 
 /// How many times a group of commands is asked before the window offers to allow it for good.
@@ -2109,7 +2128,8 @@ impl Atelier {
             .filter(|c| c["count"].as_u64().unwrap_or(0) >= OFTEN_ASKED && c["ignored"] != true)
             .filter(|c| {
                 let (project, family) = (c["project"].as_str().unwrap_or(""), c["family"].as_str().unwrap_or(""));
-                self.has_project(project) && !allowed_by(&self.always_allowed(project), family)
+                // Never offered what could not be allowed.
+                self.has_project(project) && too_wide(family).is_none() && !allowed_by(&self.always_allowed(project), family)
             })
             .cloned().collect();
         often.sort_by_key(|c| std::cmp::Reverse(c["count"].as_u64().unwrap_or(0)));
