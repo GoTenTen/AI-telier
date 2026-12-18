@@ -439,3 +439,59 @@ fn the_real_python_and_blender_run_confined() {
     assert!(model.is_file(), "saved in its folder");
     let _ = fs::remove_dir_all(&top);
 }
+
+/// The aesthetic mode's message with a picture: Claude Code gets the picture and the
+/// words as one message, which its file then holds. One short message to the smallest
+/// model. Started in ATELIER_REAL_FOLDER, which the player already trusted.
+#[test]
+#[ignore = "the real Claude Code, and a very little of the plan"]
+fn a_picture_and_its_words_reach_the_real_claude_together() {
+    use atelier::chat::{Conversation, Item};
+    use atelier::terminal::{Spec, Terminal};
+    let top = std::env::temp_dir().join(format!("atelier-send-{}", random_id()));
+    let atelier = Atelier::new(Paths::under(&top), Options::default());
+    let hex = format!("{}{}{}{}", random_id(), random_id(), random_id(), random_id()).chars().filter(char::is_ascii_hexdigit).chain("0".repeat(32).chars()).take(32).collect::<String>();
+    let id = format!("{}-{}-4{}-8{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32]);
+    let argv = [std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned()).as_str(), "--model", "haiku", "--session-id", &id].map(str::to_owned).to_vec();
+    let spec = Spec { title: "Send".to_owned(), argv, folder: std::env::var("ATELIER_REAL_FOLDER").unwrap().into(), env: Default::default(), kind: "claude".to_owned(),
+                      task: None, model: String::new(), effort: String::new() };
+    atelier::system::forget_parent_session();
+    let terminal = Terminal::start(spec, Arc::new(|| {})).unwrap();
+    let started = Instant::now();
+    while terminal.prompt_box().is_none() {
+        assert!(started.elapsed().as_secs() < 40, "no prompt, and a question about the folder is the player's to answer:\n{}", terminal.screen_text());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    // As big as a real screenshot: it takes Claude Code a moment.
+    let shade = |i: usize| if i % 4 == 3 { 255 } else { (i / 7 % 251) as u8 };
+    let shots: Vec<Vec<u8>> = [1600, 1200].iter().map(|width| atelier::view::png_from_rgba(*width, 900, &(0..width * 900 * 4).map(shade).collect::<Vec<_>>())).collect();
+    let sending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    atelier.send_with_images(&terminal, &shots.iter().map(Vec::as_slice).collect::<Vec<_>>(), "Reply with the single word ok.", sending.clone()).unwrap();
+    let home = std::env::var("USERPROFILE").map(std::path::PathBuf::from).unwrap().join(".claude");
+    let found = || {
+        let file = fs::read_dir(home.join("projects")).ok()?.flatten().map(|f| f.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())?;
+        let mut conversation = Conversation::default();
+        conversation.feed(&fs::read_to_string(&file).ok()?);
+        conversation.items.iter().any(|i| matches!(i, Item::Said(_))).then_some((file, conversation.items))
+    };
+    let started = Instant::now();
+    let answered = loop {
+        if let Some(found) = found() {
+            break Some(found);
+        }
+        if started.elapsed().as_secs() > 90 {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let screen = terminal.screen_text();
+    terminal.close();
+    let _ = fs::remove_dir_all(&top);
+    let (file, items) = answered.unwrap_or_else(|| panic!("no answer:\n{screen}"));
+    println!("[real] {:?} in {:?}", items, started.elapsed());
+    let _ = fs::remove_file(file); // only this test's own conversation
+    let Item::Pictures(pictures) = &items[0] else { panic!("{items:?}") };
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(items[1], Item::Asked("Reply with the single word ok.".to_owned()));
+}

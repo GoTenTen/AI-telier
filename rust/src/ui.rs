@@ -20,6 +20,7 @@ use crate::view;
 mod chat;
 mod insight;
 mod pages;
+mod pictures;
 mod roulette;
 use pages::Library;
 
@@ -459,6 +460,7 @@ pub struct App {
     done_rx: Receiver<Result<(), String>>,
     /// The aesthetic mode's chats, by session.
     chats: chat::Chats,
+    textures: pictures::Textures,
     roulette: roulette::Roulette,
     /// The session the roulette's bar writes to, when it shows one.
     bar_to: Option<String>,
@@ -1225,7 +1227,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -3914,7 +3916,23 @@ impl App {
         self.atelier.terminals().into_iter().find(|t| self.focused.as_deref() == Some(&t.id))
     }
 
+    /// The session a picture goes to: the one the roulette's bar writes to, unless
+    /// the player is in a terminal of their own.
+    fn pictured_terminal(&self) -> Option<Arc<Terminal>> {
+        let focused = self.focused_terminal();
+        if !matches!(self.dialog, Dialog::None) || focused.as_ref().is_some_and(|t| !self.shows_chat(t)) {
+            return focused;
+        }
+        let bar = self.bar_to.as_ref().and_then(|id| self.atelier.terminals().into_iter().find(|t| t.id == *id));
+        bar.or(focused)
+    }
+
+    /// A picture for a session: above the line of its chat, or at its terminal's prompt.
     fn attach_image(&mut self, terminal: &Terminal, raw: &[u8]) {
+        if self.writes_in_chat(terminal) {
+            self.picture_in_chat(terminal, raw);
+            return;
+        }
         if let Err(problem) = self.atelier.attach_image(terminal, raw) {
             self.notice = problem.to_string();
         }
@@ -3925,7 +3943,7 @@ impl App {
         if !view::take_paste() {
             return;
         }
-        if let Some(terminal) = self.focused_terminal() {
+        if let Some(terminal) = self.pictured_terminal() {
             let copied = (self.atelier.clipboard)();
             if let (false, Some(image)) = (copied.text, copied.image) {
                 self.attach_image(&terminal, &image);
@@ -3943,7 +3961,7 @@ impl App {
             return;
         }
         let terminals = self.atelier.terminals();
-        let target = self.focused_terminal().or(if terminals.len() == 1 { terminals.first().cloned() } else { None });
+        let target = self.pictured_terminal().or(if terminals.len() == 1 { terminals.first().cloned() } else { None });
         let Some(terminal) = target else {
             self.notice = "Clique d'abord sur la session qui doit recevoir l'image.".to_owned();
             return;
@@ -4112,9 +4130,11 @@ impl App {
 
     /// What went wrong, in a bubble at the bottom right until it is closed.
     fn notice_bubble(&mut self, ctx: &egui::Context) {
+        // Over the line to write in, not on it: its button to send stays in reach.
+        let line = if self.tab == Tab::Work { self.writing_height() } else { 0.0 };
         egui::Area::new(egui::Id::new("notice"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - line))
             .show(ctx, |ui| {
                 egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, BAD.gamma_multiply(0.6))).corner_radius(10)
                     .inner_margin(egui::Margin { left: 12, right: 8, top: 10, bottom: 10 })
