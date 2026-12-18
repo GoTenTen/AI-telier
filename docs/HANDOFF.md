@@ -396,6 +396,11 @@ Paramètres.
 - En mode esthétique, une seule barre d'écriture en bas (`bar_to`). Avec un
   agent au milieu elle écrit à son chef ; « À : » permet de lui écrire
   directement, et le bord de la barre devient arc-en-ciel.
+- Côte à côte : le bouton en haut à droite de la carte du milieu garde une
+  deuxième session à côté (`aside`), vraie elle aussi ; les autres tournent
+  toujours à la première place. Le bord entre les deux se glisse. La barre
+  écrit à la carte entourée, la dernière cliquée (jamais Blender). Rien
+  n'est gardé d'un démarrage à l'autre. `ATELIER_PROBE_ASIDE=1` pour le voir.
 - Images (`ui/pictures.rs`) : collées ou déposées dans un chat, elles
   attendent en vignettes au-dessus de la ligne et partent avec le message
   (`send_with_images` laisse à Claude Code le temps de les joindre, vérifié

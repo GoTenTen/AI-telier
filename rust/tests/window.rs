@@ -3445,3 +3445,162 @@ fn a_picture_in_the_roulettes_bar_goes_where_the_message_goes() {
     assert!(!chief.screen_text().replace('\n', "").contains("screen-1.png"));
     atelier.shutdown();
 }
+
+/// As a roulette, a second session can be kept beside the one in the middle,
+/// while the others still turn.
+#[test]
+fn two_sessions_stay_side_by_side_in_the_roulette() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    atelier.change_setting("layout", "roulette").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    let all: Vec<_> = (0..4).map(|_| atelier.open_free_session("shell").unwrap()).collect();
+    let id = |at: usize| all[at].id.clone();
+    let names = |w: &Harness<'_, App>| w.state().pane_places().into_iter().map(|(pane, _)| match pane {
+        atelier::ui::Pane::Terminal(id) => id,
+        other => format!("{other:?}"),
+    }).collect::<Vec<_>>();
+    turned(&mut window);
+    assert_eq!(names(&window), [id(0)]);
+
+    // Chosen from the button of the middle card.
+    let beside = |window: &mut Harness<'_, App>, at: usize| {
+        click(window, "Côte à côte");
+        let list: Vec<String> = all.iter().map(|t| format!("Mettre à côté : {}", t.spec.title)).collect();
+        click(window, &list[at]);
+        turned(window);
+    };
+    beside(&mut window, 2);
+    assert_eq!(names(&window), [id(0), id(2)]);
+    let places = |w: &Harness<'_, App>| { let p = w.state().pane_places(); (p[0].1, p[1].1) };
+    let (first, second) = places(&window);
+    assert!(first.right() < second.left() && (first.width() - second.width()).abs() < 1.0, "half each: {first:?} {second:?}");
+    assert_eq!(window.query_all_by_label_contains("Aller à ").count(), 3, "the one beside is out of the row");
+
+    // The others turn; the one beside stays, and both are real.
+    click(&mut window, "Session suivante");
+    turned(&mut window);
+    assert_eq!(names(&window), [id(1), id(2)]);
+    click(&mut window, "Session suivante");
+    turned(&mut window);
+    assert_eq!(names(&window), [id(3), id(2)], "past the one beside");
+    for (place, at, said) in [(second, 2, "echo a-droite"), (first, 3, "echo a-gauche")] {
+        tap(&mut window, place.center());
+        window.event(egui::Event::Text(said.to_owned()));
+        frames(&mut window);
+        wait_until(&mut window, said, || all[at].screen_text().contains(&said[5..]));
+    }
+    assert!(!all[2].screen_text().contains("a-gauche") && !all[3].screen_text().contains("a-droite"));
+
+    // The edge between them moves, and never hides one.
+    let gap = egui::pos2((first.right() + second.left()) / 2.0, first.center().y);
+    drag_holding(&mut window, gap, gap + egui::vec2(120.0, 0.0), egui::Modifiers::NONE);
+    let (wider, narrower) = places(&window);
+    assert!((wider.width() - first.width() - 120.0).abs() < 2.0 && narrower.width() < second.width(), "{wider:?} {narrower:?}");
+    let gap = egui::pos2((wider.right() + narrower.left()) / 2.0, first.center().y);
+    drag_holding(&mut window, gap, gap + egui::vec2(2000.0, 0.0), egui::Modifiers::NONE);
+    assert!(places(&window).1.width() > 300.0);
+
+    // Swapped, shown from the list, replaced.
+    click(&mut window, "Côte à côte");
+    click(&mut window, "Échanger les deux places");
+    turned(&mut window);
+    assert_eq!(names(&window), [id(2), id(3)]);
+    window.state_mut().show_terminal(&id(3));
+    turned(&mut window);
+    assert_eq!(names(&window), [id(2), id(3)], "already there: nothing turns");
+    beside(&mut window, 0);
+    assert_eq!(names(&window), [id(2), id(0)]);
+
+    // Closed, the other is alone again; taken off, it goes back to the row.
+    atelier.close_terminal(&id(0));
+    turned(&mut window);
+    assert_eq!(names(&window), [id(2)]);
+    beside(&mut window, 1);
+    click(&mut window, "Ne plus mettre à côté");
+    turned(&mut window);
+    assert_eq!(names(&window), [id(2)]);
+    assert!(all[1].alive(), "nothing is closed");
+    beside(&mut window, 1);
+    atelier.close_terminal(&id(2));
+    atelier.close_terminal(&id(3));
+    turned(&mut window);
+    assert_eq!(names(&window), [id(1)], "the last one takes the middle");
+    assert!(window.query_by_label("Côte à côte").is_none(), "alone, nothing to put beside");
+    atelier.shutdown();
+}
+
+/// Two chats side by side, one bar: it writes to the one the player works in.
+#[test]
+fn the_bar_writes_to_the_session_worked_in_of_two() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    frames(&mut window);
+    let (left, right) = (atelier.open_free_session("claude").unwrap(), atelier.open_free_session("claude").unwrap());
+    wait_until(&mut window, "their input lines", || left.prompt_box().is_some() && right.prompt_box().is_some());
+    turned(&mut window);
+    click(&mut window, "Côte à côte");
+    click(&mut window, &format!("Mettre à côté : {}", right.spec.title));
+    turned(&mut window);
+    assert_eq!(window.query_all_by_label("Message à Claude").count(), 1, "one bar for both");
+    let places = window.state().pane_places();
+    let says = |window: &mut Harness<'_, App>, words: &str| {
+        let field = window.get_by_label("Message à Claude");
+        field.focus();
+        field.type_text(words);
+        window.key_press(egui::Key::Enter);
+        frames(window);
+    };
+    tap(&mut window, places[1].1.center());
+    assert!(window.query_by_label(&format!("Destinataire : {}", right.spec.title)).is_some());
+    says(&mut window, "pour-la-droite");
+    wait_until(&mut window, "the right one has it", || right.screen_text().contains("pour-la-droite"));
+    tap(&mut window, places[0].1.center());
+    says(&mut window, "pour-la-gauche");
+    wait_until(&mut window, "the left one has it", || left.screen_text().contains("pour-la-gauche"));
+    assert!(!left.screen_text().contains("pour-la-droite") && !right.screen_text().contains("pour-la-gauche"));
+    assert_eq!(window.state().pane_places().len(), 2, "both still there");
+    atelier.shutdown();
+}
+
+/// A chat and Blender's scene, side by side: both live, and the bar stays the chat's.
+#[test]
+fn a_chat_and_blender_stay_side_by_side() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        world.atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let chat = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chat.prompt_box().is_some());
+    world.atelier.show_blender().unwrap();
+    wait_for(&mut window, "Blender in the row", |w| w.query_by_label("Aller à Blender").is_some());
+    click(&mut window, "Côte à côte");
+    click(&mut window, "Mettre à côté : Blender");
+    wait_for(&mut window, "the scene", |w| w.query_by_label_contains("Vue de Blender, image ").is_some());
+    let places = window.state().pane_places();
+    assert_eq!(places[1].0, atelier::ui::Pane::Blender);
+    tap(&mut window, places[1].1.center());
+    assert!(window.query_by_label_contains("(chef)").is_none(), "turning the scene does not change who is written to");
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("plus-haut");
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the chat has it", || chat.screen_text().contains("plus-haut"));
+    assert_eq!(window.state().pane_places().len(), 2);
+    // The other way round, the chat is still the one written to.
+    click(&mut window, "Côte à côte");
+    click(&mut window, "Échanger les deux places");
+    turned(&mut window);
+    assert_eq!(window.state().pane_places()[0].0, atelier::ui::Pane::Blender);
+    assert!(window.query_by_label("Message à Claude").is_some());
+    world.atelier.shutdown();
+}
