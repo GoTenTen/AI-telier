@@ -409,6 +409,18 @@ Paramètres.
   finit, puis parler aux programmes par une vraie liaison (SDK de Claude,
   `agy acp`) plutôt que par le terminal.
 
+## À faire, demandé par le joueur (pas encore commencé)
+
+1. **Ajouter Codex** (l'IA de code d'OpenAI), noté le 2026-12-17 : un
+   troisième programme à côté de Claude Code et d'Antigravity. À prévoir :
+   compte et connexion, sessions libres et tâches, outils de l'Atelier
+   (MCP), consommation, choix du modèle, mode esthétique (lire ses
+   conversations), logo dans la roulette. Le joueur
+   aura ChatGPT Plus et voit surtout : se connecter à Codex et y accéder
+   dans un terminal. À commencer par là. Reste à demander : son accord pour
+   installer le programme en ligne de commande, et si Codex peut être chef
+   d'orchestre ou seulement agent.
+
 ## Idées pour la suite (non commencées)
 
 1. Raccourcis clavier / palette de commandes : aller plus vite sans souris.
