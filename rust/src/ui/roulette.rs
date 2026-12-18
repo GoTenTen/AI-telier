@@ -20,6 +20,9 @@ const HEAD: f32 = 40.0;
 const MEDALS: f32 = 78.0;
 const MEDAL_STEP: f32 = 74.0;
 const BAR_WIDTH: f32 = 780.0;
+/// Between two cards side by side, and the narrowest one gets when there is room.
+const GAP: f32 = 12.0;
+const SIDE_MIN: f32 = 320.0;
 /// The last things said shown in a session behind.
 const PREVIEW_ITEMS: usize = 10;
 /// How often the conversation of a session behind is read again, in seconds.
@@ -35,16 +38,27 @@ pub(super) struct Roulette {
     offset: f32,
     /// The player writes to the agent in the middle rather than to its chief.
     direct: bool,
-    /// How tall the bar to write in was drawn last time.
+    /// Whether a bar to write in was drawn last time, and how tall.
+    bar_drawn: bool,
     bar: f32,
     /// The whole middle card, as the tests see it.
     middle: Option<Rect>,
+    /// A session kept beside the middle one while the others turn, and its card.
+    aside: Option<Pane>,
+    aside_card: Option<Rect>,
+    /// The player works in the one beside: the bar writes there.
+    on_aside: bool,
+    /// The middle one's share of the width, when there are two.
+    share: f32,
+    /// A probe's session to put beside, by its place.
+    probe_aside: Option<usize>,
 }
 
 impl Roulette {
     /// The first session in the middle; a probe can ask for another: ATELIER_PROBE_MIDDLE=2.
     pub(super) fn starting() -> Self {
-        Self { index: std::env::var("ATELIER_PROBE_MIDDLE").ok().and_then(|at| at.parse().ok()).unwrap_or(0), ..Default::default() }
+        let asked = |name: &str| std::env::var(name).ok().and_then(|at| at.parse().ok());
+        Self { index: asked("ATELIER_PROBE_MIDDLE").unwrap_or(0), probe_aside: asked("ATELIER_PROBE_ASIDE"), share: 0.5, ..Default::default() }
     }
 }
 
@@ -82,6 +96,14 @@ fn between(table: &[f32; 4], far: f32) -> f32 {
 fn middle_place(stage: Rect) -> Rect {
     let width = (stage.width() * 0.5).max(MIDDLE_MIN.min(stage.width() * 0.86));
     Rect::from_center_size(stage.center(), vec2(width, stage.height()))
+}
+
+/// Two cards side by side in the stage, the first with its share of the width.
+fn side_by_side(stage: Rect, share: f32) -> (Rect, Rect) {
+    let room = (stage.width() - GAP).max(2.0);
+    let least = SIDE_MIN.min(room / 2.0);
+    let first = (room * share).clamp(least, room - least);
+    (stage.with_max_x(stage.left() + first), stage.with_min_x(stage.left() + first + GAP))
 }
 
 /// What carries a card drawn in the middle to its place, `distance` away.
@@ -227,6 +249,26 @@ impl App {
         Some((self.roulette.at.clone()?, self.roulette.middle?))
     }
 
+    /// The card beside it, when there is one.
+    pub(super) fn aside_card(&self) -> Option<(Pane, Rect)> {
+        Some((self.roulette.aside.clone()?, self.roulette.aside_card?))
+    }
+
+    /// The player goes to one of the two cards side by side.
+    fn work_in(&mut self, pane: &Pane, on_aside: bool) {
+        if self.roulette.on_aside != on_aside {
+            self.roulette.on_aside = on_aside;
+            self.roulette.direct = false;
+        }
+        self.focused = None;
+        if let Pane::Terminal(id) = pane {
+            self.focused = Some(id.clone());
+            if let Some(terminal) = self.atelier.terminals().iter().find(|t| t.id == *id) {
+                terminal.acknowledge();
+            }
+        }
+    }
+
     /// Brings a session to the middle, sliding.
     fn turn_to(&mut self, faces: &[Face], index: usize) {
         let Some(face) = faces.get(index) else { return };
@@ -236,13 +278,7 @@ impl App {
         }
         self.roulette.at = Some(face.pane.clone());
         self.roulette.index = index;
-        self.focused = None;
-        if let Pane::Terminal(id) = &face.pane {
-            self.focused = Some(id.clone());
-            if let Some(terminal) = self.atelier.terminals().iter().find(|t| t.id == *id) {
-                terminal.acknowledge();
-            }
-        }
+        self.work_in(&face.pane, false);
     }
 
     /// One further, or one back.
@@ -295,7 +331,19 @@ impl App {
 
     /// The whole work area as a roulette.
     pub(super) fn show_roulette(&mut self, ui: &mut egui::Ui, open: &Open) {
-        let faces = self.faces(open);
+        let mut faces = self.faces(open);
+        if let Some(at) = self.roulette.probe_aside
+            && let Some(face) = faces.get(at) {
+            self.roulette.aside = Some(face.pane.clone());
+            self.roulette.probe_aside = None;
+        }
+        // The one kept beside is out of the row; gone, or alone, there is no one beside.
+        let beside = self.roulette.aside.as_ref().and_then(|aside| faces.iter().position(|f| f.pane == *aside)).filter(|_| faces.len() > 1);
+        let aside = beside.map(|at| faces.remove(at));
+        if aside.is_none() {
+            (self.roulette.aside, self.roulette.aside_card, self.roulette.on_aside) = (None, None, false);
+        }
+        let aside = aside.as_ref();
         let count = faces.len();
         // Follow the session in the middle wherever it is now; if it closed, the next one takes its place.
         let known = self.roulette.at.as_ref().and_then(|at| faces.iter().position(|f| f.pane == *at));
@@ -312,6 +360,8 @@ impl App {
             let wanted = if let Some(id) = wanted.strip_prefix("t-") { Pane::Terminal(id.to_owned()) } else { Pane::Agent(wanted[2..].to_owned()) };
             if let Some(index) = faces.iter().position(|f| f.pane == wanted) {
                 self.turn_to(&faces, index);
+            } else if aside.is_some_and(|f| f.pane == wanted) {
+                self.work_in(&wanted, true);
             }
         }
 
@@ -319,9 +369,15 @@ impl App {
         ui.allocate_rect(whole, Sense::hover());
         ui.painter().rect_filled(whole.expand(8.0), 0.0, theme::DEEP());
         let medals = if count > 1 && whole.height() > 420.0 { MEDALS } else { 0.0 };
-        self.turning(ui, &faces, open, Rect::from_min_max(pos2(whole.left(), whole.bottom() - self.roulette.bar - medals), whole.right_bottom() - vec2(0.0, self.roulette.bar)));
-        let to = self.writes_to(&faces, open);
+        self.turning(ui, &faces, Rect::from_min_max(pos2(whole.left(), whole.bottom() - self.roulette.bar - medals), whole.right_bottom() - vec2(0.0, self.roulette.bar)));
+        // Blender is looked at, not written to: beside it, the bar is for the other.
+        let here = match aside {
+            Some(aside) if aside.pane != Pane::Blender && (self.roulette.on_aside || faces[self.roulette.index].pane == Pane::Blender) => aside,
+            _ => &faces[self.roulette.index],
+        };
+        let to = self.writes_to(here, open);
         self.bar_to = to.as_ref().map(|t| t.id.clone());
+        self.roulette.bar_drawn = to.is_some();
         let bar = if to.is_some() { self.roulette.bar.clamp(84.0, whole.height() * 0.5) } else { 0.0 };
         let row = Rect::from_min_max(pos2(whole.left(), whole.bottom() - bar - medals), pos2(whole.right(), whole.bottom() - bar));
         let stage = whole.with_max_y(row.top() - 6.0);
@@ -335,11 +391,19 @@ impl App {
             ui.ctx().request_repaint();
         }
         let (index, offset) = (self.roulette.index, self.roulette.offset);
-        let middle = middle_place(stage);
+        let (stage, second) = match aside {
+            Some(_) => {
+                let (first, second) = side_by_side(stage, self.roulette.share);
+                (first, Some(second))
+            }
+            None => (stage, None),
+        };
+        let middle = if second.is_some() { stage } else { middle_place(stage) };
         self.roulette.middle = Some(middle);
 
         // The furthest first: each covers those behind it.
-        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index).map(|at| (at, distance(at, index, offset, count)))
+        // Side by side, the two cards take all the room: the others are only medallions.
+        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index && second.is_none()).map(|at| (at, distance(at, index, offset, count)))
             .filter(|(_, far)| far.abs() < 2.95 && seen(*far, count) > 0.01).collect();
         behind.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         let mut chosen = None;
@@ -348,17 +412,32 @@ impl App {
                 chosen = Some(at);
             }
         }
-        self.middle(ui, &faces[index], open, (middle, stage), -offset);
+        let others: Vec<&Face> = faces.iter().enumerate().filter(|(at, _)| *at != index).map(|(_, face)| face).collect();
+        self.middle(ui, &faces[index], open, (middle, stage), -offset, (&others, aside));
+        if let (Some(aside), Some(second)) = (aside, second) {
+            self.roulette.aside_card = Some(second);
+            self.card(ui, aside, open, second, "aside", HEAD);
+            self.part(ui, (middle, second), here, &faces[index], aside);
+        }
+        let shown = |id: &str| [Some(&faces[index]), aside].into_iter().flatten().any(|f| f.pane == Pane::Terminal(id.to_owned()));
         if let Some(to) = &to
-            && faces[index].pane != Pane::Terminal(to.id.clone()) {
+            && !shown(&to.id) {
             // Dictated in the bar for another session: the bubble shows over the middle all the same.
             self.voice_bubble(ui, to, middle);
         }
-        for (by, label, x) in [(-1, "Session précédente", stage.left() + 22.0), (1, "Session suivante", stage.right() - 22.0)] {
+        // Side by side, the arrows go at both ends of the medallions.
+        let (arrows, y) = match second {
+            Some(_) => {
+                let out = ((count as f32 + 1.0) * MEDAL_STEP / 2.0 + 24.0).min(row.width() / 2.0 - 22.0);
+                (vec2(row.center().x - out, row.center().x + out), row.top() + 38.0)
+            }
+            None => (vec2(stage.left() + 22.0, stage.right() - 22.0), stage.center().y),
+        };
+        for (by, label, x) in [(-1, "Session précédente", arrows.x), (1, "Session suivante", arrows.y)] {
             // Two sessions do not go round; one has nowhere to go.
             let wanted = index as i32 + by;
-            let goes = count > 2 || (wanted >= 0 && wanted < count as i32);
-            if goes && arrow(ui, pos2(x, stage.center().y), by, label) {
+            let goes = (count > 2 || (wanted >= 0 && wanted < count as i32)) && (second.is_none() || medals > 0.0);
+            if goes && arrow(ui, pos2(x, y), by, label) {
                 chosen = Some(wanted.rem_euclid(count as i32) as usize);
             }
         }
@@ -368,7 +447,9 @@ impl App {
         if let Some(to) = to {
             let width = BAR_WIDTH.min(whole.width());
             let place = Rect::from_min_size(pos2(whole.center().x - width / 2.0, whole.bottom() - bar + 2.0), vec2(width, whole.height()));
-            if let Some(at) = self.bar(ui, &faces, &to, place) {
+            let every: Vec<&Face> = faces.iter().chain(aside).collect();
+            if let Some(went) = self.bar(ui, &every, here, &to, place)
+                && let Some(at) = faces.iter().position(|f| f.pane == went) {
                 chosen = Some(at);
             }
         }
@@ -379,12 +460,11 @@ impl App {
     }
 
     /// Who the bar writes to: the chief, for an agent who answers to it; else
-    /// the session in the middle. None when that one shows its own line.
-    fn writes_to(&self, faces: &[Face], open: &Open) -> Option<Arc<Terminal>> {
+    /// the session the player works in. None when that one shows its own line.
+    fn writes_to(&self, face: &Face, open: &Open) -> Option<Arc<Terminal>> {
         if self.state["settings"]["aesthetic"] != "on" {
             return None;
         }
-        let face = &faces[self.roulette.index];
         let itself = || open.terminal(&face.pane).filter(|t| t.alive() && self.shows_chat(t)).cloned();
         if face.led && !(self.roulette.direct && itself().is_some()) {
             return self.atelier.chief().or_else(itself);
@@ -394,12 +474,11 @@ impl App {
 
     /// The keys and the wheel that turn it: Ctrl+Tab anywhere, the arrows
     /// alone when nothing is being written, the wheel over the medallions.
-    fn turning(&mut self, ui: &mut egui::Ui, faces: &[Face], open: &Open, row: Rect) {
+    fn turning(&mut self, ui: &mut egui::Ui, faces: &[Face], row: Rect) {
         if !matches!(self.dialog, Dialog::None) || faces.len() < 2 {
             return;
         }
-        let drawn = self.writes_to(faces, open).is_some();
-        let idle = drawn && ui.memory(|m| m.focused().is_none());
+        let idle = self.roulette.bar_drawn && ui.memory(|m| m.focused().is_none());
         let over = ui.rect_contains_pointer(row);
         let by = ui.input_mut(|i| {
             // Shift first: without it, the other would take both.
@@ -439,7 +518,7 @@ impl App {
         let mut painter = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage).intersect(middle));
         painter.multiply_opacity(seen);
         painter.rect_filled(middle, 12.0, theme::PANEL());
-        head(&painter, middle, face, far > 0.0);
+        head(&painter, middle, face, far > 0.0, 0.0);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
         let inside = painter.with_clip_rect(painter.clip_rect().intersect(body.expand2(vec2(4.0, 11.0))));
         if let Some(terminal) = open.terminal(&face.pane) {
@@ -474,18 +553,134 @@ impl App {
 
     /// The session in the middle, the real one. While it slides there, only its
     /// picture moves: its size stays, for the program behind to be left alone.
-    fn middle(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, (middle, stage): (Rect, Rect), far: f32) {
+    fn middle(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, (middle, stage): (Rect, Rect), far: f32, (others, aside): (&[&Face], Option<&Face>)) {
         let layer = ui.layer_id();
         let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+        let tools = if others.is_empty() && aside.is_none() { 0.0 } else { HEAD };
+        self.card(ui, face, open, middle, "middle", tools);
+        if tools > 0.0 {
+            self.beside_menu(ui, face, middle, others, aside);
+        }
+        if far != 0.0 {
+            let carry = carried(middle, stage, far);
+            ui.ctx().graphics_mut(|g| {
+                let list = g.entry(layer);
+                let end = list.next_idx();
+                list.transform_range(start, end, carry);
+            });
+        }
+    }
+
+    /// The button at the right of the middle card's head: which session to keep beside it.
+    fn beside_menu(&mut self, ui: &mut egui::Ui, face: &Face, card: Rect, others: &[&Face], aside: Option<&Face>) {
+        let place = corner(card);
+        let hovered = ui.rect_contains_pointer(place);
+        if hovered {
+            ui.painter().rect_filled(place, 6.0, theme::HOVER());
+        }
+        // Two cards side by side, the second one full while there is one.
+        let ink = if hovered || aside.is_some() { theme::STRONG() } else { theme::WEAK() };
+        for (side, full) in [(-1.0, false), (1.0, aside.is_some())] {
+            let half = Rect::from_center_size(place.center() + vec2(side * 4.5, 0.0), vec2(7.0, 13.0));
+            ui.painter().rect(half, 1.5, if full { ink } else { Color32::TRANSPARENT }, Stroke::new(1.3, ink), egui::StrokeKind::Middle);
+        }
+        let mut chosen = None;
+        ui.scope_builder(egui::UiBuilder::new().id_salt("beside").max_rect(place), |ui| {
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+            ui.style_mut().visuals.button_frame = false;
+            let menu = ui.centered_and_justified(|ui| ui.menu_button(RichText::new(" "), |ui| {
+                ui.style_mut().visuals.button_frame = true;
+                ui.spacing_mut().button_padding = vec2(6.0, 3.0);
+                if let Some(aside) = aside {
+                    if ui.button("Échanger les deux places").clicked() {
+                        self.roulette.at = Some(aside.pane.clone());
+                        self.roulette.offset = 0.0;
+                        self.roulette.on_aside = false;
+                        chosen = Some(Some(face.pane.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Revenir à une seule").clicked() {
+                        chosen = Some(None);
+                        ui.close();
+                    }
+                    if !others.is_empty() {
+                        ui.separator();
+                    }
+                }
+                if !others.is_empty() {
+                    ui.label(RichText::new("Mettre à côté").small().color(theme::WEAK()));
+                }
+                for other in others {
+                    let (name, _) = elide_plain(&other.name, 40);
+                    let button = ui.button(name);
+                    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Mettre à côté : {}", other.name)));
+                    if button.clicked() {
+                        chosen = Some(Some(other.pane.clone()));
+                        ui.close();
+                    }
+                }
+            })).inner;
+            menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Côte à côte"));
+            menu.response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Deux fenêtres côte à côte");
+        });
+        if let Some(chosen) = chosen {
+            self.roulette.aside = chosen;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// What the two cards side by side have between and around them: the edge to drag,
+    /// the cross to go back to one, and which of the two the player works in.
+    fn part(&mut self, ui: &mut egui::Ui, (first, second): (Rect, Rect), here: &Face, middle: &Face, aside: &Face) {
+        let cross = corner(second);
+        let response = ui.interact(cross, egui::Id::new("aside-close"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Ne plus mettre à côté"));
+        if response.hovered() {
+            ui.painter().rect_filled(cross, 6.0, theme::HOVER());
+        }
+        for way in [vec2(4.5, 4.5), vec2(4.5, -4.5)] {
+            ui.painter().line_segment([cross.center() - way, cross.center() + way], Stroke::new(1.4, theme::TEXT()));
+        }
+        // It goes back behind; nothing is closed.
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Revenir à une seule fenêtre (rien n'est fermé)").clicked() {
+            self.roulette.aside = None;
+            ui.ctx().request_repaint();
+        }
+
+        let gap = Rect::from_min_max(pos2(first.right(), first.top()), pos2(second.left(), second.bottom()));
+        let edge = ui.interact(gap, egui::Id::new("roulette-split"), Sense::drag());
+        edge.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ResizeHandle, true, "Largeur des deux fenêtres"));
+        if edge.hovered() || edge.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ui.painter().vline(gap.center().x, gap.y_range().shrink(12.0), Stroke::new(2.0, theme::ACCENT()));
+        }
+        if edge.dragged() && let Some(pointer) = ui.ctx().pointer_interact_pos() {
+            let room = (second.right() - first.left() - GAP).max(1.0);
+            self.roulette.share = ((pointer.x - GAP / 2.0 - first.left()) / room).clamp(0.1, 0.9);
+        }
+
+        let lit = if here.pane == aside.pane { second } else { first };
+        ui.painter().rect_stroke(lit, 12.0, Stroke::new(1.5, if here.asking { WAIT } else { theme::ACCENT() }), egui::StrokeKind::Inside);
+        if ui.input(|i| i.pointer.any_pressed()) {
+            if ui.rect_contains_pointer(second) && aside.pane != Pane::Blender {
+                self.work_in(&aside.pane, true);
+            } else if ui.rect_contains_pointer(first) && middle.pane != Pane::Blender {
+                self.work_in(&middle.pane, false);
+            }
+        }
+    }
+
+    /// A real session in its card. `tools` is the room kept at the right of its head.
+    fn card(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, card: Rect, salt: &str, tools: f32) {
         // Nothing behind answers through it.
-        ui.interact(middle, egui::Id::new("roulette-middle"), Sense::click_and_drag());
-        ui.painter().rect_filled(middle, 12.0, theme::PANEL());
-        head(ui.painter(), middle, face, false);
-        let title = Rect::from_min_size(middle.min, vec2(middle.width(), HEAD));
-        ui.interact(title, egui::Id::new("roulette-title"), Sense::hover())
+        ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
+        ui.painter().rect_filled(card, 12.0, theme::PANEL());
+        head(ui.painter(), card, face, false, tools);
+        let title = Rect::from_min_size(card.min, vec2(card.width(), HEAD));
+        ui.interact(title, egui::Id::new(("roulette-title", salt)), Sense::hover())
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &face.name));
-        let body = Rect::from_min_max(pos2(middle.left() + 8.0, middle.top() + HEAD + 6.0), middle.max - vec2(8.0, 8.0));
-        ui.scope_builder(egui::UiBuilder::new().id_salt(("middle", format!("{:?}", face.pane))).max_rect(body), |ui| {
+        let body = Rect::from_min_max(pos2(card.left() + 8.0, card.top() + HEAD + 6.0), card.max - vec2(8.0, 8.0));
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("card", format!("{:?}", face.pane))).max_rect(body), |ui| {
             if let Some(terminal) = open.terminal(&face.pane) {
                 self.terminal_panel(ui, terminal);
             } else if let Some(agent) = open.agent(&face.pane) {
@@ -495,15 +690,7 @@ impl App {
             }
         });
         let edge = if face.asking { WAIT } else { theme::HELD() };
-        ui.painter().rect_stroke(middle, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-        if far != 0.0 {
-            let carry = carried(middle, stage, far);
-            ui.ctx().graphics_mut(|g| {
-                let list = g.entry(layer);
-                let end = list.next_idx();
-                list.transform_range(start, end, carry);
-            });
-        }
+        ui.painter().rect_stroke(card, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     }
 
     /// The row of medallions: each session's logo and its state, the one in the
@@ -542,10 +729,9 @@ impl App {
     /// The bar to write in, under it all: the line, then the + for images, who
     /// it goes to, the model, the microphone and the button to send. Once sent,
     /// the session it went to, to bring to the middle and see the answer come.
-    fn bar(&mut self, ui: &mut egui::Ui, faces: &[Face], to: &Arc<Terminal>, place: Rect) -> Option<usize> {
-        let here = &faces[self.roulette.index];
+    fn bar(&mut self, ui: &mut egui::Ui, faces: &[&Face], here: &Face, to: &Arc<Terminal>, place: Rect) -> Option<Pane> {
         let target = faces.iter().position(|f| f.pane == Pane::Terminal(to.id.clone()))?;
-        let (own, led, name) = (target == self.roulette.index, faces[target].led, faces[target].name.clone());
+        let (own, led, name) = (faces[target].pane == here.pane, faces[target].led, faces[target].name.clone());
         let aim = if own { name.clone() } else { format!("{name} (chef)") };
         let chief = self.atelier.chief();
         // An agent shown as a chat can be written to directly, from its card.
@@ -603,13 +789,19 @@ impl App {
             return None;
         }
         self.send_draft(to);
-        (!own).then_some(target)
+        (!own).then(|| faces[target].pane.clone())
     }
+}
+
+/// The place of the button at the right of a card's head.
+fn corner(card: Rect) -> Rect {
+    Rect::from_center_size(pos2(card.right() - HEAD / 2.0 - 2.0, card.top() + HEAD / 2.0), vec2(26.0, 26.0))
 }
 
 /// A card's head: logo, name and model on one side, what it is doing on the
 /// other. Turned round on the right, where the left side is hidden.
-fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool) {
+/// `tools` is the room kept at its far end for a button.
+fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f32) {
     let y = card.top() + HEAD / 2.0;
     let (start, end, way) = if turned { (card.right(), card.left(), -1.0) } else { (card.left(), card.right(), 1.0) };
     let (near, far) = if turned { (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER) } else { (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER) };
@@ -621,7 +813,7 @@ fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool) {
         painter.text(pos2(x + way * 10.0, y), near, &face.model, FontId::proportional(12.0), theme::WEAK());
     }
     if !face.state.is_empty() {
-        let state = painter.text(pos2(end - way * 16.0, y), far, &face.state, FontId::proportional(12.5), face.colour);
+        let state = painter.text(pos2(end - way * 16.0_f32.max(tools), y), far, &face.state, FontId::proportional(12.5), face.colour);
         let x = if turned { state.right() } else { state.left() };
         painter.extend(face.mark.shapes(pos2(x - way * 11.0, y), 4.5, face.colour));
     }
@@ -728,6 +920,19 @@ mod tests {
         }
         assert!(seen(2.49, 5) < 0.1, "gone by the time it changes ends");
         assert_eq!(seen(3.0, 9), 0.0);
+    }
+
+    #[test]
+    fn two_cards_share_the_stage_and_neither_vanishes() {
+        let stage = Rect::from_min_size(pos2(250.0, 10.0), vec2(1112.0, 600.0));
+        for share in [0.0, 0.5, 0.7, 1.0] {
+            let (first, second) = side_by_side(stage, share);
+            assert_eq!((first.left(), second.right()), (stage.left(), stage.right()));
+            assert!((second.left() - first.right() - GAP).abs() < 0.01);
+            assert!(first.width() >= SIDE_MIN && second.width() >= SIDE_MIN, "{share}: {first:?} {second:?}");
+        }
+        let (first, second) = side_by_side(stage.with_max_x(650.0), 0.9);
+        assert!((first.width() - second.width()).abs() < 0.01, "no room to choose: half each");
     }
 
     #[test]

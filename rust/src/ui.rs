@@ -2814,10 +2814,10 @@ impl App {
         }.unwrap_or_default()
     }
 
-    /// Where each session on show sits, as the tests see it: as a roulette, only the middle one.
+    /// Where each session on show sits, as the tests see it: as a roulette, only the middle one and the one beside it.
     pub fn pane_places(&self) -> Vec<(Pane, egui::Rect)> {
         if self.shows_roulette() {
-            return self.middle_card().into_iter().collect();
+            return self.middle_card().into_iter().chain(self.aside_card()).collect();
         }
         self.tree.active_tiles().into_iter().filter_map(|tile| {
             Some((self.tree.tiles.get_pane(&tile)?.clone(), self.tree.tiles.rect(tile)?))
