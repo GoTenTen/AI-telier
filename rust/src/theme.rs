@@ -15,15 +15,27 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
+/// `amount` of the way from a colour to another, as the eye sees them (sRGB):
+/// a little of a bright one stays a little.
+pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Color32::from_rgb(blend(from.r(), to.r()), blend(from.g(), to.g()), blend(from.b(), to.b()))
+}
+
 /// One colour, in the dark theme and in the light one. The light one is soft:
 /// warm greys, never a white that dazzles.
 macro_rules! colour {
     ($(#[$doc:meta])* $name:ident, $dark:expr, $light:expr) => {
+        colour!($(#[$doc])* $name, $dark, $light, 0.0);
+    };
+    // With a share of the main colour in it.
+    ($(#[$doc:meta])* $name:ident, $dark:expr, $light:expr, $share:expr) => {
         $(#[$doc])*
         #[allow(non_snake_case)]
         pub fn $name() -> Color32 {
             let (r, g, b) = if is_light() { $light } else { $dark };
-            Color32::from_rgb(r, g, b)
+            let own = Color32::from_rgb(r, g, b);
+            if $share > 0.0 { mix(own, ACCENT(), $share) } else { own }
         }
     };
 }
@@ -31,13 +43,13 @@ macro_rules! colour {
 colour!(/// Backgrounds, from the deepest to the nearest.
         DEEP, (15, 14, 13), (200, 197, 192));
 colour!(PANEL, (22, 20, 19), (214, 211, 206));
-colour!(SIDE, (18, 17, 16), (206, 203, 197));
+colour!(SIDE, (18, 17, 16), (206, 203, 197), 0.05);
 colour!(CARD, (29, 27, 25), (223, 220, 214));
-colour!(EDGE, (46, 42, 39), (188, 184, 177));
+colour!(EDGE, (46, 42, 39), (188, 184, 177), 0.12);
 colour!(/// What can be clicked, at rest, under the pointer, held.
-        IDLE, (38, 35, 32), (202, 198, 191));
-colour!(HOVER, (50, 46, 42), (192, 188, 180));
-colour!(HELD, (62, 56, 51), (180, 175, 167));
+        IDLE, (38, 35, 32), (202, 198, 191), 0.07);
+colour!(HOVER, (50, 46, 42), (192, 188, 180), 0.11);
+colour!(HELD, (62, 56, 51), (180, 175, 167), 0.15);
 type Rgb = (u8, u8, u8);
 
 /// A main colour and its family, in the dark theme and in the light one:
@@ -154,6 +166,13 @@ pub mod icon {
     pub const SEARCH: char = '\u{E721}';
     pub const SUN: char = '\u{E706}';
     pub const MOON: char = '\u{E708}';
+    pub const HISTORY: char = '\u{E81C}';
+    pub const DOCUMENT: char = '\u{E8A5}';
+    pub const CHART: char = '\u{E9D2}';
+    pub const NETWORK: char = '\u{E968}';
+    pub const PICTURE: char = '\u{E8B9}';
+    pub const VIDEO: char = '\u{E714}';
+    pub const SCREEN: char = '\u{E7F4}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);
@@ -248,7 +267,7 @@ fn style(style: &mut egui::Style) {
     visuals.selection.stroke = Stroke::new(1.0, ACCENT());
     visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
     visuals.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) };
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(7);
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = CARD();
     widgets.noninteractive.weak_bg_fill = CARD();
@@ -258,12 +277,13 @@ fn style(style: &mut egui::Style) {
     for (state, fill, text) in [(&mut widgets.inactive, IDLE(), TEXT()), (&mut widgets.hovered, HOVER(), STRONG()), (&mut widgets.active, HELD(), STRONG()), (&mut widgets.open, HOVER(), STRONG())] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::NONE;
+        state.bg_stroke = Stroke::new(1.0, mix(fill, ACCENT(), 0.22));
         state.fg_stroke = Stroke::new(1.0, text);
         state.corner_radius = radius;
         state.expansion = 0.0;
     }
-    widgets.hovered.bg_stroke = Stroke::new(1.0, if is_light() { Color32::from_rgb(170, 164, 155) } else { Color32::from_rgb(88, 78, 70) });
+    widgets.hovered.bg_stroke = Stroke::new(1.0, mix(HOVER(), ACCENT(), 0.75));
+    widgets.active.bg_stroke = Stroke::new(1.0, ACCENT());
     if is_light() {
         visuals.window_shadow.color = Color32::from_black_alpha(40);
         visuals.popup_shadow.color = Color32::from_black_alpha(30);
@@ -336,23 +356,31 @@ pub fn ring(painter: &egui::Painter, rect: egui::Rect, radius: f32, width: f32, 
         (egui::pos2(rect.left() + radius, rect.bottom() - radius), FRAC_PI_2),
         (egui::pos2(rect.left() + radius, rect.top() + radius), 2.0 * FRAC_PI_2),
     ];
-    // Four loops at the same angles: faded outside, the ring's two sides, faded inside.
-    let reaches = [radius + pixel * 0.5, radius - pixel * 0.5, radius - width + pixel * 0.5, radius - width - pixel * 0.5];
+    // Where it passes: round each corner, then along the side to the next one,
+    // close enough together for the colours of a long side to show.
     let steps = 12;
-    let mut mesh = egui::Mesh::default();
-    let mut count = 0u32;
-    for (middle, start) in corners {
+    let mut path = Vec::new();
+    for (at, (middle, start)) in corners.iter().enumerate() {
         for step in 0..=steps {
-            let angle = start + FRAC_PI_2 * step as f32 / steps as f32;
-            let out = egui::vec2(angle.cos(), angle.sin());
-            let colour = colour_at(middle + radius * out);
-            for (at, reach) in reaches.iter().enumerate() {
-                let seen = if at == 0 || at == 3 { Color32::TRANSPARENT } else { colour };
-                mesh.colored_vertex(middle + reach.max(0.0) * out, seen);
-            }
-            count += 1;
+            path.push((*middle, egui::Vec2::angled(start + FRAC_PI_2 * step as f32 / steps as f32)));
+        }
+        let next = corners[(at + 1) % 4].0;
+        let pieces = ((next - *middle).length() / 24.0).ceil() as usize;
+        for piece in 1..pieces {
+            path.push((middle.lerp(next, piece as f32 / pieces as f32), egui::Vec2::angled(start + FRAC_PI_2)));
         }
     }
+    // Four loops at the same places: faded outside, the ring's two sides, faded inside.
+    let reaches = [radius + pixel * 0.5, radius - pixel * 0.5, radius - width + pixel * 0.5, radius - width - pixel * 0.5];
+    let mut mesh = egui::Mesh::default();
+    for (middle, out) in &path {
+        let colour = colour_at(*middle + radius * *out);
+        for (at, reach) in reaches.iter().enumerate() {
+            let seen = if at == 0 || at == 3 { Color32::TRANSPARENT } else { colour };
+            mesh.colored_vertex(*middle + reach.max(0.0) * *out, seen);
+        }
+    }
+    let count = path.len() as u32;
     for point in 0..count {
         let (a, b) = (point * 4, ((point + 1) % count) * 4);
         for band in 0..3 {
@@ -361,6 +389,55 @@ pub fn ring(painter: &egui::Painter, rect: egui::Rect, radius: f32, width: f32, 
         }
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// How far round a box a point of its edge is, from 0 to 1, from its top left
+/// corner and the way a clock turns: as far for each length of the edge.
+pub fn way_round(rect: egui::Rect, point: egui::Pos2) -> f32 {
+    let (w, h) = (rect.width().max(1.0), rect.height().max(1.0));
+    let (x, y) = ((point.x - rect.left()).clamp(0.0, w), (point.y - rect.top()).clamp(0.0, h));
+    let sides = [(y, x), (w - x, w + y), (h - y, w + h + w - x), (x, 2.0 * w + h + h - y)];
+    let nearest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default().1;
+    (nearest / (2.0 * (w + h))).rem_euclid(1.0)
+}
+
+/// How long the lights of a box to write in take to go round it, in seconds.
+pub const ROUND: f64 = 24.0;
+
+/// The edge of a box to write in: the main colour's three lights going slowly round it,
+/// or a soft rainbow when what is written goes to an agent.
+pub fn living_edge(painter: &egui::Painter, rect: egui::Rect, radius: f32, time: f64, agent: bool) {
+    let turn = (time / ROUND).rem_euclid(1.0) as f32;
+    ring(painter, rect, radius, 1.4, |at| {
+        let share = way_round(rect, at) - turn;
+        if agent { rainbow(share) } else { lights_at(share).gamma_multiply(0.8) }
+    });
+}
+
+/// Soft colours of the rainbow, all the way round: 1 is 0 again.
+pub fn rainbow(share: f32) -> Color32 {
+    const LIGHTS: [(u8, u8, u8); 6] = [(196, 98, 106), (200, 150, 84), (134, 168, 98), (82, 162, 172), (110, 128, 202), (166, 106, 182)];
+    let along = share.rem_euclid(1.0) * LIGHTS.len() as f32;
+    let light = |n: usize| {
+        let (r, g, b) = LIGHTS[n % LIGHTS.len()];
+        egui::Rgba::from(Color32::from_rgb(r, g, b))
+    };
+    let step = along as usize;
+    Color32::from(egui::lerp(light(step)..=light(step + 1), along.fract()))
+}
+
+/// A quiet button: a soft fill that leans to the main colour's neighbour, under a
+/// thin edge. `lit` from 0 at rest to 1 under the pointer wakes its edge and a glow.
+pub fn button_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, held: bool) {
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if lit > 0.0 {
+        let glow = egui::Shadow { offset: [0, 0], blur: (10.0 * lit) as u8, spread: 0, color: ACCENT().gamma_multiply(lit * if is_light() { 0.16 } else { 0.22 }) };
+        painter.add(glow.as_shape(rect, radius));
+    }
+    let base = if held { HELD() } else { mix(IDLE(), HOVER(), lit) };
+    gradient_box(painter, rect, radius, mix(base, ACCENT(), 0.03 + 0.05 * lit), mix(base, ACCENT2(), 0.07 + 0.07 * lit));
+    let (from, to) = (mix(base, ACCENT(), 0.20 + 0.60 * lit), mix(base, ACCENT2(), 0.20 + 0.60 * lit));
+    ring(painter, rect, radius, 1.0, |at| mix(from, to, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)));
 }
 
 /// A box over a dark fill tinted with the accent, under a thin edge. `edge` from
@@ -376,14 +453,9 @@ pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32
         painter.add(glow.as_shape(rect, radius));
     }
     let base = if is_light() { CARD() } else { DEEP() };
-    // Mixed as the eye sees colours (sRGB), so a little accent stays a little.
-    let mix = |colour: Color32, amount: f32| {
-        let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-        Color32::from_rgb(blend(base.r(), colour.r()), blend(base.g(), colour.g()), blend(base.b(), colour.b()))
-    };
     let amount = if is_light() { 0.10 + 0.06 * lit } else { 0.17 + 0.08 * lit };
-    painter.rect_filled(rect, radius, mix(ACCENT(), amount));
-    let quiet = mix(ACCENT(), if is_light() { 0.55 } else { 0.5 });
+    painter.rect_filled(rect, radius, mix(base, ACCENT(), amount));
+    let quiet = mix(base, ACCENT(), if is_light() { 0.55 } else { 0.5 });
     let centre = rect.center();
     let (half_w, half_h) = (rect.width() / 2.0, rect.height() / 2.0);
     let width = 1.0 + 0.5 * edge;
@@ -451,8 +523,7 @@ pub fn drifting(time: f64, offset: f32) -> Color32 {
     let (at, between) = (turn.floor() as usize, turn.fract());
     let smooth = between * between * (3.0 - 2.0 * between);
     let (from, to) = (lights[at % 3], lights[(at + 1) % 3]);
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * smooth).round() as u8;
-    Color32::from_rgb(mix(from.r(), to.r()), mix(from.g(), to.g()), mix(from.b(), to.b()))
+    mix(from, to, smooth)
 }
 
 /// Dresses the window. Called once, before the first frame.
@@ -490,6 +561,26 @@ mod tests {
         for accent in &ACCENTS {
             assert!(bright(accent.dark[4]) > 200.0, "{}: light words in the dark", accent.id);
             assert!(bright(accent.light[4]) < 130.0, "{}: dark words in the light", accent.id);
+        }
+    }
+
+    #[test]
+    fn the_lights_of_an_edge_go_all_the_way_round_without_a_jump() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(600.0, 70.0));
+        // The four corners, the way a clock turns.
+        let whole = 2.0 * (600.0 + 70.0);
+        for (point, wanted) in [(rect.center_top(), 300.0), (rect.right_center(), 635.0), (rect.center_bottom(), 970.0), (rect.left_center(), 1305.0)] {
+            assert!((way_round(rect, point) - wanted / whole).abs() < 0.001, "{point:?}");
+        }
+        assert_eq!(rainbow(0.0), rainbow(1.0), "it closes");
+        for colour in [rainbow, lights_at] {
+            let mut last = colour(-1.0);
+            for step in 1..=4000 {
+                let now = colour(-1.0 + step as f32 / 2000.0);
+                let gap = [now.r().abs_diff(last.r()), now.g().abs_diff(last.g()), now.b().abs_diff(last.b())];
+                assert!(gap.iter().all(|g| *g <= 4), "a jump at {step}: {last:?} to {now:?}");
+                last = now;
+            }
         }
     }
 

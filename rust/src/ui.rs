@@ -1001,7 +1001,13 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
             let turn = spin(ui, response.id, hovered, held);
             theme::neon_box(painter, rect, 7.0, if held { 1.0 } else { lit * 0.8 }, lit, turn);
         } else {
-            painter.rect_filled(rect, 7.0, fill);
+            match look {
+                Look::Plain if enabled => {
+                    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
+                    theme::button_box(painter, rect, 7.0, lit, held);
+                }
+                _ => { painter.rect_filled(rect, 7.0, fill); }
+            }
         }
         if look == Look::Danger {
             painter.rect_stroke(rect, 7.0, egui::Stroke::new(1.0, BAD.gamma_multiply(0.5)), egui::StrokeKind::Inside);
@@ -1339,9 +1345,6 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        // A little of the main colour comes down from the top.
-        let whole = ui.clip_rect();
-        theme::light_from_above(ui.painter(), whole.with_max_y(whole.top() + 190.0), theme::ACCENT().gamma_multiply(if theme::is_light() { 0.10 } else { 0.09 }));
         egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show(ui, |ui| self.footer(ui));
         let logins_read_at = self.logins_read_at;
         ui.horizontal(|ui| {
@@ -1406,7 +1409,8 @@ impl App {
             }
             let (rect, more) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
-            ui.painter().rect_filled(rect, 6.0, if more.hovered() { theme::HOVER() } else { theme::IDLE() });
+            let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), 0.15);
+            theme::button_box(ui.painter(), rect, 7.0, lit, more.is_pointer_button_down_on());
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(19.0), theme::TEXT());
             let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mission, agent local");
             egui::Popup::menu(&more).width(220.0).show(|ui| {
@@ -1637,7 +1641,7 @@ impl App {
             let (rect, link) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{words} ›")));
             let painter = ui.painter();
-            painter.rect(rect, 7.0, if link.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+            theme::button_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(link.id.with("lit"), link.hovered(), 0.15), link.is_pointer_button_down_on());
             // Two bars: paused.
             for side in [-2.5, 2.5] {
                 painter.rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0 + side, rect.center().y), vec2(2.5, 10.0)), 1.0, theme::WEAK());
@@ -2551,7 +2555,7 @@ impl App {
             ui.horizontal(|ui| {
                 for (value, label) in [("dark", "Sombre"), ("light", "Clair et doux")] {
                     let chosen = self.state["settings"]["theme"].as_str().unwrap_or("dark") == value;
-                    if ui.selectable_label(chosen, label).clicked() && !chosen {
+                    if pages::chip(ui, label, chosen).clicked() && !chosen {
                         self.setting("theme", value);
                     }
                 }
@@ -4375,6 +4379,18 @@ impl App {
             });
     }
 
+    /// The time the lights that drift go by, asking for their next frame. It stands
+    /// still with the moving background turned off; behind other windows they wait.
+    fn drift(&self, ctx: &egui::Context) -> f64 {
+        if self.state["settings"]["motion"] == "off" {
+            return 0.0;
+        }
+        if self.atelier.front.load(Ordering::Relaxed) {
+            ctx.request_repaint_after(DRIFT_FRAME);
+        }
+        ctx.input(|i| i.time)
+    }
+
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -4386,6 +4402,11 @@ impl App {
         let margin = (6.0 + 6.0 * shown).round() as i8;
         let frame = egui::Frame::new().fill(theme::SIDE()).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE()));
         egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).frame(frame).show(ui, |ui| {
+            // The main colour's lights drift behind it, as behind the pages.
+            let place = ui.max_rect().expand(margin as f32);
+            let time = self.drift(&ctx);
+            theme::light_from_above(ui.painter(), place.with_max_y(place.top() + 260.0), theme::ACCENT().gamma_multiply(0.12));
+            theme::aurora(&ui.painter().with_clip_rect(place), place, time);
             if shown >= 1.0 {
                 self.side(ui);
             } else if shown <= 0.0 {
@@ -4399,11 +4420,7 @@ impl App {
             let sessions = !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty() || self.atelier.blender_pane();
             if (self.tab != Tab::Work || !sessions) && self.state["settings"]["motion"] != "off" {
                 let place = ui.max_rect().expand(8.0);
-                theme::aurora(ui.painter(), place, ctx.input(|i| i.time));
-                // Behind other windows it waits where it is.
-                if self.atelier.front.load(Ordering::Relaxed) {
-                    ctx.request_repaint_after(DRIFT_FRAME);
-                }
+                theme::aurora(ui.painter(), place, self.drift(&ctx));
             }
             let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
             if shown < 1.0 && self.tab != Tab::Work {

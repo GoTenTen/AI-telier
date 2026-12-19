@@ -119,15 +119,6 @@ fn carried(middle: Rect, stage: Rect, distance: f32) -> TSTransform {
     TSTransform::new(place.to_vec2() - middle.min.to_vec2() * scale, scale)
 }
 
-/// The colours of the sub agents' edge, soft, from one side to the other.
-fn rainbow(share: f32) -> Color32 {
-    const LIGHTS: [(u8, u8, u8); 6] = [(196, 98, 106), (200, 150, 84), (134, 168, 98), (82, 162, 172), (110, 128, 202), (166, 106, 182)];
-    let at = share.clamp(0.0, 1.0) * (LIGHTS.len() - 1) as f32;
-    let step = (at as usize).min(LIGHTS.len() - 2);
-    let light = |n: usize| egui::Rgba::from(Color32::from_rgb(LIGHTS[n].0, LIGHTS[n].1, LIGHTS[n].2));
-    Color32::from(egui::lerp(light(step)..=light(step + 1), at - step as f32))
-}
-
 /// The program behind a session, as a small drawing: Claude's burst,
 /// Antigravity's arch, a chip for the local model, a prompt for a console.
 pub(super) fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str) {
@@ -778,11 +769,8 @@ impl App {
             }).response.rect
         }).inner;
         // Writing to an agent is told by a light rainbow round the bar.
-        if led {
-            theme::ring(ui.painter(), drawn, 16.0, 1.3, |at| rainbow((at.x - drawn.left()) / drawn.width()));
-        } else {
-            ui.painter().rect_stroke(drawn, 16.0, Stroke::new(1.0, theme::HELD()), egui::StrokeKind::Inside);
-        }
+        let time = self.drift(ui.ctx());
+        theme::living_edge(ui.painter(), drawn, 16.0, time, led);
         let tall = drawn.height() + 4.0;
         if (self.roulette.bar - tall).abs() > 0.5 {
             self.roulette.bar = tall;

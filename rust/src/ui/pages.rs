@@ -124,16 +124,28 @@ pub(super) fn page_head(ui: &mut egui::Ui, title: &str, words: &str) {
 
 /// A small rounded choice, lit when chosen.
 pub(super) fn chip(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
+    chip_with(ui, None, label, chosen)
+}
+
+/// The same, with an icon before its words.
+pub(super) fn chip_with(ui: &mut egui::Ui, icon: Option<char>, label: &str, chosen: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
-    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0;
+    let icon = icon.and_then(|icon| theme::icon_font(13.0).map(|font| (icon, font)));
+    let lead = if icon.is_some() { 20.0 } else { 0.0 };
+    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0 + lead;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
     if chosen {
-        theme::neon_box(ui.painter(), rect, 13.0, 0.0, 0.85, 0.0);
+        theme::neon_box(ui.painter(), rect, 13.0, lit * 0.6, 0.85, 0.0);
     } else {
-        ui.painter().rect_filled(rect, 13.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() });
+        theme::button_box(ui.painter(), rect, 13.0, lit, response.is_pointer_button_down_on());
     }
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, if chosen { theme::NEON_INK() } else { theme::TEXT() });
+    let ink = if chosen { theme::NEON_INK() } else { theme::TEXT() };
+    if let Some((icon, font)) = icon {
+        ui.painter().text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, font, theme::ACCENT());
+    }
+    ui.painter().text(egui::pos2(rect.left() + 11.0 + lead, rect.center().y), egui::Align2::LEFT_CENTER, label, font, ink);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -264,7 +276,7 @@ impl App {
         let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Projet : {label}")));
         let painter = ui.painter();
-        painter.rect(rect, 9.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        theme::button_box(painter, rect, 9.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15), response.is_pointer_button_down_on());
         let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
         badge(painter, square, if current.is_empty() { "?" } else { &current });
         let room = rect.width() - 74.0;
@@ -306,7 +318,8 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rechercher"));
         let fill = if response.hovered() { theme::HOVER() } else if theme::is_light() { theme::CARD() } else { theme::DEEP() };
         let painter = ui.painter();
-        painter.rect(rect, 7.0, fill, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        let edge = if response.hovered() { theme::mix(fill, theme::ACCENT(), 0.75) } else { theme::EDGE() };
+        painter.rect(rect, 7.0, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         if let Some(font) = theme::icon_font(12.0) {
             painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, font, theme::WEAK());
         }
