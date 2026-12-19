@@ -527,7 +527,8 @@ fn the_session_says_when_it_starts_again() {
     open_consumption(&mut window);
     let session = window.get_by_label("Session").rect();
     let again = window.get_by_label("Repart à 23:00").rect();
-    assert!(again.min.y > session.min.y && again.min.y < window.get_by_label("Semaine").rect().min.y, "just under the session's line");
+    assert!((again.center().y - session.center().y).abs() < 4.0 && again.left() > session.right(), "on the session's line");
+    assert!(window.query_by_label("Actualiser").is_some(), "to read them again");
     assert!(window.query_by_label_contains("Repart à 20:00").is_none() && window.query_by_label_contains("Repart demain").is_none(), "the week says nothing");
     world.atelier.shutdown();
 }
@@ -674,7 +675,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     );
     frames(&mut window);
     open_consumption(&mut window);
-    assert!(window.query_by_label("Antigravity (pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
+    assert!(window.query_by_label("(pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
     for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
         let top = window.get_by_label(name).rect().center().y;
         assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
@@ -684,10 +685,11 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 7, 3, 55, 33]).unwrap();
     let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
     let again = window.get_by_label(&said).rect();
-    assert!(again.min.y > window.get_by_label("Gemini 5 h").rect().min.y && again.min.y < window.get_by_label("Gemini sem.").rect().min.y, "just under its line");
+    assert!((again.center().y - window.get_by_label("Gemini 5 h").rect().center().y).abs() < 4.0, "on its line");
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 13, 22, 55, 33]).unwrap();
     let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") };
-    assert!(window.get_by_label(&said).rect().min.y > window.get_by_label("Gemini sem.").rect().min.y, "under the week's line");
+    let again = window.get_by_label(&said).rect();
+    assert!((again.center().y - window.get_by_label("Gemini sem.").rect().center().y).abs() < 4.0 && again.right() < 250.0, "on the week's line, clear of its figure: {again:?}");
     assert_eq!(window.get_all_by_label_contains("Repart").count(), 3, "the five hours, and each week shown");
     assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 

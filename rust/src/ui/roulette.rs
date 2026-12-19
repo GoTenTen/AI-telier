@@ -130,7 +130,7 @@ fn rainbow(share: f32) -> Color32 {
 
 /// The program behind a session, as a small drawing: Claude's burst,
 /// Antigravity's arch, a chip for the local model, a prompt for a console.
-fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str) {
+pub(super) fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str) {
     let half = size / 2.0;
     let line = |colour| Stroke::new(size * 0.1, colour);
     match kind {
@@ -216,14 +216,17 @@ impl App {
     /// The choice between the two, at the right of the sessions' title.
     pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
         let roulette = self.shows_roulette();
-        let mut right = row.right() - 4.0;
+        let mut right = row.right() - 2.0;
+        let mut places = Rect::NOTHING;
+        let under = ui.painter().add(egui::Shape::Noop);
         for (label, value, on) in [("Grille", "grid", !roulette), ("Roulette", "roulette", roulette)] {
             let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), Color32::PLACEHOLDER);
             let place = Rect::from_min_size(pos2(right - galley.size().x - 12.0, row.top()), vec2(galley.size().x + 12.0, row.height()));
             let response = ui.interact(place, egui::Id::new(("layout", value)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Affichage : {label}")));
+            places = places.union(place);
             if on {
-                ui.painter().rect_filled(place, 6.0, theme::IDLE());
+                ui.painter().rect_filled(place.shrink2(vec2(0.0, 1.0)), 5.0, theme::HELD());
             }
             let ink = if on || response.hovered() { theme::STRONG() } else { theme::WEAK() };
             ui.painter().galley(place.center() - galley.size() / 2.0, galley, ink);
@@ -232,6 +235,8 @@ impl App {
             }
             right = place.left() - 2.0;
         }
+        // One box round both: a choice between the two.
+        ui.painter().set(under, egui::Shape::rect_filled(places.expand2(vec2(2.0, 1.0)), 7.0, theme::IDLE()));
     }
 
     /// How tall what is written in takes at the bottom: the roulette's bar, or the
