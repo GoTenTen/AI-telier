@@ -426,17 +426,42 @@ fn folded(text: &str) -> (String, bool) {
     (kept, cut)
 }
 
-/// What the player wrote, on the right: a pasted text as one line saying how long
+/// The one line that stands for a pasted text.
+fn pasted_words(pasted: &str) -> String {
+    let lines = pasted.lines().count().max(1);
+    format!("Texte collé · {lines} ligne{}", if lines > 1 { "s" } else { "" })
+}
+
+/// How wide a text is once wrapped in `most`: its longest line, no more.
+fn fitted(ui: &egui::Ui, text: &str, font: FontId, most: f32) -> f32 {
+    (ui.painter().layout(text.to_owned(), font, Color32::WHITE, most).size().x + 1.0).ceil().min(most)
+}
+
+/// What the player wrote, on the right, in a bubble as wide as its words: a pasted text as one line saying how long
 /// it is, a long message cut short; all of it once unfolded. True when the player
 /// asks to fold or unfold it.
 fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
     let most = (width * BUBBLE_SHARE).max(160.0);
     let mut toggled = false;
     egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
-        ui.set_max_width(most);
+        // Laid from the right, the bubble would take all the room it may: its width is measured first.
+        let pieces = crate::chat::pieces(text);
+        let (body, small) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));
+        let wide = pieces.iter().map(|piece| match piece {
+            crate::chat::Piece::Typed(typed) => {
+                let (shown, cut) = if open { (typed.clone(), false) } else { folded(typed) };
+                fitted(ui, &shown, body.clone(), most).max(if cut || open { 60.0 } else { 0.0 })
+            }
+            crate::chat::Piece::Pasted(pasted) => {
+                let head = fitted(ui, &pasted_words(pasted), small.clone(), most - 20.0);
+                let all = if open { fitted(ui, pasted, FontId::monospace(small.size), most - 20.0) } else { 0.0 };
+                head.max(all) + 20.0
+            }
+        }).fold(0.0, f32::max).min(most);
+        ui.set_max_width(wide);
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             let mut folds = false;
-            for piece in crate::chat::pieces(text) {
+            for piece in pieces {
                 match piece {
                     crate::chat::Piece::Typed(typed) => {
                         let (shown, cut) = if open { (typed.clone(), false) } else { folded(&typed) };
@@ -445,9 +470,8 @@ fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
                     }
                     crate::chat::Piece::Pasted(pasted) => {
                         folds = true;
-                        let lines = pasted.lines().count().max(1);
                         egui::Frame::new().fill(theme::PANEL().gamma_multiply(0.6)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                            ui.label(RichText::new(format!("Texte collé · {lines} ligne{}", if lines > 1 { "s" } else { "" })).small().color(theme::WEAK()));
+                            ui.label(RichText::new(pasted_words(&pasted)).small().color(theme::WEAK()));
                             if open {
                                 ui.add(egui::Label::new(RichText::new(pasted.as_str()).monospace().small().color(theme::TEXT())).wrap());
                             }

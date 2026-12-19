@@ -668,6 +668,13 @@ fn utc_reset(resets: &str, today: u32) -> Option<String> {
     Some(again_at(day, &format!("{hour}:{minute:02}"), today))
 }
 
+/// When a week's limit starts again, on the player's clock: its day says it all,
+/// since it is never more than a week away.
+fn utc_week_reset(resets: &str, today: u32) -> Option<String> {
+    let (day, hour, minute) = crate::system::utc_to_local(utc_parts(resets)?)?;
+    Some(if day == today { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") })
+}
+
 /// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
 fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, hover: &str) {
     let colour = colour.unwrap_or(if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK });
@@ -2746,7 +2753,8 @@ impl App {
         // Claude and GPT through Antigravity: nothing to say until they are used.
         let shown: Vec<&Value> = usage.iter().filter(|l| l["group"] != "Claude/GPT" || l["used"].as_f64().unwrap_or(0.0) > 0.0).collect();
         if !shown.is_empty() {
-            meter_title(ui, "Antigravity");
+            // Google counts the Gemini chat apart: its page shows other figures.
+            meter_title(ui, "Antigravity (pas le chat Gemini)");
             // The short window first, in each group.
             let mut groups: Vec<&str> = Vec::new();
             for limit in &shown {
@@ -2759,10 +2767,10 @@ impl App {
                 for wanted in [true, false] {
                     for limit in shown.iter().filter(|l| l["group"] == group && (l["window"] == "5 h") == wanted) {
                         let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
-                        let hover = format!("Repart le {}", limit["resets"].as_str().unwrap_or(""));
-                        meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, &hover);
-                        // Its five-hour limit says when it starts again, as Claude's session does.
-                        if wanted && let Some(again) = utc_reset(limit["resets"].as_str().unwrap_or(""), crate::system::local_day()) {
+                        meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, "Ce que les sessions et missions d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
+                        // Both say when they start again.
+                        let (resets, today) = (limit["resets"].as_str().unwrap_or(""), crate::system::local_day());
+                        if let Some(again) = if wanted { utc_reset(resets, today) } else { utc_week_reset(resets, today) } {
                             ui.label(RichText::new(again).small().color(theme::WEAK()));
                         }
                     }
@@ -4367,6 +4375,9 @@ mod tests {
         assert_eq!(utc_reset("2026-07-14 12:05:00 UTC", here.0).as_deref(), Some(format!("Repart à {}:05", here.1).as_str()));
         assert!(utc_reset("2026-07-14 12:05:00 UTC", here.0 + 1).unwrap().starts_with("Repart demain à"));
         assert_eq!(utc_reset("2026-07-14 12:05:00", 14), None);
+        assert_eq!(utc_week_reset("2026-07-14 12:05:00 UTC", here.0).as_deref(), Some(format!("Repart à {}:05", here.1).as_str()));
+        assert_eq!(utc_week_reset("2026-07-14 12:05:00 UTC", here.0 - 5).as_deref(), Some(format!("Repart le {} à {}:05", here.0, here.1).as_str()));
+        assert_eq!(utc_week_reset("", 14), None);
     }
 
     #[test]

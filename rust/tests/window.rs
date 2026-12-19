@@ -674,18 +674,21 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     );
     frames(&mut window);
     open_consumption(&mut window);
-    assert!(window.query_by_label("Antigravity").is_some(), "its own title");
+    assert!(window.query_by_label("Antigravity (pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
     for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
         let top = window.get_by_label(name).rect().center().y;
         assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
     }
     assert!(window.get_by_label("Gemini 5 h").rect().min.y < window.get_by_label("Gemini sem.").rect().min.y, "the short window first");
-    // The five-hour limit says when it starts again, on this PC's clock; the week says nothing.
+    // The five-hour limit says when it starts again, on this PC's clock, and so does the week.
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 7, 3, 55, 33]).unwrap();
     let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
     let again = window.get_by_label(&said).rect();
     assert!(again.min.y > window.get_by_label("Gemini 5 h").rect().min.y && again.min.y < window.get_by_label("Gemini sem.").rect().min.y, "just under its line");
-    assert_eq!(window.get_all_by_label_contains("Repart").count(), 1, "only the five-hour limit");
+    let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 13, 22, 55, 33]).unwrap();
+    let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") };
+    assert!(window.get_by_label(&said).rect().min.y > window.get_by_label("Gemini sem.").rect().min.y, "under the week's line");
+    assert_eq!(window.get_all_by_label_contains("Repart").count(), 3, "the five hours, and each week shown");
     assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 
     // The model first, then its effort: the id says both.
@@ -3123,6 +3126,10 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
     wait_for(&mut window, "the conversation", |w| w.query_by_label("Ajoute un bouton pour tout vendre.").is_some());
     assert!(window.query_by_label_contains("la vente").is_some(), "Claude's answer");
+    // The player's bubble is as wide as its words, against the right: they start well past the middle.
+    let (asked, said) = (window.get_by_label("Ajoute un bouton pour tout vendre.").rect(), window.get_by_label_contains("la vente").rect());
+    let line = window.get_by_label("Message à Claude").rect();
+    assert!(asked.left() > line.center().x && asked.height() < 24.0, "{asked:?} {said:?} {line:?}");
     assert!(window.query_by_label("Outil : A lu 2 fichiers").is_some(), "two reads, one line");
     assert!(window.query_by_label_contains("local Shop").is_none(), "folded");
     click(&mut window, "Outil : A lu 2 fichiers");
