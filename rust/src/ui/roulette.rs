@@ -36,8 +36,9 @@ pub(super) struct Roulette {
     index: usize,
     /// How far the row still is from its place: it slides back to 0.
     offset: f32,
-    /// The player writes to the agent in the middle rather than to its chief.
-    direct: bool,
+    /// The player chose to write to the chief of the agent in the middle, rather
+    /// than to the agent itself.
+    to_chief: bool,
     /// Whether a bar to write in was drawn last time, and how tall.
     bar_drawn: bool,
     bar: f32,
@@ -258,7 +259,7 @@ impl App {
     fn work_in(&mut self, pane: &Pane, on_aside: bool) {
         if self.roulette.on_aside != on_aside {
             self.roulette.on_aside = on_aside;
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         self.focused = None;
         if let Pane::Terminal(id) = pane {
@@ -274,7 +275,7 @@ impl App {
         let Some(face) = faces.get(index) else { return };
         if self.roulette.at.as_ref() != Some(&face.pane) {
             self.roulette.offset = -distance(index, self.roulette.index, self.roulette.offset, faces.len());
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         self.roulette.at = Some(face.pane.clone());
         self.roulette.index = index;
@@ -354,7 +355,7 @@ impl App {
             self.roulette.index = focused.unwrap_or(self.roulette.index).min(count - 1);
             self.roulette.at = Some(faces[self.roulette.index].pane.clone());
             self.roulette.offset = 0.0;
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         if let Some(wanted) = self.reveal.take() {
             let wanted = if let Some(id) = wanted.strip_prefix("t-") { Pane::Terminal(id.to_owned()) } else { Pane::Agent(wanted[2..].to_owned()) };
@@ -459,14 +460,16 @@ impl App {
         }
     }
 
-    /// Who the bar writes to: the chief, for an agent who answers to it; else
-    /// the session the player works in. None when that one shows its own line.
+    /// Who the bar writes to: the session the player looks at, an agent too: passing
+    /// through its chief would spend the chief's quota to repeat the words. The chief
+    /// when the player chose it, or when that agent has no chat to write in. None
+    /// when that session shows its own line.
     fn writes_to(&self, face: &Face, open: &Open) -> Option<Arc<Terminal>> {
         if self.state["settings"]["aesthetic"] != "on" {
             return None;
         }
         let itself = || open.terminal(&face.pane).filter(|t| t.alive() && self.shows_chat(t)).cloned();
-        if face.led && !(self.roulette.direct && itself().is_some()) {
+        if face.led && (self.roulette.to_chief || itself().is_none()) {
             return self.atelier.chief().or_else(itself);
         }
         itself()
@@ -781,7 +784,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if turn && let Some(other) = other {
-            self.roulette.direct = !own;
+            self.roulette.to_chief = own;
             // What is being written goes along.
             self.move_draft(&to.id, &other);
         }
