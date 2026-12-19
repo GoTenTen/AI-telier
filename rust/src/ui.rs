@@ -23,6 +23,7 @@ mod opening;
 mod pages;
 mod pictures;
 mod roulette;
+mod team;
 use pages::Library;
 
 const PANE_MIN: f32 = 160.0;
@@ -523,6 +524,8 @@ pub struct App {
     lives: std::collections::HashMap<String, roulette::Life>,
     textures: pictures::Textures,
     roulette: roulette::Roulette,
+    /// The team is shown, instead of its sessions.
+    team: bool,
     /// The session the roulette's bar writes to, when it shows one.
     bar_to: Option<String>,
 }
@@ -1384,7 +1387,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -1540,12 +1543,12 @@ impl App {
             for out in [vec2(arm, 0.0), vec2(0.0, arm)] {
                 ui.painter().line_segment([middle - out, middle + out], egui::Stroke::new(1.5, theme::TEXT()));
             }
-            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mission, agent local");
+            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Super agent, agent local");
             egui::Popup::menu(&more).width(220.0).show(|ui| {
-                if icon_button(ui, Some(icon::FLAG), "Nouvelle mission", Look::Plain, Some(210.0)).on_hover_text("Un super agent, seul sur une mission, dans sa branche").clicked() {
+                if icon_button(ui, Some(icon::FLAG), "Nouveau super agent", Look::Plain, Some(210.0)).on_hover_text("Une IA seule sur une grosse tâche, dans sa branche ; elle peut lancer des sub agents").clicked() {
                     self.new_mission(ui.ctx());
                 }
-                if icon_button(ui, Some(icon::ROBOT), "Nouvel agent", Look::Plain, Some(210.0)).on_hover_text("Un agent local, gratuit, sur ta carte graphique").clicked() {
+                if icon_button(ui, Some(icon::ROBOT), "Nouvel agent local", Look::Plain, Some(210.0)).on_hover_text("Gratuit, pour une petite tâche, sur ta carte graphique").clicked() {
                     self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() };
                 }
             });
@@ -1657,7 +1660,7 @@ impl App {
     fn agents_settings(&mut self, ui: &mut egui::Ui) {
         let settings = self.state["settings"].clone();
         card(ui, |ui| {
-            title(ui, "Super agents", "Une IA sur une mission, dans sa propre branche, qui demande au chef ce qu'elle ne peut pas faire seule. Antigravity par défaut (le calcul se fait chez Google), ou un de tes comptes Claude (sur ton forfait Claude).");
+            title(ui, "Super agents", "Une IA seule sur une grosse tâche, dans sa propre branche, qui demande au chef ce qu'elle ne peut pas faire seule. Elle peut lancer des sub agents, qui eux ne lancent personne. Antigravity par défaut (le calcul se fait chez Google), ou un de tes comptes Claude (sur ton forfait Claude).");
             let engine = self.atelier.super_account();
             labelled(ui, "IA", |ui| {
                 if let Some(value) = pick(ui, "super_account", &engine, &self.account_options()) {
@@ -2993,7 +2996,7 @@ impl App {
                             // Both say when they start again.
                             let resets = limit["resets"].as_str().unwrap_or("");
                             let again = if wanted { utc_reset(resets, today) } else { utc_week_reset(resets, today) };
-                            meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, again, "Ce que les sessions et missions d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
+                            meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, again, "Ce que les sessions et super agents d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
                         }
                     }
                 }
@@ -3030,6 +3033,14 @@ impl App {
         let count = terminals.len() + agents.len() + blender as usize;
         if count == 0 {
             self.welcome(ui);
+            return;
+        }
+        // A session asked for is shown where it can be worked in.
+        self.team &= self.reveal.is_none();
+        if self.team {
+            // No session has the keyboard here: what is typed or pasted goes to none unseen.
+            self.focused = None;
+            self.show_team(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
             return;
         }
         if self.shows_roulette() {
@@ -3071,8 +3082,8 @@ impl App {
         let cards = [
             (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
             (icon::CHAT, "Session libre", "Une IA chef d'orchestre, qui lance et relit le travail des autres."),
-            (icon::FLAG, "Nouvelle mission", "Un super agent, Antigravity ou Claude, seul sur une mission."),
-            (icon::ROBOT, "Nouvel agent", "Un agent local, gratuit, sur ta carte graphique, pour une petite tâche."),
+            (icon::FLAG, "Nouveau super agent", "Antigravity ou Claude, seul sur une grosse tâche."),
+            (icon::ROBOT, "Nouvel agent local", "Un petit modèle gratuit, sur ta carte graphique, pour une petite tâche."),
         ];
         let lately = self.lately();
         // With discussions to show, the ways to start are only small buttons.
@@ -3657,7 +3668,7 @@ impl App {
             match &mut dialog {
                 Dialog::None => {}
                 Dialog::NewAgent { project, title, task } => {
-                    ui.heading("Nouvel agent");
+                    ui.heading("Nouvel agent local");
                     ui.weak("Une tâche précise et petite marche mieux qu'une grande tâche floue.");
                     if let Some(value) = pick(ui, "agent-project", project, &projects) {
                         *project = value;
@@ -3737,8 +3748,8 @@ impl App {
                         (*from, *branches) = read;
                         *reading = None;
                     }
-                    ui.heading("Nouvelle mission");
-                    ui.weak("Un super agent s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il modifie sa copie et lance les tests seul ; pour le reste, il demande au chef.");
+                    ui.heading("Nouveau super agent");
+                    ui.weak("Il s'en charge dans sa propre copie du projet, sur sa propre branche, et te rend un seul compte rendu. Il modifie sa copie et lance les tests seul ; pour le reste, il demande au chef.");
                     if let Some(value) = pick(ui, "mission-project", project, &projects) {
                         *project = value;
                         *reading = Some(self.read_branches(ctx, project));
@@ -3752,7 +3763,7 @@ impl App {
                         }
                     });
                     ui.weak("Il ne verra que cette branche, et ne pourra pas en changer.");
-                    ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("La fiche de mission : le but, les fichiers, ce qu'il ne faut pas toucher."));
+                    ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("Sa tâche : le but, les fichiers, ce qu'il ne faut pas toucher."));
                     let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
                         if ui.button("Annuler").clicked() {

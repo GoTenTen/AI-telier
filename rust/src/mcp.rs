@@ -37,6 +37,8 @@ const BLENDER_WAIT: Duration = Duration::from_secs(60);
 const BLENDER_START: Duration = Duration::from_secs(60);
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 4] = ["ask_chief", "tell_chief", "run_python", "run_blender"];
+/// What a super agent has for the sub agents it started, and for no other task.
+pub const SUPER_TOOLS: [&str; 8] = ["start_subagent", "list_tasks", "task_diff", "mission_screen", "tell_mission", "close_task", "merge_task", "remove_task"];
 const WAITING: [&str; 2] = ["queued", "running"];
 const WAIT_POLL: f64 = 3.0;
 // One call waits at most this long, so a message from the user is not held up
@@ -173,14 +175,15 @@ pub struct Mcp {
 }
 
 impl Mcp {
-    /// Who gets what: a free session is a chief, a Claude task can be one, a mission asks, a sub agent reports.
+    /// Who gets what: a free session is a chief, a Claude task can be one, a super agent
+    /// asks and leads its own sub agents, a sub agent reports and starts nobody.
     fn allowed(&self, name: &str) -> bool {
         if BLENDER_TOOLS.contains(&name) {
             return true;
         }
         match &self.task {
             None => !MISSION_TOOLS.contains(&name),
-            Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && MISSION_TOOLS.contains(&name)) || (self.chief && CHIEF_TOOLS.contains(&name)) || (self.subagent && name == "tell_chief"),
+            Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && (MISSION_TOOLS.contains(&name) || SUPER_TOOLS.contains(&name))) || (self.chief && CHIEF_TOOLS.contains(&name)) || (self.subagent && name == "tell_chief"),
         }
     }
 
@@ -189,6 +192,22 @@ impl Mcp {
             .into_iter()
             .filter(|tool| self.allowed(tool["name"].as_str().unwrap_or("")))
             .map(|mut tool| {
+                if self.mission {
+                    let its_own = match tool["name"].as_str().unwrap_or("") {
+                        "start_subagent" => "Start a Claude sub agent of your own: a Claude Code session on one part of your mission, using the user's Claude quota, in its own working copy and branch, while you go on working. It starts from your branch's last commit: commit first. At most 3 work for you at once; give each different files. It reports to you when it is done. Returns its id and branch.",
+                        "list_tasks" => "The sub agents you started: id, task, branch, running or paused, commits and uncommitted changes.",
+                        "merge_task" => "Merge the branch of a sub agent you started into your own branch, once you have checked its diff. Commit your own work first. Its changes not committed are committed. A conflict changes nothing. Then the sub agent, its copy and its branch are gone.",
+                        _ => "",
+                    };
+                    if !its_own.is_empty() {
+                        tool["description"] = json!(its_own);
+                    }
+                    if tool["name"] == "start_subagent" {
+                        let fields = tool["inputSchema"]["properties"].as_object_mut().expect("written above");
+                        fields.remove("project");
+                        fields.remove("from_branch");
+                    }
+                }
                 if self.task.is_some() && tool["name"] == "spawn_agent" { // the project is the task's
                     let text = format!("{} It starts from your branch's last commit; merge its branch (atelier/<id>) into yours once you have checked its diff.", tool["description"].as_str().unwrap_or(""));
                     tool["description"] = json!(text);
@@ -358,6 +377,22 @@ impl Mcp {
             return json!({"error": format!("unknown tool: {name}")});
         }
         let id = args["id"].as_str().unwrap_or("");
+        // A super agent leads only the sub agents it started.
+        if self.mission && SUPER_TOOLS.contains(&name) {
+            let Some(me) = &self.task else { return json!({"error": format!("unknown tool: {name}")}) };
+            if name == "start_subagent" {
+                return self.call("/api/subagents", Some(json!({"task": args["task"], "parent": me})));
+            }
+            let state = self.call("/api/state", None);
+            let Some(tasks) = state["tasks"].as_array() else { return state };
+            let own: Vec<&Value> = tasks.iter().filter(|t| t["parent"] == me.as_str()).collect();
+            if name == "list_tasks" {
+                return json!(own);
+            }
+            if !own.iter().any(|t| t["id"] == id) {
+                return json!({"error": "not a sub agent you started: list_tasks shows yours"});
+            }
+        }
         match name {
             "spawn_agent" => {
                 let mut body = json!({"task": args["task"], "title": args["title"]});

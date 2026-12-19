@@ -500,3 +500,27 @@ Paramètres.
 - Tout ce qui bouge tout seul suit `Clock` (`src/ui.rs`), pas l'heure d'egui :
   elle s'arrête quand la fenêtre n'est pas devant et repart de là. L'éclat vert
   d'une session finie entre-temps reste allumé et s'éteint au retour.
+
+## L'équipe : qui lance qui, et la vue Équipe (2026-12-19)
+
+- Les noms, les mêmes partout dans l'app : **chef d'orchestre** (lance des super
+  agents et des sub agents), **super agent** (lance ses propres sub agents ; dans
+  le code et les outils : `mission`), **sub agent** (n'en lance aucun), **agent
+  local** (le modèle de la carte graphique). « Mission » ne s'affiche plus.
+- Un super agent a `mcp::SUPER_TOOLS`, pour les tâches dont il est le `parent`
+  et aucune autre (vérifié dans `Mcp::run_tool`). Trois sub agents au travail à
+  la fois (`SUBAGENTS_OF_ONE`). Chaque lancement est demandé au joueur : il
+  dépense le forfait Claude. Le sub agent part de la branche du super agent, et
+  `merge_task` le fusionne dans cette branche, dans la copie du super agent.
+- Messages et résultats d'un sub agent vont à son `parent` tant qu'il tourne,
+  sinon au chef (`Atelier::leader`). Le résultat d'un super agent attend la fin
+  de ses sub agents.
+- Tokens : `Conversation::tokens`, relus toutes les 2 s (`read_spent`) dans
+  `spent` de chaque session. Claude Code écrit une réponse sur plusieurs lignes
+  avec le même total : comptée une fois par `message.id`. Les relus du cache
+  sont à part. Les sessions en pause ne sont pas comptées.
+- `src/ui/team.rs` : troisième vue, pas gardée au redémarrage (`App::team`).
+  Toute demande d'ouvrir une session (`reveal`) la quitte. Les liens passent sous
+  les cartes, la lueur des boules est redessinée par-dessus. Sonde :
+  `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
+  sub agent du dernier super agent.

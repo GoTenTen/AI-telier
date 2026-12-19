@@ -130,6 +130,8 @@ pub struct Terminal {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub started: f64,
     pub live_model: Mutex<String>,
+    /// Its conversation so far: {"read", "written", "again"} in tokens, and what it is "doing".
+    pub spent: Mutex<Value>,
     pub activity: Arc<Mutex<Activity>>,
     sender: EventLoopSender,
     alive: Arc<AtomicBool>,
@@ -210,6 +212,7 @@ impl Terminal {
             term,
             started: now(),
             live_model: Mutex::new(String::new()),
+            spent: Mutex::new(Value::Null),
             activity,
             sender,
             alive,
@@ -306,7 +309,8 @@ impl Terminal {
         json!({"id": self.id, "title": self.spec.title, "alive": self.alive(), "kind": self.spec.kind,
                "model": self.spec.model, "effort": self.spec.effort, "task": self.spec.task,
                "working": working, "waiting": waiting, "asking": asking, "worked": self.worked().round() as i64,
-               "live_model": self.live_model.lock().unwrap().clone()})
+               "live_model": self.live_model.lock().unwrap().clone(),
+               "spent": self.spent.lock().unwrap().clone()})
     }
 }
 

@@ -154,7 +154,7 @@ fn click(window: &mut Harness<'_, App>, label: &str) {
     // What the bar keeps folded: unfolded first.
     if window.query_by_label(label).is_none() {
         let behind = match label {
-            "Session libre" | "Nouvelle mission" | "Nouvel agent" => Some("Autres façons de commencer"),
+            "Session libre" | "Nouveau super agent" | "Nouvel agent local" => Some("Autres façons de commencer"),
             "Ajouter un compte" => Some("Réglages des sessions"),
             _ => None,
         };
@@ -252,7 +252,7 @@ fn a_new_agent_says_so_when_the_model_is_off() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Nouvel agent");
+    click(&mut window, "Nouvel agent local");
     window.get_by_role(Role::MultilineTextInput).focus();
     frames(&mut window);
     window.get_by_role(Role::MultilineTextInput).type_text("A small thing");
@@ -467,13 +467,13 @@ fn a_mission_starts_from_its_dialog() {
         app,
     );
     frames(&mut window);
-    click(&mut window, "Nouvelle mission");
+    click(&mut window, "Nouveau super agent");
     assert!(window.query_by_label_contains("un seul compte rendu").is_some(), "open at once, its branches read meanwhile");
     assert!(window.query_by_label("Partir de la branche").is_some(), "says where it starts from");
     wait_for(&mut window, "the open branch by default", |w| w.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("main")));
     click(&mut window, "Annuler");
     assert_eq!(world.cli_runs().len(), 0, "cancelling starts nothing");
-    click(&mut window, "Nouvelle mission");
+    click(&mut window, "Nouveau super agent");
     wait_for(&mut window, "its branches", |w| w.query_by_label_contains("Lecture des branches").is_none());
     window.get_by_role(Role::MultilineTextInput).focus();
     frames(&mut window);
@@ -2285,7 +2285,7 @@ fn a_new_agent_and_a_new_mission_can_be_dictated_too() {
     fake_whisper(&world, "corrige le saut");
     let (atelier, mut window) = dictating_window(&world, listen_until_stopped());
     frames(&mut window);
-    click(&mut window, "Nouvel agent");
+    click(&mut window, "Nouvel agent local");
     click(&mut window, "Dicter");
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the agent's", || atelier.dictation_stage("dialog").is_none());
@@ -2293,7 +2293,7 @@ fn a_new_agent_and_a_new_mission_can_be_dictated_too() {
     assert_eq!(written(&window), "corrige le saut");
     click(&mut window, "Annuler");
 
-    click(&mut window, "Nouvelle mission");
+    click(&mut window, "Nouveau super agent");
     click(&mut window, "Dicter");
     click(&mut window, "Terminer la dictée");
     wait_until(&mut window, "the mission's", || atelier.dictation_stage("dialog").is_none());
@@ -2479,12 +2479,12 @@ fn the_bar_keeps_the_rest_folded_away() {
     let mut window = world.window();
     frames(&mut window);
     assert!(window.query_by_label("Session libre").is_some(), "a free session in one click");
-    for folded in ["Nouvel agent", "Ajouter un compte", "Compte"] {
+    for folded in ["Nouvel agent local", "Ajouter un compte", "Compte"] {
         assert!(window.query_by_label(folded).is_none(), "{folded} folded");
     }
     window.get_by_label("Autres façons de commencer").click();
     frames(&mut window);
-    assert!(window.query_by_label("Nouvelle mission").is_some() && window.query_by_label("Nouvel agent").is_some());
+    assert!(window.query_by_label("Nouveau super agent").is_some() && window.query_by_label("Nouvel agent local").is_some());
     window.get_by_label("Réglages des sessions").click();
     frames(&mut window);
     assert!(window.query_by_label("Compte").is_some() && window.query_by_label("Ajouter un compte").is_some(), "unfolded under its line");
@@ -3934,6 +3934,51 @@ fn edges_and_messages_move_only_for_news() {
     for _ in 0..70 { window.step(); std::thread::sleep(Duration::from_millis(20)); }
     text += &said("quatrième");
     assert_eq!(came(&mut window, &text, "quatrième"), 0);
+    atelier.shutdown();
+}
+
+/// The team view: every agent under whoever leads it; a click goes to its session.
+#[test]
+fn the_team_shows_who_leads_whom() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("super_account", "claude")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let chief = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chief.prompt_box().is_some());
+    wait_for(&mut window, "the choice of views", |w| w.query_by_label("Affichage : Équipe").is_some());
+    click(&mut window, "Affichage : Équipe");
+    assert!(window.query_by_label_contains("Chef d'orchestre : ").is_some(), "alone for now");
+    let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
+    let sub = atelier.start_subagent_of(mission["id"].as_str().unwrap(), "Doors").unwrap();
+    atelier.start_subagent("Sounds", Some("Demo"), None).unwrap();
+    let apart = atelier.open_free_session("claude").unwrap();
+    wait_for(&mut window, "its agents", |w| ["Super agent : Go", "Sub agent : Doors", "Sub agent : Sounds"].iter().all(|name| w.query_by_label(name).is_some()));
+    wait_for(&mut window, "the session apart", |w| w.query_by_label_contains("À part : ").is_some());
+    let place = |w: &Harness<'_, App>, name: &str| w.get_by_label_contains(name).rect();
+    let (top, go, doors, sounds) = (place(&window, "Chef d'orchestre : "), place(&window, "Super agent : Go"), place(&window, "Sub agent : Doors"), place(&window, "Sub agent : Sounds"));
+    assert!(top.bottom() < go.top() && go.top() == sounds.top() && go.bottom() < doors.top(), "{top:?} {go:?} {doors:?} {sounds:?}");
+    assert!((doors.center().x - go.center().x).abs() < 1.0, "under its own leader");
+
+    // What is typed there goes to no session unseen.
+    window.input_mut().events.push(egui::Event::Text("nowhere".to_owned()));
+    frames(&mut window);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(atelier.terminals().iter().all(|t| !t.screen_text().contains("nowhere")));
+
+    click(&mut window, "Sub agent : Doors");
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), sub["terminal"].as_str().unwrap());
+    assert_eq!(atelier.config()["settings"]["layout"], "roulette", "the view of the sessions is kept");
+    click(&mut window, "Affichage : Équipe");
+    assert!(window.query_by_label("Sub agent : Doors").is_some());
+    // A session asked for from anywhere else leaves the team too.
+    window.state_mut().show_terminal(&apart.id);
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), apart.id);
     atelier.shutdown();
 }
 

@@ -63,6 +63,13 @@ impl Roulette {
     }
 }
 
+impl Roulette {
+    /// Puts a session in the middle, at once.
+    pub(super) fn go_to(&mut self, pane: Pane) {
+        (self.at, self.offset) = (Some(pane), 0.0);
+    }
+}
+
 /// How far session `index` is from the middle, going the shortest way round.
 /// Two sessions are side by side: there is no way round.
 fn distance(index: usize, middle: usize, offset: f32, count: usize) -> f32 {
@@ -165,20 +172,20 @@ pub(super) fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str)
 }
 
 /// What a card and a medallion say of their session.
-struct Face {
-    pane: Pane,
-    name: String,
-    kind: String,
-    model: String,
-    mark: Mark,
-    colour: Color32,
-    state: String,
+pub(super) struct Face {
+    pub pane: Pane,
+    pub name: String,
+    pub kind: String,
+    pub model: String,
+    pub mark: Mark,
+    pub colour: Color32,
+    pub state: String,
     /// It waits for the player's answer.
-    asking: bool,
+    pub asking: bool,
     /// It answers to a chief: a mission, a sub agent, a local agent.
-    led: bool,
+    pub led: bool,
     /// How its edge shows its state.
-    life: Life,
+    pub life: Life,
 }
 
 /// What a session's edge shows: nothing, its work, a wait for the player, or its end.
@@ -283,13 +290,13 @@ impl App {
         self.state["settings"]["layout"] != "grid"
     }
 
-    /// The choice between the two, at the right of the sessions' title.
+    /// The choice between the team and the two ways to show its sessions, at the right of the sessions' title.
     pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
         let roulette = self.shows_roulette();
         let mut right = row.right() - 2.0;
         let mut places = Rect::NOTHING;
         let under = ui.painter().add(egui::Shape::Noop);
-        for (label, value, on) in [("Grille", "grid", !roulette), ("Roulette", "roulette", roulette)] {
+        for (label, value, on) in [("Grille", "grid", !self.team && !roulette), ("Roulette", "roulette", !self.team && roulette), ("Équipe", "team", self.team)] {
             let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), Color32::PLACEHOLDER);
             let place = Rect::from_min_size(pos2(right - galley.size().x - 12.0, row.top()), vec2(galley.size().x + 12.0, row.height()));
             let response = ui.interact(place, egui::Id::new(("layout", value)), Sense::click());
@@ -301,11 +308,14 @@ impl App {
             let ink = if on || response.hovered() { theme::STRONG() } else { theme::WEAK() };
             ui.painter().galley(place.center() - galley.size() / 2.0, galley, ink);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                self.setting("layout", value);
+                self.team = value == "team";
+                if !self.team {
+                    self.setting("layout", value);
+                }
             }
             right = place.left() - 2.0;
         }
-        // One box round both: a choice between the two.
+        // One box round both: one choice of them.
         ui.painter().set(under, egui::Shape::rect_filled(places.expand2(vec2(2.0, 1.0)), 7.0, theme::IDLE()));
     }
 
@@ -366,7 +376,7 @@ impl App {
     }
 
     /// Every session, in an order that stays: the free ones, the tasks, the local agents, Blender.
-    fn faces(&mut self, ctx: &egui::Context, open: &Open) -> Vec<Face> {
+    pub(super) fn faces(&mut self, ctx: &egui::Context, open: &Open) -> Vec<Face> {
         let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
         let mut ordered: Vec<&Arc<Terminal>> = open.terminals.iter().collect();
         ordered.sort_by_key(|t| t.spec.task.is_some());
