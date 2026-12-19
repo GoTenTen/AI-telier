@@ -19,6 +19,7 @@ use crate::view;
 
 mod chat;
 mod insight;
+mod opening;
 mod pages;
 mod pictures;
 mod roulette;
@@ -32,6 +33,8 @@ const SIDE: f32 = 300.0;
 const RAIL: f32 = 44.0;
 /// How long the side panel takes to fold or unfold, in seconds.
 const SLIDE: f32 = 0.2;
+/// How long a part that folds takes to slide, in seconds.
+const UNFOLD: f32 = 0.28;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
 const RUN: Color32 = Color32::from_rgb(110, 140, 255);
 const WAIT: Color32 = Color32::from_rgb(229, 180, 84);
@@ -415,6 +418,8 @@ enum Dialog {
 pub struct App {
     atelier: Arc<Atelier>,
     state: Value,
+    /// How long the logo has been coming in front of the window, while it does.
+    opening: Option<f32>,
     read_at: Instant,
     window_read: Instant,
     tab: Tab,
@@ -651,6 +656,38 @@ fn block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         add(ui);
     });
     ui.add_space(2.0);
+}
+
+/// How far what folds under `id` is unfolded, from 0 to 1, and how tall that makes it.
+fn slid(ctx: &egui::Context, id: egui::Id, open: bool) -> (f32, f32) {
+    let shown = ctx.animate_bool_with_time_and_easing(id.with("slide"), open, UNFOLD, egui::emath::easing::cubic_in_out);
+    let tall: f32 = ctx.data(|d| d.get_temp(id.with("tall"))).unwrap_or(0.0);
+    (shown, (tall * shown).round())
+}
+
+/// What folds and unfolds by sliding: it shows little by little, from its top.
+fn slide(ui: &mut egui::Ui, id: egui::Id, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let (shown, tall) = slid(ui.ctx(), id, open);
+    if shown <= 0.0 {
+        return;
+    }
+    // What separates it from the next line slides with it.
+    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    ui.spacing_mut().item_spacing.y = gap;
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("slide").max_rect(rect.with_max_y(rect.top() + 2000.0)).layout(Layout::top_down(Align::Min)));
+    if shown < 1.0 {
+        inner.set_clip_rect(rect.expand2(vec2(4.0, 0.0)).intersect(ui.clip_rect()));
+        inner.multiply_opacity(shown);
+    }
+    let top = inner.cursor().top();
+    add(&mut inner);
+    let whole = (inner.min_rect().bottom() - top).max(0.0) + gap;
+    let known: Option<f32> = ui.data(|d| d.get_temp(id.with("tall")));
+    if known.is_none_or(|known| (known - whole).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id.with("tall"), whole));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// A line between two parts of a block.
@@ -1014,7 +1051,8 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         let painter = ui.painter();
         let ink = if matches!(look, Look::Main | Look::Living(_)) && enabled { theme::NEON_INK() } else { ink };
         if let (Look::Living(time), true) = (look, enabled) {
-            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15), time);
+            let spin = spin(ui, response.id, hovered, held);
+            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15), time, spin);
         } else if look == Look::Main && enabled {
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
             let turn = spin(ui, response.id, hovered, held);
@@ -1288,7 +1326,7 @@ impl App {
         } else {
             state["settings"]["page_project"].as_str().filter(|p| !p.is_empty() && tab == Tab::Projects).map(str::to_owned)
         };
-        Self { atelier, state, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
+        Self { atelier, state, opening: None, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
@@ -1364,7 +1402,22 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| self.footer(ui));
+        // As tall as it will be, known before it is drawn: it slides without shaking.
+        let id = egui::Id::new("consumption");
+        let rest: Option<f32> = ui.data(|d| d.get_temp(id.with("rest")));
+        let mut panel = egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show_separator_line(false);
+        if let Some(rest) = rest {
+            panel = panel.exact_size(rest + slid(ui.ctx(), id, self.consumption_open(ui.ctx())).1);
+        }
+        panel.show(ui, |ui| {
+            let top = ui.cursor().top();
+            self.footer(ui);
+            let tall = ui.cursor().top() - top - slid(ui.ctx(), id, self.consumption_open(ui.ctx())).1;
+            if rest.is_none_or(|rest| (rest - tall).abs() > 0.5) {
+                ui.data_mut(|d| d.insert_temp(id.with("rest"), tall));
+                ui.ctx().request_repaint();
+            }
+        });
         let logins_read_at = self.logins_read_at;
         ui.horizontal(|ui| {
             let mut name = egui::text::LayoutJob::default();
@@ -1471,10 +1524,7 @@ impl App {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
         }
-        if open {
-            ui.add_space(2.0);
-            self.session_settings(ui, &settings, &chosen);
-        }
+        slide(ui, id, open, |ui| self.session_settings(ui, &settings, &chosen));
     }
 
     /// What runs, under the places of the bar.
@@ -2786,12 +2836,16 @@ impl App {
         block(ui, |ui| self.footer_block(ui));
     }
 
+    fn consumption_open(&self, ctx: &egui::Context) -> bool {
+        // A probe can show it unfolded.
+        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
+        ctx.data(|d| d.get_temp::<bool>(egui::Id::new("consumption"))).unwrap_or(unfolded)
+    }
+
     fn footer_block(&mut self, ui: &mut egui::Ui) {
         let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
         let id = egui::Id::new("consumption");
-        // A probe can show it unfolded.
-        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
-        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(unfolded);
+        let mut open = self.consumption_open(ui.ctx());
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
         let painter = ui.painter();
@@ -2822,9 +2876,7 @@ impl App {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
         }
-        if open {
-            self.meters(ui);
-        }
+        slide(ui, id, open, |ui| self.meters(ui));
         block_rule(ui);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -4422,6 +4474,38 @@ impl App {
         ctx.input(|i| i.time)
     }
 
+    /// The same window, the logo coming first: not with the moving background off.
+    pub fn with_opening(mut self) -> Self {
+        // A probe shows one moment of it, standing still: ATELIER_PROBE_OPENING=1.4.
+        let moment = std::env::var("ATELIER_PROBE_OPENING").ok().and_then(|at| at.parse().ok());
+        self.opening = if self.probe.is_some() { moment } else { (self.state["settings"]["motion"] != "off").then_some(0.0) };
+        self
+    }
+
+    /// Whether the logo is still in front of the window.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    fn play_opening(&mut self, ctx: &egui::Context) {
+        let Some(seconds) = self.opening else { return };
+        let window = ctx.content_rect();
+        let layer = egui::LayerId::new(egui::Order::Debug, egui::Id::new("opening"));
+        opening::draw(&ctx.layer_painter(layer), window, seconds);
+        // What is behind it is not clicked by mistake: a click only skips it.
+        egui::Area::new(egui::Id::new("opening-guard")).order(egui::Order::Debug).fixed_pos(window.min).fade_in(false).show(ctx, |ui| {
+            ui.allocate_response(window.size(), Sense::click_and_drag());
+        });
+        if self.probe.is_some() {
+            return;
+        }
+        // A frame that takes long at the start does not make it jump.
+        let next = seconds + ctx.input(|i| i.unstable_dt).min(1.0 / 30.0);
+        let skipped = ctx.input(|i| i.pointer.any_released() || i.key_pressed(egui::Key::Escape));
+        self.opening = (next < opening::LONG && !skipped).then_some(next);
+        ctx.request_repaint();
+    }
+
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -4470,6 +4554,7 @@ impl App {
         self.dialogs(&ctx);
         self.linking_card(&ctx);
         self.signing_card(&ctx);
+        self.play_opening(&ctx);
         self.blender_card(&ctx);
     }
 }

@@ -355,18 +355,18 @@ pub fn light_line(painter: &egui::Painter, rect: egui::Rect, time: f64) {
 }
 
 /// The one button that stays alive: its fill drifts between the main colour's
-/// lights, which go round its edge. `lit` from 0 at rest to 1 under the pointer.
-pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, time: f64) {
+/// lights, which go round its edge in a soft glow. `lit` from 0 at rest to 1 under
+/// the pointer; `spin` adds to where the lights stand (1 is once round).
+pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, time: f64, spin: f32) {
     let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
-    if lit > 0.0 {
-        let glow = egui::Shadow { offset: [0, 0], blur: (14.0 * lit) as u8, spread: 0, color: ACCENT().gamma_multiply(lit * if is_light() { 0.22 } else { 0.35 }) };
-        painter.add(glow.as_shape(rect, radius));
-    }
+    let strength = if is_light() { 0.24 + 0.14 * lit } else { 0.48 + 0.22 * lit };
+    let glow = egui::Shadow { offset: [0, 0], blur: (9.0 + 9.0 * lit) as u8, spread: 0, color: drifting(time, 4.0).gamma_multiply(strength) };
+    painter.add(glow.as_shape(rect, radius));
     let base = if is_light() { CARD() } else { DEEP() };
     let amount = if is_light() { 0.14 } else { 0.26 } + 0.10 * lit;
     gradient_box(painter, rect, radius, mix(base, drifting(time, 0.0), amount), mix(base, drifting(time, 9.0), amount));
-    let turn = (time / ROUND).rem_euclid(1.0) as f32;
-    ring(painter, rect, radius, 1.2 + 0.3 * lit, |at| lights_at(way_round(rect, at) - turn));
+    let turn = (time / BUTTON_ROUND).rem_euclid(1.0) as f32 + spin;
+    ring(painter, rect, radius, 1.5 + 0.3 * lit, |at| lights_at(way_round(rect, at) - turn));
 }
 
 /// The three lights around a ring: where `turn` (0 to 1) of the way round falls between them.
@@ -437,6 +437,8 @@ pub fn way_round(rect: egui::Rect, point: egui::Pos2) -> f32 {
 
 /// How long the lights of a box to write in take to go round it, in seconds.
 pub const ROUND: f64 = 24.0;
+/// The same round the living button: quicker, it is small.
+const BUTTON_ROUND: f64 = 7.0;
 
 /// The edge of a box to write in: the main colour's three lights going slowly round it,
 /// or a soft rainbow when what is written goes to an agent.

@@ -3789,3 +3789,77 @@ fn a_chat_and_blender_stay_side_by_side() {
     assert!(window.query_by_label("Message à Claude").is_some());
     world.atelier.shutdown();
 }
+
+#[test]
+fn the_logo_opens_the_window_then_leaves_it_to_the_player() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let app = App::new(world.atelier.clone(), None).with_opening();
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| {
+        app.tick(ui.ctx());
+        app.draw(ui);
+    }, app);
+    frames(&mut window);
+    assert!(window.state().is_opening());
+    // A click on it goes to nothing behind: it only skips the logo.
+    window.get_by_label("Nouvelle tâche").click();
+    frames(&mut window);
+    assert!(!window.state().is_opening(), "skipped");
+    assert!(window.query_by_label("Lancer").is_none(), "the button behind was not clicked");
+    window.get_by_label("Nouvelle tâche").click();
+    frames(&mut window);
+    assert!(window.query_by_label("Lancer").is_some(), "it is now");
+
+    // Left alone, it ends by itself.
+    let app = App::new(world.atelier.clone(), None).with_opening();
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+    for _ in 0..60 {
+        window.step();
+    }
+    assert!(window.state().is_opening(), "still there after a second");
+    for _ in 0..100 {
+        window.step();
+    }
+    assert!(!window.state().is_opening(), "gone before three");
+
+    // Not with the moving background turned off.
+    world.atelier.change_setting("motion", "off").unwrap();
+    assert!(!App::new(world.atelier.clone(), None).with_opening().is_opening());
+}
+
+#[test]
+fn the_consumption_slides_open_and_shut() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let app = App::new(world.atelier.clone(), None);
+    world.atelier.read_processor();
+    std::thread::sleep(Duration::from_millis(300));
+    world.atelier.read_processor();
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| {
+        app.tick(ui.ctx());
+        app.draw(ui);
+    }, app);
+    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
+    frames(&mut window);
+    let top = |window: &Harness<'_, App>| window.get_by_label_contains("Consommation").rect().top();
+    let foot = |window: &Harness<'_, App>| window.get_by_label("Arrêter").rect().bottom();
+    let (folded, ground) = (top(&window), foot(&window));
+    for (opening, name) in [(true, "opens"), (false, "shuts")] {
+        window.get_by_label_contains("Consommation").click();
+        let (mut seen, mut last) = (Vec::new(), top(&window));
+        for _ in 0..40 {
+            window.step();
+            let now = top(&window);
+            assert!(if opening { now <= last + 0.6 } else { now >= last - 0.6 }, "{name}: never back on its way, {last} then {now}");
+            assert!((foot(&window) - ground).abs() < 1.5, "{name}: the buttons under it stay where they are, {ground} then {}", foot(&window));
+            if (now - last).abs() > 0.5 {
+                seen.push(now);
+            }
+            last = now;
+        }
+        assert!(seen.len() > 5, "{name}: little by little, {seen:?}");
+        assert_eq!(opening, last < folded - 20.0, "{name}: from {folded} to {last}");
+    }
+    assert!((top(&window) - folded).abs() < 1.0, "back where it was");
+    assert!(window.query_by_label_contains("Processeur").is_none(), "nothing left of it");
+}
