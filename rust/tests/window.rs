@@ -3748,6 +3748,77 @@ fn two_sessions_stay_side_by_side_in_the_roulette() {
     atelier.shutdown();
 }
 
+/// A message not sent yet is there after the window was closed; the arrows bring back those sent before.
+#[test]
+fn the_line_keeps_what_is_written_and_recalls_what_was_sent() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let first = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || first.prompt_box().is_some());
+    turned(&mut window);
+    let line = |window: &Harness<'_, App>| window.get_by_label("Message à Claude").value().unwrap_or_default();
+    window.get_by_label("Message à Claude").focus();
+    window.get_by_label("Message à Claude").type_text("pas encore envoyé");
+    frames(&mut window);
+    let drafts = atelier.paths.data.join("drafts.json");
+    wait_until(&mut window, "it to be kept", || fs::read_to_string(&drafts).unwrap_or_default().contains("pas encore envoyé"));
+
+    // Closed, then the session opened again in another window.
+    drop(window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let (entry, conversation) = (sessions[0]["id"].as_str().unwrap().to_owned(), sessions[0]["conversation"].as_str().unwrap().to_owned());
+    atelier.close_terminal(&first.id);
+    let mut window = world.window();
+    let again = atelier.resume_free_session(&entry).unwrap();
+    wait_until(&mut window, "its input line", || again.prompt_box().is_some());
+    turned(&mut window);
+    assert_eq!(line(&window), "pas encore envoyé");
+
+    // What was sent before, read from its conversation; what the Ai-telier wrote is not the player's.
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let said: String = ["le premier", "[Ai-telier] Message du sub agent", "le deuxième", "le deuxième"].iter()
+        .map(|text| format!("{}\n", json!({"type": "user", "message": {"content": text}}))).collect();
+    fs::write(folder.join(format!("{conversation}.jsonl")), said).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label("le premier").is_some());
+    let press = |window: &mut Harness<'_, App>, key: egui::Key| { window.key_press(key); frames(window); };
+    window.get_by_label("Message à Claude").focus();
+    frames(&mut window);
+    press(&mut window, egui::Key::ArrowUp);
+    assert_eq!(line(&window), "pas encore envoyé", "what is being written is never replaced");
+    press(&mut window, egui::Key::Enter);
+    wait_until(&mut window, "it to be sent", || again.screen_text().contains("pas encore envoy"));
+    assert_eq!(line(&window), "");
+    wait_until(&mut window, "nothing left to keep", || !fs::read_to_string(&drafts).unwrap_or_default().contains("pas encore"));
+    for (key, expected) in [(egui::Key::ArrowUp, "le deuxième"), (egui::Key::ArrowUp, "le premier"), (egui::Key::ArrowUp, "le premier"),
+                            (egui::Key::ArrowDown, "le deuxième"), (egui::Key::ArrowDown, "")] {
+        press(&mut window, key);
+        assert_eq!(line(&window), expected, "after {key:?}");
+    }
+    // One brought back then changed is the player's own again.
+    press(&mut window, egui::Key::ArrowUp);
+    window.get_by_label("Message à Claude").type_text(" bis");
+    frames(&mut window);
+    press(&mut window, egui::Key::ArrowUp);
+    assert_eq!(line(&window), "le deuxième bis");
+    // Two lines kept as they are, for another session too: each its own.
+    let other = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || other.prompt_box().is_some());
+    window.state_mut().show_terminal(&other.id);
+    turned(&mut window);
+    assert!(window.query_by_label(&format!("Destinataire : {}", other.spec.title)).is_some(), "the other is in the middle");
+    assert_eq!(line(&window), "", "another session has its own line");
+    window.state_mut().show_terminal(&again.id);
+    turned(&mut window);
+    assert_eq!(line(&window), "le deuxième bis", "and the first still has its own");
+    atelier.shutdown();
+}
+
 /// Two chats side by side, one bar: it writes to the one the player works in.
 #[test]
 fn the_bar_writes_to_the_session_worked_in_of_two() {

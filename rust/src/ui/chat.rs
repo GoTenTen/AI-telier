@@ -46,12 +46,21 @@ pub(super) struct Chat {
     pub dictating: bool,
     /// The keyboard goes to `draft` at the next frame.
     pub focus_draft: bool,
+    /// What names the session across openings, and what is kept of `draft` under it.
+    lasting: Option<String>,
+    kept: String,
+    kept_at: Option<Instant>,
+    /// The line to write in, to know if it has the keyboard before drawing it.
+    field: Option<egui::Id>,
+    /// An earlier message brought back with the arrows: how many back, and its words.
+    recalled: Option<(usize, String)>,
 }
 
 impl Default for Chat {
     fn default() -> Self {
         Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
-               shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false }
+               shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false,
+               lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None }
     }
 }
 
@@ -59,6 +68,34 @@ impl Chat {
     /// Something to send, and nothing still on its way.
     fn ready(&self) -> bool {
         (!self.draft.trim().is_empty() || !self.pictures.is_empty()) && !self.sending.load(Ordering::SeqCst)
+    }
+
+    /// The up arrow in an empty line brings back what the player sent before, older
+    /// and older; the down arrow comes back. A line being written keeps its arrows.
+    fn recall(&mut self, ui: &egui::Ui) {
+        let browsing = self.recalled.as_ref().is_some_and(|(_, words)| *words == self.draft);
+        if !self.field.is_some_and(|id| ui.memory(|m| m.has_focus(id))) || !(browsing || self.draft.is_empty()) {
+            return;
+        }
+        let (up, down) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)));
+        let back = if browsing { self.recalled.as_ref().map_or(0, |(back, _)| *back) } else { 0 };
+        let wanted = if up { back + 1 } else if down && back > 0 { back - 1 } else { return };
+        if wanted == 0 {
+            self.recalled = None;
+            self.draft.clear();
+            return;
+        }
+        let items = self.said();
+        let mut sent: Vec<String> = items.iter().rev().filter_map(|item| match item {
+            Item::Asked(text) if !text.contains("[Ai-telier") => Some(crate::chat::pieces(text).into_iter()
+                .map(|piece| match piece { crate::chat::Piece::Typed(words) | crate::chat::Piece::Pasted(words) => words }).collect::<Vec<_>>().join("\n")),
+            _ => None,
+        }).collect();
+        sent.dedup();
+        let Some(words) = sent.into_iter().nth(wanted - 1) else { return };
+        self.draft = words.clone();
+        self.recalled = Some((wanted, words));
+        self.focus_draft = true;
     }
 
     /// What was said, as last read.
@@ -284,7 +321,16 @@ impl App {
 
     /// The line to write in, in a box of its own or not. True when Enter asks to send it.
     pub(super) fn draft_field(&mut self, ui: &mut egui::Ui, terminal: &Terminal, room: f32, hint: &str, boxed: bool) -> (bool, egui::Response) {
+        let lasting = self.atelier.lasting_id(terminal);
         let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if chat.lasting.is_none() && let Some(lasting) = lasting {
+            chat.kept = self.atelier.kept_draft(&lasting);
+            chat.lasting = Some(lasting);
+            if chat.draft.is_empty() {
+                chat.draft = chat.kept.clone();
+            }
+        }
+        chat.recall(ui);
         let mut field = egui::TextEdit::multiline(&mut chat.draft)
             .hint_text(hint)
             .desired_rows(1)
@@ -292,6 +338,7 @@ impl App {
             .id_salt(("draft", &terminal.id));
         field = if boxed { field.margin(vec2(12.0, 9.0)) } else { field.frame(egui::Frame::NONE).margin(vec2(4.0, 6.0)) };
         let written = ui.add(field);
+        chat.field = Some(written.id);
         written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Message à {}", who(terminal))));
         if std::mem::take(&mut chat.focus_draft) {
             // What was just dictated: the keyboard goes after it.
@@ -336,6 +383,19 @@ impl App {
             }
         }
         terminal.acknowledge();
+    }
+
+    /// Keeps on disk what is being written, for the next opening: half a second apart, or now.
+    pub(super) fn keep_drafts(&mut self, now: bool) {
+        for chat in self.chats.values_mut() {
+            let Some(lasting) = &chat.lasting else { continue };
+            if chat.draft == chat.kept || (!now && chat.kept_at.is_some_and(|at| at.elapsed().as_millis() < 500)) {
+                continue;
+            }
+            self.atelier.keep_draft(lasting, &chat.draft);
+            chat.kept = chat.draft.clone();
+            chat.kept_at = Some(Instant::now());
+        }
     }
 
     /// What is being written to a session goes to another's line instead, unless something is there.

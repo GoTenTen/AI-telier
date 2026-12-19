@@ -192,6 +192,10 @@ fn console_block(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
 }
 
+fn drafts_in(path: &Path) -> Value {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
 /// Whether a session waits for the player's answer to a question or a menu of its program.
 fn stopped_on_a_question(terminal: &Terminal) -> bool {
     let screen = terminal.screen_text();
@@ -1379,6 +1383,30 @@ impl Atelier {
     }
 
     /// The session's own panel, if it runs.
+    /// What names a session across openings: its task, or its place among the free ones.
+    pub fn lasting_id(&self, terminal: &Terminal) -> Option<String> {
+        terminal.spec.task.clone().or_else(|| self.free_sessions.lock().unwrap().iter()
+            .find(|entry| entry["terminal"] == terminal.id.as_str()).and_then(|entry| entry["id"].as_str().map(str::to_owned)))
+    }
+
+    /// What was being written to a session when the window closed.
+    pub fn kept_draft(&self, lasting: &str) -> String {
+        drafts_in(&self.paths.data.join("drafts.json"))[lasting].as_str().unwrap_or("").to_owned()
+    }
+
+    /// Keeps what is being written to a session; those of sessions removed since go.
+    pub fn keep_draft(&self, lasting: &str, text: &str) {
+        let mut known: HashSet<String> = HashSet::new();
+        for list in [&self.tasks, &self.free_sessions] {
+            known.extend(list.lock().unwrap().iter().filter_map(|entry| entry["id"].as_str().map(str::to_owned)));
+        }
+        let path = self.paths.data.join("drafts.json");
+        let mut drafts = drafts_in(&path).as_object().cloned().unwrap_or_default();
+        drafts.insert(lasting.to_owned(), json!(text));
+        drafts.retain(|id, text| known.contains(id) && text.as_str().is_some_and(|text| !text.trim().is_empty()));
+        let _ = config::write(&path, &Value::Object(drafts));
+    }
+
     /// The file Claude Code writes a session's conversation to, for the chat view.
     pub fn transcript(&self, terminal: &Terminal) -> Option<PathBuf> {
         if terminal.spec.kind == "antigravity" {

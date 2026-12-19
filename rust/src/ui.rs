@@ -4359,6 +4359,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.keep_drafts(true);
         self.atelier.shutdown();
     }
 }
@@ -4381,6 +4382,7 @@ impl App {
         if accent != theme::accent_id() {
             theme::set_accent(ctx, accent);
         }
+        self.keep_drafts(false);
         self.take_picture(ctx);
         self.paste_image();
         self.drop_images(ctx);
