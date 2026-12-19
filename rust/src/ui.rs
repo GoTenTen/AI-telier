@@ -1429,7 +1429,11 @@ impl App {
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
             let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), 0.15);
             theme::button_box(ui.painter(), rect, 7.0, lit, more.is_pointer_button_down_on());
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(19.0), theme::TEXT());
+            // Drawn, not written: a letter sits too low in its line.
+            let (middle, arm) = (egui::emath::GuiRounding::round_to_pixels(rect.center(), ui.ctx().pixels_per_point()), 5.5);
+            for out in [vec2(arm, 0.0), vec2(0.0, arm)] {
+                ui.painter().line_segment([middle - out, middle + out], egui::Stroke::new(1.5, theme::TEXT()));
+            }
             let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mission, agent local");
             egui::Popup::menu(&more).width(220.0).show(|ui| {
                 if icon_button(ui, Some(icon::FLAG), "Nouvelle mission", Look::Plain, Some(210.0)).on_hover_text("Un super agent, seul sur une mission, dans sa branche").clicked() {

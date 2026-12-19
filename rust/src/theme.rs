@@ -232,7 +232,17 @@ fn fonts() -> FontDefinitions {
         fonts.families.insert(FontFamily::Name("icons".into()), family);
         ICONS.store(true, Ordering::Relaxed);
     }
+    raise(&mut fonts, "segoe");
+    raise(&mut fonts, "semibold");
     fonts
+}
+
+/// Segoe's letters sit low in their line: a little higher, they are in the
+/// middle of the buttons.
+fn raise(fonts: &mut FontDefinitions, name: &str) {
+    if let Some(data) = fonts.font_data.get_mut(name) {
+        std::sync::Arc::make_mut(data).tweak.y_offset_factor = -0.11;
+    }
 }
 
 fn style(style: &mut egui::Style) {
