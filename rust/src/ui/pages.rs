@@ -1083,7 +1083,7 @@ fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) 
 }
 
 /// A small picture to click at a set place of a row: grey, in its own colour under the pointer.
-fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
+pub(super) fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
     let response = ui.interact(place, ui.id().with(("row tool", id)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let painter = ui.painter();

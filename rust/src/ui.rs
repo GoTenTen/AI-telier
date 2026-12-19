@@ -1584,7 +1584,7 @@ impl App {
             ui.label(RichText::new("Sessions libres en pause").small().color(theme::WEAK()));
             for free in resting {
                 let tag = duration(free["worked"].as_i64().unwrap_or(0));
-                let row = self.row_response(ui, Mark::Dot, OFF, free["name"].as_str().unwrap_or(""), &tag)
+                let row = self.free_row(ui, free, &tag)
                     .on_hover_text("Reprendre cette session, avec sa conversation (clic droit : renommer, terminer, retirer)");
                 if row.clicked() {
                     self.resume_free(free["id"].as_str().unwrap_or(""));
@@ -1621,7 +1621,7 @@ impl App {
         egui::CollapsingHeader::new(heading).id_salt("finished").default_open(unfolded).show_unindented(ui, |ui| {
             for one in &finished {
                 let tag = one["finished"].as_f64().map(pages::day_of).unwrap_or_default();
-                let row = self.row_response(ui, Mark::Dot, OFF, one["name"].as_str().unwrap_or(""), &tag).on_hover_text("Session libre terminée : un clic la rouvre");
+                let row = self.free_row(ui, one, &tag).on_hover_text("Session libre terminée : un clic la rouvre");
                 if row.clicked() {
                     self.resume_free(one["id"].as_str().unwrap_or(""));
                 }
@@ -1672,6 +1672,33 @@ impl App {
             }
             Err(problem) => self.notice = problem.to_string(),
         }
+    }
+
+    /// A free session not open, on one line, with its two buttons at the end:
+    /// finished or not, and off the list.
+    fn free_row(&mut self, ui: &mut egui::Ui, free: &Value, tag: &str) -> egui::Response {
+        let (ident, name) = (free["id"].as_str().unwrap_or("").to_owned(), free["name"].as_str().unwrap_or("").to_owned());
+        let width = ui.available_width();
+        let line = ui.allocate_ui_with_layout(vec2((width - 54.0).max(60.0), 24.0), Layout::top_down(Align::Min), |ui| self.row_response(ui, Mark::Dot, OFF, &name, tag));
+        let place = |from_left: f32| egui::Rect::from_center_size(egui::pos2(line.response.rect.left() + width - from_left, line.response.rect.center().y), vec2(24.0, 24.0));
+        let finished = !free["finished"].is_null();
+        let (picture, plain, verb, hint) = if finished { (icon::UNDO, "↺", "Remettre en cours", "Remettre en cours") }
+            else { (icon::CHECK, "✔", "Terminer", "Terminée : la ranger dans les archives") };
+        let mut done = None;
+        if pages::row_tool(ui, (&ident, picture), place(38.0), plain, &format!("{verb} : {name}"), OK).on_hover_text(hint).clicked() {
+            done = Some(self.atelier.finish_free_session(&ident, !finished));
+        }
+        if pages::row_tool(ui, (&ident, icon::DELETE), place(12.0), "🗑", &format!("Supprimer : {name}"), BAD)
+            .on_hover_text("La retirer de la liste ; sa conversation reste dans l'historique de Claude ou d'Antigravity").clicked() {
+            done = Some(self.atelier.remove_free_session(&ident));
+        }
+        if let Some(done) = done {
+            if let Err(problem) = done {
+                self.notice = problem.to_string();
+            }
+            self.read_state();
+        }
+        line.inner
     }
 
     /// A kept free session's right click: its name, or taking it off the list.

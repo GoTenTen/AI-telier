@@ -2602,6 +2602,34 @@ fn a_finished_discussion_is_put_away_and_comes_back() {
 }
 
 #[test]
+fn paused_free_sessions_have_their_buttons_in_sight() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    for count in 1..=2 {
+        click(&mut window, "Session libre");
+        wait_until(&mut window, "the session", || world.cli_runs().len() >= count);
+    }
+    for terminal in world.atelier.terminals() {
+        world.atelier.close_terminal(&terminal.id);
+    }
+    wait_for(&mut window, "both paused", |w| w.query_by_label("Supprimer : Session libre 1").is_some() && w.query_by_label("Supprimer : Session libre 2").is_some());
+    let (name, check, bin) = (window.get_by_label("Session libre 1").rect(), window.get_by_label("Terminer : Session libre 1").rect(), window.get_by_label("Supprimer : Session libre 1").rect());
+    assert!(name.right() <= check.left() && check.right() <= bin.left() + 2.1, "{name:?} {check:?} {bin:?}");
+    assert!((check.center().y - name.center().y).abs() < 4.0, "on its line: {name:?} {check:?}");
+
+    let names = || world.atelier.state()["free_sessions"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    click(&mut window, "Supprimer : Session libre 1");
+    assert_eq!(names(), ["Session libre 2"], "only that one goes");
+    assert!(world.atelier.terminals().is_empty(), "the click did not open it");
+    click(&mut window, "Terminer : Session libre 2");
+    wait_for(&mut window, "in the archives", |w| w.query_by_label("Archives · 1").is_some() && w.query_by_label("Sessions libres en pause").is_none());
+    assert_eq!(names(), ["Session libre 2"], "kept");
+    world.atelier.shutdown();
+}
+
+#[test]
 fn a_finished_session_libre_is_put_away_too() {
     let _guard = one_at_a_time();
     let world = World::new();
