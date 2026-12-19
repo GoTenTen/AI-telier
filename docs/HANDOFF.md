@@ -394,8 +394,8 @@ Paramètres.
 - Tourner : flèches, médaillons, clic sur une carte, molette sur les
   médaillons, Ctrl+Tab et Ctrl+Maj+Tab, ← et → si rien n'a le clavier.
 - En mode esthétique, une seule barre d'écriture en bas (`bar_to`). Avec un
-  agent au milieu elle écrit à son chef ; « À : » permet de lui écrire
-  directement, et le bord de la barre devient arc-en-ciel.
+  agent au milieu elle écrit à cet agent, sans passer par son chef (qui
+  dépenserait du quota à répéter) ; « À : » permet d'écrire plutôt au chef. Le bord de la barre devient arc-en-ciel.
 - Côte à côte : le bouton en haut à droite de la carte du milieu garde une
   deuxième session à côté (`aside`), vraie elle aussi ; les autres tournent
   toujours à la première place. Le bord entre les deux se glisse. La barre

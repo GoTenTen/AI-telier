@@ -527,7 +527,8 @@ fn the_session_says_when_it_starts_again() {
     open_consumption(&mut window);
     let session = window.get_by_label("Session").rect();
     let again = window.get_by_label("Repart à 23:00").rect();
-    assert!(again.min.y > session.min.y && again.min.y < window.get_by_label("Semaine").rect().min.y, "just under the session's line");
+    assert!((again.center().y - session.center().y).abs() < 4.0 && again.left() > session.right(), "on the session's line");
+    assert!(window.query_by_label("Actualiser").is_some(), "to read them again");
     assert!(window.query_by_label_contains("Repart à 20:00").is_none() && window.query_by_label_contains("Repart demain").is_none(), "the week says nothing");
     world.atelier.shutdown();
 }
@@ -674,7 +675,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     );
     frames(&mut window);
     open_consumption(&mut window);
-    assert!(window.query_by_label("Antigravity (pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
+    assert!(window.query_by_label("(pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
     for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
         let top = window.get_by_label(name).rect().center().y;
         assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
@@ -684,10 +685,11 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 7, 3, 55, 33]).unwrap();
     let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
     let again = window.get_by_label(&said).rect();
-    assert!(again.min.y > window.get_by_label("Gemini 5 h").rect().min.y && again.min.y < window.get_by_label("Gemini sem.").rect().min.y, "just under its line");
+    assert!((again.center().y - window.get_by_label("Gemini 5 h").rect().center().y).abs() < 4.0, "on its line");
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 13, 22, 55, 33]).unwrap();
     let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") };
-    assert!(window.get_by_label(&said).rect().min.y > window.get_by_label("Gemini sem.").rect().min.y, "under the week's line");
+    let again = window.get_by_label(&said).rect();
+    assert!((again.center().y - window.get_by_label("Gemini sem.").rect().center().y).abs() < 4.0 && again.right() < 250.0, "on the week's line, clear of its figure: {again:?}");
     assert_eq!(window.get_all_by_label_contains("Repart").count(), 3, "the five hours, and each week shown");
     assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
 
@@ -3446,45 +3448,42 @@ fn the_roulettes_bar_writes_to_the_chief_or_to_the_agent() {
     turned(&mut window);
     assert_eq!(in_the_middle(&window), agent.id);
     assert_eq!(window.query_all_by_label("Message à Claude").count(), 1, "one bar, not a line in the card as well");
-    wait_for(&mut window, "the bar, to the chief of the agent", |w| aim(w, true));
-    let field = window.get_by_label("Message à Claude");
-    field.focus();
-    field.type_text("pour-le-chef");
-    window.key_press(egui::Key::Enter);
-    frames(&mut window);
-    wait_until(&mut window, "the chief has it", || chief.screen_text().contains("pour-le-chef"));
-    assert!(!agent.screen_text().contains("pour-le-chef"));
-    turned(&mut window);
-    assert_eq!(in_the_middle(&window), chief.id, "to see the answer come");
-
-    // Written to directly: what was being written goes along.
-    window.state_mut().show_terminal(&agent.id);
-    turned(&mut window);
+    wait_for(&mut window, "the bar, to the agent itself", |w| w.query_by_role_and_label(Role::Button, "Destinataire : Go").is_some());
     let field = window.get_by_label("Message à Claude");
     field.focus();
     field.type_text("pour-lui");
-    frames(&mut window);
-    window.get_by_label_contains("Destinataire : ").click();
-    turned(&mut window);
-    assert!(aim(&window, false));
-    assert_eq!(window.get_by_label("Message à Claude").value().as_deref(), Some("pour-lui"));
     window.key_press(egui::Key::Enter);
     frames(&mut window);
     wait_until(&mut window, "the agent has it", || agent.screen_text().contains("pour-lui"));
-    assert!(!chief.screen_text().contains("pour-lui"));
+    turned(&mut window);
     assert_eq!(in_the_middle(&window), agent.id, "still there");
 
-    // Back and forth, the bar goes to the chief again.
-    window.state_mut().show_terminal(&chief.id);
-    turned(&mut window);
-    window.state_mut().show_terminal(&agent.id);
+    // Its chief, when chosen: what was being written goes along.
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("pour-le-chef");
+    frames(&mut window);
+    window.get_by_label_contains("Destinataire : ").click();
     turned(&mut window);
     assert!(aim(&window, true));
+    assert_eq!(window.get_by_label("Message à Claude").value().as_deref(), Some("pour-le-chef"));
+    window.get_by_label("Message à Claude").focus();
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "the chief has it", || chief.screen_text().contains("pour-le-chef"));
+    assert!(!chief.screen_text().contains("pour-lui") && !agent.screen_text().contains("pour-le-chef"), "each its own");
+    turned(&mut window);
+    assert_eq!(in_the_middle(&window), chief.id, "to see the answer come");
+
+    // Back on the agent, the bar goes to the agent again.
+    window.state_mut().show_terminal(&agent.id);
+    turned(&mut window);
+    assert!(aim(&window, false));
     atelier.shutdown();
 }
 
-/// What is dictated in the roulette's bar goes into its line, for the chief
-/// when an agent is in the middle.
+/// What is dictated in the roulette's bar goes into its line, for the agent
+/// in the middle.
 #[test]
 fn dictating_in_the_roulettes_bar_writes_in_its_line() {
     let _guard = one_at_a_time();
@@ -3500,19 +3499,21 @@ fn dictating_in_the_roulettes_bar_writes_in_its_line() {
     let agent = mission["terminal"].as_str().unwrap().to_owned();
     window.state_mut().show_terminal(&agent);
     turned(&mut window);
-    wait_for(&mut window, "the bar, to the chief", |w| w.query_by_label_contains("(chef)").is_some());
+    wait_for(&mut window, "the bar, to the agent", |w| w.query_by_label_contains("Destinataire : ").is_some() && w.query_by_label_contains("(chef)").is_none());
     assert_eq!(in_the_middle(&window), agent);
     assert_eq!(window.get_all_by_label("Micro").count(), 1, "in the bar, not in the card as well");
     click(&mut window, "Micro");
-    assert_eq!(atelier.dictation_stage(&chief.id), Some("listening"));
+    assert_eq!(atelier.dictation_stage(&agent), Some("listening"));
     click(&mut window, "Terminer la dictée");
-    wait_until(&mut window, "the end", || atelier.dictation_stage(&chief.id).is_none());
+    wait_until(&mut window, "the end", || atelier.dictation_stage(&agent).is_none());
     wait_for(&mut window, "the words in the bar", |w| w.get_by_label("Message à Claude").value().as_deref() == Some("dicte quarante-deux"));
     assert_eq!(in_the_middle(&window), agent, "nothing is sent yet");
-    assert!(!chief.screen_text().contains("dicte"));
+    let written = atelier.terminals().into_iter().find(|t| t.id == agent).unwrap();
+    assert!(!written.screen_text().contains("dicte"));
     window.key_press(egui::Key::Enter);
     frames(&mut window);
-    wait_until(&mut window, "the chief has it", || chief.screen_text().contains("dicte quarante-deux"));
+    wait_until(&mut window, "the agent has it", || written.screen_text().contains("dicte quarante-deux"));
+    assert!(!chief.screen_text().contains("dicte"), "not its chief");
     atelier.shutdown();
 }
 
@@ -3613,14 +3614,17 @@ fn a_picture_in_the_roulettes_bar_goes_where_the_message_goes() {
     let agent = atelier.terminals().into_iter().find(|t| mission["terminal"] == t.id.as_str()).unwrap();
     window.state_mut().show_terminal(&agent.id);
     turned(&mut window);
-    wait_for(&mut window, "the bar, to the chief", |w| w.query_by_label_contains("(chef)").is_some());
+    wait_for(&mut window, "the bar, to the agent", |w| w.query_by_role_and_label(Role::Button, "Destinataire : Go").is_some());
     ask_paste();
     frames(&mut window);
     assert!(window.query_by_label("Image 1 à envoyer").is_some());
     window.get_by_label_contains("Destinataire : ").click();
     turned(&mut window);
-    assert!(window.query_by_label_contains("(chef)").is_none());
+    assert!(window.query_by_label_contains("(chef)").is_some());
     assert!(window.query_by_label("Image 1 à envoyer").is_some(), "along with the words");
+    window.get_by_label_contains("Destinataire : ").click();
+    turned(&mut window);
+    assert!(window.query_by_label_contains("(chef)").is_none() && window.query_by_label("Image 1 à envoyer").is_some(), "and back");
     click(&mut window, "Envoyer à Claude");
     wait_until(&mut window, "the agent has it", || agent.screen_text().replace('\n', "").contains("screen-1.png"));
     assert!(!chief.screen_text().replace('\n', "").contains("screen-1.png"));

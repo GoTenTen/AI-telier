@@ -264,7 +264,7 @@ impl App {
         let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Projet : {label}")));
         let painter = ui.painter();
-        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::NONE, egui::StrokeKind::Inside);
+        painter.rect(rect, 9.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
         badge(painter, square, if current.is_empty() { "?" } else { &current });
         let room = rect.width() - 74.0;
@@ -445,7 +445,7 @@ impl App {
             let painter = ui.painter();
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, 0.18);
             if lit > 0.0 {
-                painter.rect_filled(rect, 7.0, theme::ACCENT().gamma_multiply(0.22 * lit));
+                theme::gradient_box(painter, rect, 7.0, theme::ACCENT().gamma_multiply(0.30 * lit), theme::ACCENT().gamma_multiply(0.06 * lit));
                 let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 16.0 * lit));
                 painter.rect_filled(bar, 1.5, theme::ACCENT());
             }
@@ -463,7 +463,20 @@ impl App {
                 Tab::Models if models > 0 => (models.to_string(), theme::WEAK()),
                 _ => (String::new(), theme::WEAK()),
             };
-            painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(11.5), colour);
+            if !count.is_empty() {
+                let words = painter.layout_no_wrap(count, egui::FontId::proportional(11.0), colour);
+                let size = vec2((words.size().x + 12.0).max(20.0), 18.0);
+                let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.center().y - 9.0), size);
+                painter.rect_filled(pill, 9.0, if chosen { theme::ACCENT().gamma_multiply(0.18) } else { theme::IDLE() });
+                painter.galley(pill.center() - words.size() / 2.0, words, colour);
+            }
+            // The local model's state, on its own line: nothing while it is off.
+            if tab == Tab::Model {
+                let light = match self.state["model"]["kind"].as_str().unwrap_or("off") { "off" => None, "none" => Some(BAD), "starting" => Some(WAIT), _ => Some(OK) };
+                if let Some(light) = light {
+                    painter.circle_filled(egui::pos2(rect.right() - 18.0, rect.center().y), 4.0, light);
+                }
+            }
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 // The places go back to their top: a project's page closes.
                 self.go(tab, None);

@@ -36,8 +36,9 @@ pub(super) struct Roulette {
     index: usize,
     /// How far the row still is from its place: it slides back to 0.
     offset: f32,
-    /// The player writes to the agent in the middle rather than to its chief.
-    direct: bool,
+    /// The player chose to write to the chief of the agent in the middle, rather
+    /// than to the agent itself.
+    to_chief: bool,
     /// Whether a bar to write in was drawn last time, and how tall.
     bar_drawn: bool,
     bar: f32,
@@ -129,7 +130,7 @@ fn rainbow(share: f32) -> Color32 {
 
 /// The program behind a session, as a small drawing: Claude's burst,
 /// Antigravity's arch, a chip for the local model, a prompt for a console.
-fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str) {
+pub(super) fn logo(painter: &egui::Painter, centre: Pos2, size: f32, kind: &str) {
     let half = size / 2.0;
     let line = |colour| Stroke::new(size * 0.1, colour);
     match kind {
@@ -215,14 +216,17 @@ impl App {
     /// The choice between the two, at the right of the sessions' title.
     pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
         let roulette = self.shows_roulette();
-        let mut right = row.right() - 4.0;
+        let mut right = row.right() - 2.0;
+        let mut places = Rect::NOTHING;
+        let under = ui.painter().add(egui::Shape::Noop);
         for (label, value, on) in [("Grille", "grid", !roulette), ("Roulette", "roulette", roulette)] {
             let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), Color32::PLACEHOLDER);
             let place = Rect::from_min_size(pos2(right - galley.size().x - 12.0, row.top()), vec2(galley.size().x + 12.0, row.height()));
             let response = ui.interact(place, egui::Id::new(("layout", value)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Affichage : {label}")));
+            places = places.union(place);
             if on {
-                ui.painter().rect_filled(place, 6.0, theme::IDLE());
+                ui.painter().rect_filled(place.shrink2(vec2(0.0, 1.0)), 5.0, theme::HELD());
             }
             let ink = if on || response.hovered() { theme::STRONG() } else { theme::WEAK() };
             ui.painter().galley(place.center() - galley.size() / 2.0, galley, ink);
@@ -231,6 +235,8 @@ impl App {
             }
             right = place.left() - 2.0;
         }
+        // One box round both: a choice between the two.
+        ui.painter().set(under, egui::Shape::rect_filled(places.expand2(vec2(2.0, 1.0)), 7.0, theme::IDLE()));
     }
 
     /// How tall what is written in takes at the bottom: the roulette's bar, or the
@@ -258,7 +264,7 @@ impl App {
     fn work_in(&mut self, pane: &Pane, on_aside: bool) {
         if self.roulette.on_aside != on_aside {
             self.roulette.on_aside = on_aside;
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         self.focused = None;
         if let Pane::Terminal(id) = pane {
@@ -274,7 +280,7 @@ impl App {
         let Some(face) = faces.get(index) else { return };
         if self.roulette.at.as_ref() != Some(&face.pane) {
             self.roulette.offset = -distance(index, self.roulette.index, self.roulette.offset, faces.len());
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         self.roulette.at = Some(face.pane.clone());
         self.roulette.index = index;
@@ -354,7 +360,7 @@ impl App {
             self.roulette.index = focused.unwrap_or(self.roulette.index).min(count - 1);
             self.roulette.at = Some(faces[self.roulette.index].pane.clone());
             self.roulette.offset = 0.0;
-            self.roulette.direct = false;
+            self.roulette.to_chief = false;
         }
         if let Some(wanted) = self.reveal.take() {
             let wanted = if let Some(id) = wanted.strip_prefix("t-") { Pane::Terminal(id.to_owned()) } else { Pane::Agent(wanted[2..].to_owned()) };
@@ -459,14 +465,16 @@ impl App {
         }
     }
 
-    /// Who the bar writes to: the chief, for an agent who answers to it; else
-    /// the session the player works in. None when that one shows its own line.
+    /// Who the bar writes to: the session the player looks at, an agent too: passing
+    /// through its chief would spend the chief's quota to repeat the words. The chief
+    /// when the player chose it, or when that agent has no chat to write in. None
+    /// when that session shows its own line.
     fn writes_to(&self, face: &Face, open: &Open) -> Option<Arc<Terminal>> {
         if self.state["settings"]["aesthetic"] != "on" {
             return None;
         }
         let itself = || open.terminal(&face.pane).filter(|t| t.alive() && self.shows_chat(t)).cloned();
-        if face.led && !(self.roulette.direct && itself().is_some()) {
+        if face.led && (self.roulette.to_chief || itself().is_none()) {
             return self.atelier.chief().or_else(itself);
         }
         itself()
@@ -781,7 +789,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if turn && let Some(other) = other {
-            self.roulette.direct = !own;
+            self.roulette.to_chief = own;
             // What is being written goes along.
             self.move_draft(&to.id, &other);
         }

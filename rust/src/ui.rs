@@ -631,9 +631,26 @@ fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
 
 /// The head of one group of figures (a plan, Antigravity, this PC): bold and in
 /// the theme's colour, to find each group at a glance.
-fn meter_title(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(title).font(theme::bold(13.0)).color(theme::ACCENT()));
+/// Who a group of figures belongs to: its logo and its name, and a few quiet words.
+fn meter_title(ui: &mut egui::Ui, kind: &str, title: &str, words: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+        roulette::logo(ui.painter(), rect.center(), 13.0, kind);
+        ui.label(RichText::new(title).font(theme::bold(13.0)).color(theme::TEXT()));
+        if !words.is_empty() {
+            ui.label(RichText::new(words).size(11.0).color(theme::WEAK()));
+        }
+    });
+}
+
+/// A small card of figures, at the foot of the side bar.
+fn meter_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(9).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        add(ui);
+    });
+    ui.add_space(5.0);
 }
 
 /// When the five-hour limit starts again, from what /usage gave ("31 oct. 22:30"):
@@ -675,22 +692,29 @@ fn utc_week_reset(resets: &str, today: u32) -> Option<String> {
     Some(if day == today { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") })
 }
 
-/// One figure on one line: its name, a bar, its percentage. The bar turns when it gets short.
-fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, hover: &str) {
+/// One figure: its name, when it starts again and its percentage on one line, a bar
+/// under them. The bar turns when it gets short.
+fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, again: Option<String>, hover: &str) {
     let colour = colour.unwrap_or(if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK });
-    let response = ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(86.0, 13.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_width(86.0);
-            ui.add(egui::Label::new(RichText::new(name).small()).truncate());
+    let response = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).size(12.0).color(theme::TEXT()));
+            if let Some(again) = again {
+                ui.label(RichText::new(again).size(11.0).color(theme::WEAK()));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ink = if percent >= 70.0 { colour } else { theme::TEXT() };
+                ui.label(RichText::new(format!("{percent} %")).font(theme::bold(12.0)).color(ink));
+            });
         });
-        let width = (ui.available_width() - 38.0).max(10.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
-        let track = egui::Rect::from_center_size(rect.center(), vec2(width, 5.0));
-        ui.painter().rect_filled(track, 2.0, theme::IDLE());
-        let mut filled = track;
-        filled.set_width(track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32);
-        ui.painter().rect_filled(filled, 2.0, colour);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{percent} %")).small()));
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+        ui.painter().rect_filled(track, 2.5, theme::HOVER());
+        if percent > 0.0 {
+            let mut filled = track;
+            filled.set_width((track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32).max(5.0));
+            theme::gradient_box(ui.painter(), filled, 2.5, colour.gamma_multiply(0.65), colour);
+        }
     }).response;
     if !hover.is_empty() {
         response.on_hover_text(hover);
@@ -1315,11 +1339,17 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("side-footer").show(ui, |ui| self.footer(ui));
+        // A little of the main colour comes down from the top.
+        let whole = ui.clip_rect();
+        theme::light_from_above(ui.painter(), whole.with_max_y(whole.top() + 190.0), theme::ACCENT().gamma_multiply(if theme::is_light() { 0.10 } else { 0.09 }));
+        egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show(ui, |ui| self.footer(ui));
         let logins_read_at = self.logins_read_at;
-        let kind = self.state["model"]["kind"].as_str().unwrap_or("off").to_owned();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Ai-telier").font(theme::bold(20.0)).color(theme::TEXT()));
+            let mut name = egui::text::LayoutJob::default();
+            for (part, ink) in [("Ai", theme::ACCENT()), ("-telier", theme::TEXT())] {
+                name.append(part, 0.0, egui::TextFormat::simple(theme::bold(20.0), ink));
+            }
+            ui.label(name);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if fold_button(ui, true).clicked() {
                     self.setting("side", "closed");
@@ -1337,7 +1367,6 @@ impl App {
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked() {
                     self.setting("theme", if light { "dark" } else { "light" });
                 }
-                dot(ui, match kind.as_str() { "none" => BAD, "starting" => WAIT, "off" => OFF, _ => OK });
             });
         });
         self.logins_read_at = logins_read_at;
@@ -1601,7 +1630,20 @@ impl App {
         }
         if paused > 0 {
             let words = if paused == 1 { "1 discussion en pause".to_owned() } else { format!("{paused} discussions en pause") };
-            let link = ui.add(egui::Label::new(RichText::new(format!("{words} ›")).small().color(theme::WEAK())).sense(Sense::click()));
+            if empty && finished.is_empty() {
+                ui.label(RichText::new("Rien ne tourne en ce moment.").size(12.5).color(theme::WEAK()));
+                ui.add_space(2.0);
+            }
+            let (rect, link) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{words} ›")));
+            let painter = ui.painter();
+            painter.rect(rect, 7.0, if link.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+            // Two bars: paused.
+            for side in [-2.5, 2.5] {
+                painter.rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0 + side, rect.center().y), vec2(2.5, 10.0)), 1.0, theme::WEAK());
+            }
+            painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, &words, egui::FontId::proportional(12.5), theme::TEXT());
+            painter.text(egui::pos2(rect.right() - 12.0, rect.center().y), egui::Align2::CENTER_CENTER, "›", egui::FontId::proportional(15.0), theme::WEAK());
             if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Elles sont dans la page de leur projet").clicked() {
                 let current = self.current_project();
                 self.go(Tab::Projects, (!current.is_empty()).then_some(current));
@@ -2707,54 +2749,82 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
-        let heading = match most {
-            Some(most) => format!("Consommation · Claude {most:.0} %"),
-            None => "Consommation".to_owned(),
-        };
+        let id = egui::Id::new("consumption");
         // A probe can show it unfolded.
         let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
-        egui::CollapsingHeader::new(RichText::new(heading).small().strong()).id_salt("consumption").default_open(unfolded).show(ui, |ui| self.meters(ui));
-        ui.add_space(2.0);
+        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(unfolded);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, 6.0, theme::IDLE());
+        }
+        painter.text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
+        let arrow = egui::pos2(rect.right() - 12.0, rect.center().y);
+        match theme::icon_font(10.0) {
+            Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, font, theme::WEAK()),
+            None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "▾" } else { "▴" }, egui::FontId::proportional(12.0), theme::WEAK()),
+        };
+        // Folded, the plan's highest figure says enough.
+        if let Some(most) = most.filter(|_| !open) {
+            let colour = if most >= 90.0 { BAD } else if most >= 70.0 { WAIT } else { OK };
+            let said = painter.text(egui::pos2(rect.right() - 28.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("Claude {most:.0} %"), egui::FontId::proportional(12.0), theme::TEXT());
+            painter.circle_filled(egui::pos2(said.left() - 9.0, rect.center().y), 3.0, colour);
+        }
+        // Read again, on its line once there is something to read.
+        let known = !self.state["usage"].is_null() || self.state["agy_usage"].as_array().is_some_and(|all| !all.is_empty());
+        if open && known {
+            let place = egui::Rect::from_center_size(egui::pos2(rect.right() - 36.0, rect.center().y), vec2(24.0, 24.0));
+            if pages::row_tool(ui, ("consumption", icon::SYNC), place, "⟳", "Actualiser", theme::TEXT()).on_hover_text("Relire les chiffres").clicked() {
+                self.atelier.refresh_usage();
+            }
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        if open {
+            ui.add_space(3.0);
+            self.meters(ui);
+        }
+        ui.add_space(3.0);
         ui.horizontal(|ui| {
-            if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, None).clicked() {
+            let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, Some(half)).clicked() {
                 match self.atelier.open_shell() {
                     Ok(terminal) => self.reveal_terminal(&terminal.id),
                     Err(problem) => self.notice = problem.to_string(),
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, Some(icon::POWER), "Arrêter", Look::Danger, None).on_hover_text("Ferme l'Ai-telier et tout ce qui tourne dedans").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
+            if icon_button(ui, Some(icon::POWER), "Arrêter", Look::Danger, Some(half)).on_hover_text("Ferme l'Ai-telier et tout ce qui tourne dedans").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         });
         ui.add_space(4.0);
     }
 
-    /// What is used, by whom: the plans first, then this PC.
+    /// What is used, by whom: a card for each plan, then one for this PC.
     fn meters(&mut self, ui: &mut egui::Ui) {
+        let today = crate::system::local_day();
         if let Some(limits) = self.state["usage"]["limits"].as_array().cloned() {
             let plan = self.state["account"]["plan"].as_str().unwrap_or("").to_owned();
-            meter_title(ui, &format!("Claude {plan}"));
-            for limit in &limits {
-                let resets = limit["resets"].as_str().unwrap_or("");
-                let hover = if resets.is_empty() { String::new() } else { format!("Repart {resets}") };
-                meter(ui, limit["name"].as_str().unwrap_or(""), limit["percent"].as_f64().unwrap_or(0.0), None, &hover);
-                // The five-hour limit says when it starts again, read with the figures.
-                if limit["name"] == "Session"
-                    && let Some(again) = session_reset(resets, crate::system::local_day()) {
-                    ui.label(RichText::new(again).small().color(theme::WEAK()));
+            meter_card(ui, |ui| {
+                meter_title(ui, "claude", "Claude", &plan);
+                for limit in &limits {
+                    let resets = limit["resets"].as_str().unwrap_or("");
+                    let hover = if resets.is_empty() { String::new() } else { format!("Repart {resets}") };
+                    // The five-hour limit says when it starts again, read with the figures.
+                    let again = if limit["name"] == "Session" { session_reset(resets, today) } else { None };
+                    meter(ui, limit["name"].as_str().unwrap_or(""), limit["percent"].as_f64().unwrap_or(0.0), None, again, &hover);
                 }
-            }
+            });
         }
         let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
         // Claude and GPT through Antigravity: nothing to say until they are used.
         let shown: Vec<&Value> = usage.iter().filter(|l| l["group"] != "Claude/GPT" || l["used"].as_f64().unwrap_or(0.0) > 0.0).collect();
         if !shown.is_empty() {
-            // Google counts the Gemini chat apart: its page shows other figures.
-            meter_title(ui, "Antigravity (pas le chat Gemini)");
             // The short window first, in each group.
             let mut groups: Vec<&str> = Vec::new();
             for limit in &shown {
@@ -2763,37 +2833,42 @@ impl App {
                     groups.push(group);
                 }
             }
-            for group in groups {
-                for wanted in [true, false] {
-                    for limit in shown.iter().filter(|l| l["group"] == group && (l["window"] == "5 h") == wanted) {
-                        let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
-                        meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, "Ce que les sessions et missions d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
-                        // Both say when they start again.
-                        let (resets, today) = (limit["resets"].as_str().unwrap_or(""), crate::system::local_day());
-                        if let Some(again) = if wanted { utc_reset(resets, today) } else { utc_week_reset(resets, today) } {
-                            ui.label(RichText::new(again).small().color(theme::WEAK()));
+            meter_card(ui, |ui| {
+                // Google counts the Gemini chat apart: its page shows other figures.
+                meter_title(ui, "antigravity", "Antigravity", "(pas le chat Gemini)");
+                for group in groups {
+                    for wanted in [true, false] {
+                        for limit in shown.iter().filter(|l| l["group"] == group && (l["window"] == "5 h") == wanted) {
+                            let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
+                            // Both say when they start again.
+                            let resets = limit["resets"].as_str().unwrap_or("");
+                            let again = if wanted { utc_reset(resets, today) } else { utc_week_reset(resets, today) };
+                            meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, again, "Ce que les sessions et missions d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
                         }
                     }
                 }
-            }
+            });
         }
-        let load = self.state["processor"].as_f64();
+        // This PC: its processor and its graphics card, side by side.
         let gpu = self.state["gpu"].clone();
-        if load.is_some() || !gpu.is_null() {
-            meter_title(ui, "Ce PC");
-        }
-        if let Some(load) = load {
-            meter(ui, "Processeur", load, Some(RUN), "");
+        let mut here = Vec::new();
+        if let Some(load) = self.state["processor"].as_f64() {
+            here.push(("Processeur", load, String::new()));
         }
         if !gpu.is_null() {
             let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
-            meter(ui, "Carte", (100.0 * used / total).round(), Some(RUN), &format!("{:.1} / {:.0} Go", used / 1024.0, total / 1024.0));
+            here.push(("Carte", (100.0 * used / total).round(), format!("Mémoire de la carte graphique : {:.1} / {:.0} Go", used / 1024.0, total / 1024.0)));
         }
-        if !usage.is_empty() || !self.state["usage"].is_null() {
-            ui.add_space(2.0);
-            if ui.small_button("Actualiser").clicked() {
-                self.atelier.refresh_usage();
-            }
+        if !here.is_empty() {
+            meter_card(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.columns(here.len(), |columns| {
+                    for (ui, (name, percent, hover)) in columns.iter_mut().zip(&here) {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        meter(ui, name, *percent, Some(RUN), None, hover);
+                    }
+                });
+            });
         }
     }
 

@@ -304,6 +304,17 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// A light that comes down from the top of a place and fades away.
+pub fn light_from_above(painter: &egui::Painter, rect: egui::Rect, colour: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (point, seen) in [(rect.left_top(), colour), (rect.right_top(), colour), (rect.right_bottom(), Color32::TRANSPARENT), (rect.left_bottom(), Color32::TRANSPARENT)] {
+        mesh.colored_vertex(point, seen);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// The three lights around a ring: where `turn` (0 to 1) of the way round falls between them.
 fn lights_at(turn: f32) -> Color32 {
     let lights = [ACCENT(), ACCENT2(), GLOW3()];
