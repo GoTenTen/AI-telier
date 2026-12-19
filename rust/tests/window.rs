@@ -3123,6 +3123,10 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
     wait_for(&mut window, "the conversation", |w| w.query_by_label("Ajoute un bouton pour tout vendre.").is_some());
     assert!(window.query_by_label_contains("la vente").is_some(), "Claude's answer");
+    // The player's bubble is as wide as its words, against the right: they start well past the middle.
+    let (asked, said) = (window.get_by_label("Ajoute un bouton pour tout vendre.").rect(), window.get_by_label_contains("la vente").rect());
+    let line = window.get_by_label("Message à Claude").rect();
+    assert!(asked.left() > line.center().x && asked.height() < 24.0, "{asked:?} {said:?} {line:?}");
     assert!(window.query_by_label("Outil : A lu 2 fichiers").is_some(), "two reads, one line");
     assert!(window.query_by_label_contains("local Shop").is_none(), "folded");
     click(&mut window, "Outil : A lu 2 fichiers");
