@@ -192,6 +192,22 @@ fn console_block(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
 }
 
+fn drafts_in(path: &Path) -> Value {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
+/// Whether a session waits for the player's answer to a question or a menu of its program.
+fn stopped_on_a_question(terminal: &Terminal) -> bool {
+    let screen = terminal.screen_text();
+    crate::terminal::asks_the_player(&screen) || crate::chat::menu(&screen).is_some()
+}
+
+/// Whether a file was written after a moment, in seconds since 1970.
+fn written_since(path: &Path, moment: f64) -> bool {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| at.as_secs_f64() >= moment)
+}
+
 /// Writes in a console as if pasted and sent: Enter apart from the paste, or it joins it.
 fn send_message(terminal: &Arc<Terminal>, text: &str) {
     terminal.write(format!("\x1b[200~{text}\x1b[201~").into_bytes());
@@ -245,7 +261,7 @@ fn console_line(text: &str, limit: usize) -> String {
 /// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
 
-const SUPER_RULES: &str = include_str!("../assets/mission.md");
+const SUPER_RULES: &str = concat!(include_str!("../assets/mission.md"), include_str!("../assets/short.md"));
 
 /// A mission's rules, in the words of the program it runs in.
 fn mission_rules(provider: &str) -> String {
@@ -258,7 +274,8 @@ fn mission_rules(provider: &str) -> String {
         .replace("{images}", if claude { "Images are kept out of your copy, where you can read them." } else { "Images are kept in .agents/screens in your copy, out of git." })
 }
 const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
-const SUBAGENT_BRIEF: &str = include_str!("../assets/subagent.md");
+/// A sub agent's rules, then how it writes: few words, its chief needs no more.
+const SUBAGENT_BRIEF: &str = concat!(include_str!("../assets/subagent.md"), include_str!("../assets/short.md"));
 
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
 discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \
@@ -497,6 +514,8 @@ pub struct Atelier {
     blender_looked: Mutex<Option<u64>>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
+    /// What the missions and sub agents running now write, by panel: their results go to the chief.
+    followed: Mutex<HashMap<String, crate::chat::Follower>>,
     logins: Mutex<HashMap<String, Value>>,
     agy_usage: Mutex<Vec<Value>>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
@@ -633,6 +652,7 @@ impl Atelier {
                 request_counts: Mutex::new(request_counts),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
+                followed: Default::default(),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
@@ -1363,6 +1383,30 @@ impl Atelier {
     }
 
     /// The session's own panel, if it runs.
+    /// What names a session across openings: its task, or its place among the free ones.
+    pub fn lasting_id(&self, terminal: &Terminal) -> Option<String> {
+        terminal.spec.task.clone().or_else(|| self.free_sessions.lock().unwrap().iter()
+            .find(|entry| entry["terminal"] == terminal.id.as_str()).and_then(|entry| entry["id"].as_str().map(str::to_owned)))
+    }
+
+    /// What was being written to a session when the window closed.
+    pub fn kept_draft(&self, lasting: &str) -> String {
+        drafts_in(&self.paths.data.join("drafts.json"))[lasting].as_str().unwrap_or("").to_owned()
+    }
+
+    /// Keeps what is being written to a session; those of sessions removed since go.
+    pub fn keep_draft(&self, lasting: &str, text: &str) {
+        let mut known: HashSet<String> = HashSet::new();
+        for list in [&self.tasks, &self.free_sessions] {
+            known.extend(list.lock().unwrap().iter().filter_map(|entry| entry["id"].as_str().map(str::to_owned)));
+        }
+        let path = self.paths.data.join("drafts.json");
+        let mut drafts = drafts_in(&path).as_object().cloned().unwrap_or_default();
+        drafts.insert(lasting.to_owned(), json!(text));
+        drafts.retain(|id, text| known.contains(id) && text.as_str().is_some_and(|text| !text.trim().is_empty()));
+        let _ = config::write(&path, &Value::Object(drafts));
+    }
+
     /// The file Claude Code writes a session's conversation to, for the chat view.
     pub fn transcript(&self, terminal: &Terminal) -> Option<PathBuf> {
         if terminal.spec.kind == "antigravity" {
@@ -1455,7 +1499,7 @@ impl Atelier {
         sessions.iter().map(|entry| {
             let running = self.free_terminal(entry);
             json!({"id": entry["id"], "name": entry["name"], "account": entry["account"], "provider": entry["provider"],
-                   "created": entry["created"], "finished": entry["finished"], "running": running.is_some(), "terminal": entry["terminal"],
+                   "created": entry["created"], "finished": entry["finished"], "used": if entry["used"].is_null() { &entry["created"] } else { &entry["used"] }, "running": running.is_some(), "terminal": entry["terminal"],
                    "worked": (entry["worked"].as_f64().unwrap_or(0.0) + running.map(|t| t.worked()).unwrap_or(0.0)).round() as i64})
         }).collect()
     }
@@ -1599,6 +1643,7 @@ impl Atelier {
             let mut sessions = self.free_sessions.lock().unwrap();
             if let Some(entry) = sessions.iter_mut().find(|s| s["terminal"] == terminal.id.as_str()) {
                 entry["worked"] = json!(entry["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+                entry["used"] = json!(now());
                 entry["terminal"] = Value::Null;
                 drop(sessions);
                 self.save_free_sessions();
@@ -1608,6 +1653,7 @@ impl Atelier {
         let mut tasks = self.tasks.lock().unwrap();
         if let Some(task) = tasks.iter_mut().find(|t| t["id"] == task_id.as_str() && t["terminal"] == terminal.id.as_str()) {
             task["worked"] = json!(task["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+            task["used"] = json!(now());
             task["terminal"] = Value::Null;
         }
         drop(tasks);
@@ -2087,15 +2133,70 @@ impl Atelier {
         let mut waiting = self.unread_reports.lock().unwrap();
         waiting.push(line);
         let told = self.deliver_reports(&mut waiting);
-        Ok(json!({"told": told, "note": if told { "your chief has it" } else { "no chief is open: it will read this when one is" }}))
+        Ok(json!({"told": told, "note": if told { "your chief has it" } else { "your chief cannot read now: it will get this as soon as it can" }}))
+    }
+
+    /// What the chief has not read yet, if it can read it now.
+    pub fn deliver_waiting_reports(&self) {
+        self.deliver_reports(&mut self.unread_reports.lock().unwrap());
     }
 
     fn deliver_reports(&self, waiting: &mut Vec<String>) -> bool {
         let Some(chief) = self.chief() else { return false };
+        // Stopped on a question to the player: the Enter after a message would answer it.
+        if !waiting.is_empty() && stopped_on_a_question(&chief) {
+            return false;
+        }
         for line in waiting.drain(..) {
             send_message(&chief, &line);
         }
         true
+    }
+
+    /// Once a mission or a sub agent has finished answering its chief, its last words go
+    /// to the chief by themselves, so that nobody has to open its panel to read them. Not
+    /// when it just told its chief itself, nor when it was answering the player.
+    pub fn pass_on_results(&self) {
+        let agents: Vec<(Value, Arc<Terminal>)> = {
+            let tasks = self.tasks.lock().unwrap().clone();
+            tasks.into_iter().filter(|t| t["super"] == true || t["subagent"] == true)
+                .filter_map(|t| { let terminal = self.running_terminal(&t)?; Some((t, terminal)) }).collect()
+        };
+        let mut followed = self.followed.lock().unwrap();
+        followed.retain(|id, _| agents.iter().any(|(_, terminal)| terminal.id == *id));
+        for (task, terminal) in agents {
+            if terminal.view()["working"] == true || stopped_on_a_question(&terminal) {
+                continue;
+            }
+            // A task's folder is used again by later ones: an older file is another task's.
+            let Some(path) = self.transcript(&terminal).filter(|path| written_since(path, terminal.started)) else { continue };
+            let follower = followed.entry(terminal.id.clone()).or_default();
+            follower.follow(Some(path.clone()));
+            let items = &follower.conversation.items;
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let heard = &task["heard"];
+            let before = if heard["file"] == file.as_str() { heard["items"].as_u64().unwrap_or(0) as usize } else { 0 };
+            if items.len() <= before {
+                continue;
+            }
+            let Some(result) = crate::chat::result(items) else { continue };
+            let now_heard = json!({"file": file, "items": items.len(), "words": head(&result.words, 200)});
+            // A conversation continued in another file starts with what was already said;
+            // a task from before this was kept: what it said until now is old.
+            let old = heard.is_null() || (heard["file"] != now_heard["file"] && heard["words"] == now_heard["words"]);
+            let ident = task["id"].as_str().unwrap_or("");
+            if let Some(entry) = self.tasks.lock().unwrap().iter_mut().find(|t| t["id"] == ident) {
+                entry["heard"] = now_heard;
+            }
+            self.save_tasks();
+            if old || result.told || !result.for_chief {
+                continue;
+            }
+            let who = if task["subagent"] == true { "sub agent" } else { "super agent" };
+            let line = format!("[Ai-telier] Résultat du {who} « {} » ({ident}, branche {}), envoyé automatiquement à la fin de son travail : {}",
+                               console_line(task["title"].as_str().unwrap_or(""), 80), task["branch"].as_str().unwrap_or(""), console_line(&result.words, 3000));
+            self.unread_reports.lock().unwrap().push(line);
+        }
     }
 
     fn running_mission(&self, ident: &str) -> Answer<Arc<Terminal>> {
@@ -2343,6 +2444,7 @@ impl Atelier {
                                "folder": folder.to_string_lossy(), "created": now(), "account": account.id});
         if let Some(role) = role {
             entry[role] = json!(true);
+            entry["heard"] = json!({});
         }
         if !images.is_empty() {
             let place = self.images_folder(&ident);
@@ -2641,7 +2743,8 @@ impl Atelier {
                "commits": stats.commits, "changes": stats.changes,
                "tests": self.projects.run_view(&format!("task:{ident}")),
                "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64,
-               "created": task["created"], "finished": task["finished"]})
+               "created": task["created"], "finished": task["finished"], "folder": task["folder"],
+               "used": if task["used"].is_null() { &task["created"] } else { &task["used"] }})
     }
 
     /// Commits and changes of each task: git is too slow to ask every frame.
@@ -2676,7 +2779,7 @@ impl Atelier {
             "side" => value == "open" || value == "closed",
             "theme" => value == "dark" || value == "light",
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
-            "motion" => value == "on" || value == "off",
+            "motion" | "flash" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
@@ -3448,7 +3551,8 @@ impl Atelier {
             let mut has_gpu = true;
             loop {
                 me.read_processor();
-                me.deliver_reports(&mut me.unread_reports.lock().unwrap());
+                me.pass_on_results();
+                me.deliver_waiting_reports();
                 if tick % 3 == 0 {
                     me.refresh_stats();
                 }

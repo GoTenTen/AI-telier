@@ -840,6 +840,37 @@ fn a_request_makes_its_sound_in_the_window() {
     atelier.shutdown();
 }
 
+/// The icon in Windows' bar flashes when a session has finished, unless the player turned that off.
+#[test]
+fn the_icon_flashes_only_if_the_player_wants_it() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let finished = |window: &mut Harness<'_, App>| {
+        // It worked for a while, then went quiet.
+        let terminal = world.atelier.open_free_session("claude").unwrap();
+        wait_until(window, "its input line", || terminal.prompt_box().is_some());
+        let now = atelier::system::now();
+        *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now - 10.0, seen: now - 60.0, burst: Some(now - 50.0), ..Default::default() };
+        let started = std::time::Instant::now();
+        let mut flashed = false;
+        while started.elapsed() < Duration::from_millis(2500) {
+            window.step();
+            flashed |= window.output().viewport_output.values().flat_map(|v| &v.commands)
+                .any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(terminal.view()["waiting"], true);
+        flashed
+    };
+    assert!(finished(&mut window), "as it always did");
+    click(&mut window, "Paramètres");
+    click(&mut window, "Icône qui clignote");
+    assert_eq!(world.atelier.config()["settings"]["flash"], "off");
+    assert!(!finished(&mut window), "turned off");
+    assert!(world.atelier.change_setting("flash", "maybe").is_err());
+}
+
 #[test]
 fn a_request_is_allowed_for_good_from_the_window() {
     let _guard = one_at_a_time();
@@ -874,6 +905,10 @@ fn a_request_is_allowed_for_good_from_the_window() {
     assert_eq!(world.atelier.always_allowed("Demo"), vec!["whoami"], "nothing added twice");
     click(&mut window, "Fermer");
     click(&mut window, "Paramètres");
+    // Further down the page than the window is tall.
+    window.get_by_label("Leurs demandes").scroll_to_me();
+    for _ in 0..40 { window.step(); }
+    assert!(window.get_by_label("Leurs demandes").rect().bottom() < 1100.0);
     click(&mut window, "Leurs demandes");
     assert!(window.query_by_label("déjà toujours autorisée").is_some(), "the request says it is allowed");
     assert!(window.query_by_label("Toujours autoriser…").is_none(), "and offers nothing more");
@@ -3714,6 +3749,260 @@ fn two_sessions_stay_side_by_side_in_the_roulette() {
     turned(&mut window);
     assert_eq!(names(&window), [id(1)], "the last one takes the middle");
     assert!(window.query_by_label("Côte à côte").is_none(), "alone, nothing to put beside");
+    atelier.shutdown();
+}
+
+/// A message not sent yet is there after the window was closed; the arrows bring back those sent before.
+#[test]
+fn the_line_keeps_what_is_written_and_recalls_what_was_sent() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let first = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || first.prompt_box().is_some());
+    turned(&mut window);
+    let line = |window: &Harness<'_, App>| window.get_by_label("Message à Claude").value().unwrap_or_default();
+    window.get_by_label("Message à Claude").focus();
+    window.get_by_label("Message à Claude").type_text("pas encore envoyé");
+    frames(&mut window);
+    let drafts = atelier.paths.data.join("drafts.json");
+    wait_until(&mut window, "it to be kept", || fs::read_to_string(&drafts).unwrap_or_default().contains("pas encore envoyé"));
+
+    // Closed, then the session opened again in another window.
+    drop(window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let (entry, conversation) = (sessions[0]["id"].as_str().unwrap().to_owned(), sessions[0]["conversation"].as_str().unwrap().to_owned());
+    atelier.close_terminal(&first.id);
+    let mut window = world.window();
+    let again = atelier.resume_free_session(&entry).unwrap();
+    wait_until(&mut window, "its input line", || again.prompt_box().is_some());
+    turned(&mut window);
+    assert_eq!(line(&window), "pas encore envoyé");
+
+    // What was sent before, read from its conversation; what the Ai-telier wrote is not the player's.
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let said: String = ["le premier", "[Ai-telier] Message du sub agent", "le deuxième", "le deuxième"].iter()
+        .map(|text| format!("{}\n", json!({"type": "user", "message": {"content": text}}))).collect();
+    fs::write(folder.join(format!("{conversation}.jsonl")), said).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label("le premier").is_some());
+    let press = |window: &mut Harness<'_, App>, key: egui::Key| { window.key_press(key); frames(window); };
+    window.get_by_label("Message à Claude").focus();
+    frames(&mut window);
+    press(&mut window, egui::Key::ArrowUp);
+    assert_eq!(line(&window), "pas encore envoyé", "what is being written is never replaced");
+    press(&mut window, egui::Key::Enter);
+    wait_until(&mut window, "it to be sent", || again.screen_text().contains("pas encore envoy"));
+    assert_eq!(line(&window), "");
+    wait_until(&mut window, "nothing left to keep", || !fs::read_to_string(&drafts).unwrap_or_default().contains("pas encore"));
+    for (key, expected) in [(egui::Key::ArrowUp, "le deuxième"), (egui::Key::ArrowUp, "le premier"), (egui::Key::ArrowUp, "le premier"),
+                            (egui::Key::ArrowDown, "le deuxième"), (egui::Key::ArrowDown, "")] {
+        press(&mut window, key);
+        assert_eq!(line(&window), expected, "after {key:?}");
+    }
+    // One brought back then changed is the player's own again.
+    press(&mut window, egui::Key::ArrowUp);
+    window.get_by_label("Message à Claude").type_text(" bis");
+    frames(&mut window);
+    press(&mut window, egui::Key::ArrowUp);
+    assert_eq!(line(&window), "le deuxième bis");
+    // Two lines kept as they are, for another session too: each its own.
+    let other = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || other.prompt_box().is_some());
+    window.state_mut().show_terminal(&other.id);
+    turned(&mut window);
+    assert!(window.query_by_label(&format!("Destinataire : {}", other.spec.title)).is_some(), "the other is in the middle");
+    assert_eq!(line(&window), "", "another session has its own line");
+    window.state_mut().show_terminal(&again.id);
+    turned(&mut window);
+    assert_eq!(line(&window), "le deuxième bis", "and the first still has its own");
+    atelier.shutdown();
+}
+
+/// With nothing open, the last discussions can be taken up again, each with the folder it works on.
+#[test]
+fn the_empty_page_offers_the_last_discussions_with_their_folder() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    let start = |title: &str| {
+        let task = atelier.start_task(title, Some("Demo"), Vec::new(), Some("claude")).unwrap();
+        atelier.close_terminal(task["terminal"].as_str().unwrap());
+        std::thread::sleep(Duration::from_millis(30));
+        task["id"].as_str().unwrap().to_owned()
+    };
+    let (_oldest, gate, filed) = (start("Oldest"), start("Fix the gate"), start("Filed away"));
+    atelier.finish_task(&filed, true).unwrap();
+    let free = atelier.open_free_session("claude").unwrap();
+    atelier.close_terminal(&free.id);
+    std::thread::sleep(Duration::from_millis(30));
+    let late = start("Last one");
+    let mut window = world.window();
+    frames(&mut window);
+    let path = world.repo.to_string_lossy().replace('/', "\\");
+    let top = |window: &Harness<'_, App>, words: &str| window.get_by_label_contains(&format!("Reprendre : {words}")).rect().top();
+    assert!(window.query_by_label(&format!("Reprendre : Fix the gate, dans Demo  ·  {path}")).is_some(), "the project and where it is");
+    assert!(window.query_by_label("Reprendre : Session libre 1, dans Tous les projets").is_some());
+    assert!(top(&window, "Last one") < top(&window, "Session libre 1") && top(&window, "Session libre 1") < top(&window, "Fix the gate"), "the last used first");
+    assert!(window.query_by_label_contains("Reprendre : Oldest").is_none(), "three at most");
+    assert!(window.query_by_label_contains("Reprendre : Filed away").is_none());
+    assert!(window.query_by_label("Commencer : Nouvelle tâche").is_some(), "the ways to start stay");
+    // Taken up again, then closed: the last used now.
+    window.get_by_label_contains("Reprendre : Fix the gate").click();
+    frames(&mut window);
+    assert_eq!(atelier.task_view(&gate).unwrap()["running"], true);
+    assert_eq!(atelier.task_view(&late).unwrap()["running"], false);
+    let running = atelier.task_view(&gate).unwrap()["terminal"].as_str().unwrap().to_owned();
+    atelier.close_terminal(&running);
+    wait_for(&mut window, "the empty page", |w| w.query_by_label_contains("Reprendre : Fix the gate").is_some());
+    wait_for(&mut window, "the new order", |w| top(w, "Fix the gate") < top(w, "Last one"));
+    atelier.shutdown();
+}
+
+/// A session's edge says it works, waits or has just finished; new messages slide in, not those read at first.
+#[test]
+fn edges_and_messages_move_only_for_news() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut App| { app.tick(ui.ctx()); app.draw(ui); }, App::new(atelier.clone(), None));
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    let life = |window: &Harness<'_, App>| window.state().liveliness(&terminal.id).0;
+    let now = atelier::system::now;
+    let acts = |last: f64| *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now() - last, seen: now() - 60.0, burst: Some(now() - 50.0), ..Default::default() };
+    acts(0.0);
+    window.step();
+    assert_eq!(life(&window), "Working");
+    acts(10.0);
+    window.step();
+    assert!(life(&window).starts_with("Done"), "{}", life(&window));
+    for _ in 0..110 { window.step(); }
+    assert_eq!(life(&window), "Calm", "one flash, then nothing");
+    atelier.send_text(&terminal, "show-menu");
+    wait_until(&mut window, "the question", || terminal.screen_text().contains("Do you want to proceed?"));
+    window.step();
+    assert_eq!(life(&window), "Asking");
+
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let mut text = said("première") + &said("deuxième");
+    fs::write(&file, &text).unwrap();
+    let came = |window: &mut Harness<'_, App>, text: &str, words: &str| {
+        fs::write(&file, text).unwrap();
+        for _ in 0..600 {
+            window.step();
+            if window.query_by_label(words).is_some() {
+                return window.state().liveliness(&terminal.id).1;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{words} never came");
+    };
+    assert_eq!(came(&mut window, &text, "deuxième"), 0, "what was there is just shown");
+    text += &said("troisième");
+    assert_eq!(came(&mut window, &text, "troisième"), 1);
+    for _ in 0..40 { window.step(); }
+    assert_eq!(window.state().liveliness(&terminal.id).1, 0, "in its place");
+    // With nothing moving: no flash, no slide.
+    atelier.change_setting("motion", "off").unwrap();
+    for _ in 0..70 { window.step(); std::thread::sleep(Duration::from_millis(20)); }
+    text += &said("quatrième");
+    assert_eq!(came(&mut window, &text, "quatrième"), 0);
+    atelier.shutdown();
+}
+
+/// Messages and code are copied from their button; Ctrl+F goes from one message with the words to the next.
+#[test]
+fn a_chat_is_copied_from_and_looked_through() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    turned(&mut window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let mut text = user("Répare la **PORTE** du hub") + &said("La porte est **réparée**.\n```lua\nlocal Door = {}\nreturn Door\n```");
+    for number in 0..200 {
+        text += &said(&format!("Étape {number}"));
+    }
+    text += &user("Et la boutique ?");
+    text += &said("Elle est à côté de la porte.");
+    fs::write(&file, &text).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label_contains("à côté de la porte").is_some());
+
+    let copied = |window: &mut Harness<'_, App>| {
+        for _ in 0..4 {
+            window.step();
+            let commands = &window.output().platform_output.commands;
+            if let Some(text) = commands.iter().find_map(|c| match c { egui::OutputCommand::CopyText(text) => Some(text.clone()), _ => None }) {
+                return text;
+            }
+        }
+        panic!("nothing copied");
+    };
+    window.get_all_by_label("Copier la réponse").last().unwrap().click();
+    assert_eq!(copied(&mut window), "Elle est à côté de la porte.");
+    window.get_all_by_label("Copier ce que tu as écrit").last().unwrap().click();
+    assert_eq!(copied(&mut window), "Et la boutique ?");
+
+    // Without capitals or accents, the newest first, then further back than what is drawn.
+    assert!(window.query_by_label_contains("du hub").is_none(), "too old to be drawn yet");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    frames(&mut window);
+    window.get_by_label("Chercher dans la conversation").type_text("Porté");
+    frames(&mut window);
+    assert!(window.query_by_label("1 sur 3").is_some());
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    frames(&mut window);
+    assert!(window.query_by_label("2 sur 3").is_some());
+    let place = window.get_by_label_contains("réparée").rect();
+    assert!(place.top() > 0.0 && place.bottom() < 1100.0, "brought into sight: {place:?}");
+    window.get_by_label("Copier le code").click();
+    assert_eq!(copied(&mut window), "local Door = {}\nreturn Door");
+    click(&mut window, "Résultat plus ancien");
+    assert!(window.query_by_label("3 sur 3").is_some());
+    assert!(window.query_by_label_contains("du hub").is_some());
+    click(&mut window, "Résultat plus ancien");
+    assert!(window.query_by_label("1 sur 3").is_some(), "round to the newest");
+    click(&mut window, "Résultat plus récent");
+    assert!(window.query_by_label("3 sur 3").is_some());
+    // Something new is said: the one looked at stays.
+    text += &said("Une autre porte.");
+    fs::write(&file, &text).unwrap();
+    wait_for(&mut window, "the new one counted", |w| w.query_by_label("4 sur 4").is_some());
+    window.get_by_label("Chercher dans la conversation").focus();
+    window.get_by_label("Chercher dans la conversation").type_text("zzz");
+    frames(&mut window);
+    assert!(window.query_by_label("rien trouvé").is_some());
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    assert!(window.query_by_label("Chercher dans la conversation").is_none());
+    window.get_by_label("Message à Claude").type_text("retour");
+    frames(&mut window);
+    assert_eq!(window.get_by_label("Message à Claude").value().unwrap_or_default(), "retour", "the keyboard is back in the line");
+    assert!(!terminal.screen_text().contains("zzz"));
     atelier.shutdown();
 }
 

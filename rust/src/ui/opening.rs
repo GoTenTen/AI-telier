@@ -165,6 +165,17 @@ pub fn draw(painter: &egui::Painter, window: Rect, seconds: f32) {
     let gone = ((through - 0.2) / 0.6).clamp(0.0, 1.0);
     let shade = theme::mix(Color32::from_rgb(250, 249, 247), theme::mix(NIGHT, theme::ACCENT(), 0.16), gone * gone * (3.0 - 2.0 * gone));
     let white = theme::mix(NIGHT, shade, seen);
+    body(painter, &view, white);
+}
+
+/// The logo by itself, standing at a place: its openings show what is behind it.
+pub fn logo(painter: &egui::Painter, centre: Pos2, size: f32, turn: f32, colour: Color32) {
+    let scale = size / (2.0 * REACH);
+    body(painter, &View { centre, scale, turn, near: 0.0, start: scale }, colour);
+}
+
+/// The hexagon without its openings, its edges smoothed.
+fn body(painter: &egui::Painter, view: &View, white: Color32) {
     let mut body = egui::Mesh::default();
     for piece in slices() {
         let first = body.vertices.len() as u32;
@@ -178,8 +189,9 @@ pub fn draw(painter: &egui::Painter, window: Rect, seconds: f32) {
     }
     painter.add(Shape::mesh(body));
     // A fine line on every edge smooths it.
-    for line in std::iter::once(edge).chain(holes) {
-        painter.add(Shape::closed_line(line, Stroke::new(1.6, white)));
+    let fine = (view.scale * 0.1).clamp(0.8, 1.6);
+    for line in std::iter::once(hexagon()).chain(openings()) {
+        painter.add(Shape::closed_line(line.into_iter().map(|p| view.place(p)).collect(), Stroke::new(fine, white)));
     }
 }
 

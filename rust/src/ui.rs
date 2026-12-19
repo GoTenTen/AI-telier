@@ -27,7 +27,11 @@ use pages::Library;
 
 const PANE_MIN: f32 = 160.0;
 /// How long a page takes to show when it changes, in seconds.
-const PAGE_FADE: f32 = 0.14;
+/// How many discussions to take up again the empty work page shows.
+const LATELY: usize = 3;
+const PAGE_FADE: f32 = 0.24;
+/// How far below its place a page starts, in points.
+const PAGE_RISE: f32 = 14.0;
 const SIDE: f32 = 300.0;
 /// The side panel folded away.
 const RAIL: f32 = 44.0;
@@ -207,7 +211,11 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
             match pane {
                 Pane::Terminal(id) => {
                     if let Some(terminal) = self.terminals.iter().find(|t| t.id == *id).cloned() {
+                        let place = ui.max_rect();
                         self.app.terminal_panel(ui, &terminal);
+                        let life = self.app.life_of(ui.ctx(), &terminal.id, &terminal.view());
+                        let time = self.app.drift(ui.ctx());
+                        roulette::living_state(ui.painter(), place.expand(3.5), 8.0, life, time);
                     }
                 }
                 Pane::Agent(id) => {
@@ -469,6 +477,10 @@ pub struct App {
     done_rx: Receiver<Result<(), String>>,
     /// The aesthetic mode's chats, by session.
     chats: chat::Chats,
+    /// When each session that finished was first seen so, for its flash.
+    finished_at: std::collections::HashMap<String, f64>,
+    /// What each session's edge last showed.
+    lives: std::collections::HashMap<String, roulette::Life>,
     textures: pictures::Textures,
     roulette: roulette::Roulette,
     /// The session the roulette's bar writes to, when it shows one.
@@ -1331,7 +1343,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -2774,6 +2786,16 @@ impl App {
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 self.atelier.play_sound(Sound::Done);
             }
+            let mut flashing = self.state["settings"]["flash"] != "off";
+            if ui.checkbox(&mut flashing, "Icône qui clignote").on_hover_text("Dans la barre de Windows, quand une session a fini ou t'attend. Sans ça, il reste le son et le nombre dans le titre.").changed() {
+                let value = if flashing { "on" } else { "off" };
+                self.setting("flash", value);
+                self.state["settings"]["flash"] = Value::String(value.to_owned());
+                if !flashing {
+                    // One already flashing stops at once.
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Reset));
+                }
+            }
             if ui.add_enabled(playing.is_none(), egui::Button::new("Écouter les sons").min_size(vec2(ui.available_width(), 26.0))).clicked() {
                 self.play_all_sounds(ui.ctx());
             }
@@ -2983,7 +3005,27 @@ impl App {
         self.tree = tree;
     }
 
-    /// With nothing open, the four ways to start, as cards.
+    /// The discussions to take up again, the last used first: tasks and free sessions, not those filed away.
+    fn lately(&self) -> Vec<(bool, Value)> {
+        let kept = |key: &str| self.state[key].as_array().cloned().unwrap_or_default().into_iter().filter(|x| x["finished"].is_null() && x["running"] != true);
+        let mut found: Vec<(bool, Value)> = kept("tasks").map(|t| (true, t)).chain(kept("free_sessions").map(|s| (false, s))).collect();
+        found.sort_by(|a, b| b.1["used"].as_f64().unwrap_or(0.0).total_cmp(&a.1["used"].as_f64().unwrap_or(0.0)));
+        found.truncate(LATELY);
+        found
+    }
+
+    /// The folder a discussion works on, in words: the project's, or the Ai-telier's own for a free session.
+    fn works_in(&self, task: bool, entry: &Value) -> (String, String) {
+        if !task {
+            return ("Tous les projets".to_owned(), "Session libre : elle peut travailler sur chacun de tes projets".to_owned());
+        }
+        let project = entry["project"].as_str().unwrap_or("");
+        let path = self.state["project_list"].as_array().and_then(|list| list.iter().find(|p| p["name"] == project)?["path"].as_str()).unwrap_or("").replace('/', "\\");
+        let words = if path.is_empty() { project.to_owned() } else { format!("{project}  ·  {path}") };
+        (words, format!("Sa copie du projet : {}\nSa branche : {}", entry["folder"].as_str().unwrap_or("").replace('/', "\\"), entry["branch"].as_str().unwrap_or("")))
+    }
+
+    /// With nothing open: the logo, the last discussions to take up again, and the four ways to start.
     fn welcome(&mut self, ui: &mut egui::Ui) {
         let cards = [
             (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
@@ -2991,25 +3033,90 @@ impl App {
             (icon::FLAG, "Nouvelle mission", "Un super agent, Antigravity ou Claude, seul sur une mission."),
             (icon::ROBOT, "Nouvel agent", "Un agent local, gratuit, sur ta carte graphique, pour une petite tâche."),
         ];
-        let size = vec2(250.0, 118.0);
-        let gap = 14.0;
-        let columns = if ui.available_width() >= 2.0 * size.x + gap { 2.0 } else { 1.0 };
+        let lately = self.lately();
+        // With discussions to show, the ways to start are only small buttons.
+        let small = !lately.is_empty();
+        let room = ui.max_rect();
+        let gap = if small { 10.0 } else { 14.0 };
+        let size = if small { vec2(158.0, 40.0) } else { vec2(250.0, 118.0) };
+        let most = if small { 4.0 } else { 2.0 };
+        let columns = if room.width() >= most * size.x + (most - 1.0) * gap { most } else if room.width() >= 2.0 * size.x + gap { 2.0 } else { 1.0 };
         let rows = (cards.len() as f32 / columns).ceil();
-        let block = vec2(columns * size.x + (columns - 1.0) * gap, 60.0 + rows * size.y + (rows - 1.0) * gap);
-        let top_left = ui.max_rect().center() - block / 2.0;
-        ui.painter().text(top_left + vec2(block.x / 2.0, 0.0), egui::Align2::CENTER_TOP, "Par quoi commencer ?", theme::bold(22.0), theme::TEXT());
-        ui.put(egui::Rect::from_min_size(top_left + vec2(0.0, 32.0), vec2(block.x, 20.0)),
-               egui::Label::new(RichText::new("Rien d'ouvert pour l'instant.").color(theme::WEAK())));
+        let wide = columns * size.x + (columns - 1.0) * gap;
+        let row = 54.0;
+        let list = if small { lately.len() as f32 * (row + 8.0) + 18.0 } else { 0.0 };
+        let below = 62.0 + list + rows * size.y + (rows - 1.0) * gap;
+        // The logo only where there is room for it.
+        let logo = if room.height() >= below + 150.0 { 132.0 } else { 0.0 };
+        let top = (room.center().y - (below + logo) / 2.0).max(room.top() + 4.0);
+        let middle = room.center().x;
+        if logo > 0.0 {
+            // It turns, slowly, and floats a little.
+            let time = self.drift(ui.ctx());
+            let wave = |every: f64| (time / every * std::f64::consts::TAU).sin() as f32;
+            let turn = (time / 40.0 * std::f64::consts::TAU) as f32 % std::f32::consts::TAU + 0.1 * wave(7.0);
+            let ink = if theme::is_light() { Color32::from_rgb(38, 36, 34) } else { Color32::from_rgb(244, 243, 241) };
+            opening::logo(ui.painter(), egui::pos2(middle, top + 50.0 + 4.0 * wave(7.0)), 92.0, turn, ink);
+        }
+        let top = top + logo;
+        let (title, words) = if small { ("On reprend où ?", "Tes dernières discussions, dans leur dossier de travail.") } else { ("Par quoi commencer ?", "Rien d'ouvert pour l'instant.") };
+        ui.painter().text(egui::pos2(middle, top), egui::Align2::CENTER_TOP, title, theme::bold(22.0), theme::TEXT());
+        ui.put(egui::Rect::from_center_size(egui::pos2(middle, top + 42.0), vec2(wide.max(340.0).min(room.width()), 20.0)),
+               egui::Label::new(RichText::new(words).color(theme::WEAK())));
+        let mut again = None;
+        for (at, (task, entry)) in lately.iter().enumerate() {
+            let rect = egui::Rect::from_min_size(egui::pos2(middle - 330.0_f32.min(room.width() / 2.0 - 4.0), top + 64.0 + at as f32 * (row + 8.0)), vec2(660.0_f32.min(room.width() - 8.0), row));
+            let name = entry[if *task { "title" } else { "name" }].as_str().unwrap_or("").to_owned();
+            let (folder, more) = self.works_in(*task, entry);
+            let response = ui.interact(rect, egui::Id::new(("lately", at)), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Reprendre : {name}, dans {folder}")));
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
+            let painter = ui.painter();
+            theme::button_box(painter, rect, 10.0, lit, response.is_pointer_button_down_on());
+            painter.extend(if *task { Mark::of(entry) } else { Mark::Dot }.shapes(egui::pos2(rect.left() + 20.0, rect.top() + 18.0), 5.0, theme::ACCENT()));
+            let (text, below) = (rect.left() + 38.0, rect.top() + 37.0);
+            let when = pages::day_of(entry["used"].as_f64().unwrap_or(0.0));
+            let font = egui::FontId::proportional(12.0);
+            let ink = theme::mix(theme::WEAK(), theme::ACCENT(), 0.35 + 0.65 * lit);
+            let end = painter.text(egui::pos2(rect.right() - 14.0, rect.top() + 18.0), egui::Align2::RIGHT_CENTER, "Reprendre", egui::FontId::proportional(13.0), ink);
+            let then = painter.text(egui::pos2(rect.right() - 14.0, below), egui::Align2::RIGHT_CENTER, when, font.clone(), theme::WEAK());
+            let (shown, _) = elide(ui, &name, &theme::bold(14.0), end.left() - text - 12.0);
+            painter.text(egui::pos2(text, rect.top() + 18.0), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
+            if let Some(font) = theme::icon_font(12.0) {
+                painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, theme::WEAK());
+            }
+            let (shown, _) = elide(ui, &folder, &font, then.left() - text - 32.0);
+            painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, theme::WEAK());
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(more).clicked() {
+                again = Some((*task, entry.clone()));
+            }
+        }
+        match again {
+            Some((true, task)) => return self.open_task(&task),
+            Some((false, free)) => return self.resume_free(free["id"].as_str().unwrap_or("")),
+            None => {}
+        }
         let mut chosen = None;
+        let corner = egui::pos2(middle - wide / 2.0, top + 62.0 + list);
         for (at, (glyph, name, words)) in cards.iter().enumerate() {
-            let (column, row) = ((at as f32) % columns, (at as f32 / columns).floor());
-            let rect = egui::Rect::from_min_size(top_left + vec2(column * (size.x + gap), 60.0 + row * (size.y + gap)), size);
+            let (column, line) = ((at as f32) % columns, (at as f32 / columns).floor());
+            let rect = egui::Rect::from_min_size(corner + vec2(column * (size.x + gap), line * (size.y + gap)), size);
             let response = ui.interact(rect, egui::Id::new(("welcome", at)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
-            let hovered = response.hovered();
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, 0.15);
-            let rect = rect.translate(vec2(0.0, -3.0 * lit));
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
             let painter = ui.painter();
+            if small {
+                theme::button_box(painter, rect, 9.0, lit, response.is_pointer_button_down_on());
+                if let Some(font) = theme::icon_font(14.0) {
+                    painter.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, font, theme::ACCENT());
+                }
+                painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), theme::TEXT());
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*words).clicked() {
+                    chosen = Some(at);
+                }
+                continue;
+            }
+            let rect = rect.translate(vec2(0.0, -3.0 * lit));
             if lit > 0.0 {
                 theme::neon_box(painter, rect, 12.0, lit, lit, 0.0);
                 painter.rect_filled(rect.shrink(1.5), 10.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
@@ -3098,6 +3205,12 @@ impl App {
         self.tree.active_tiles().into_iter().filter_map(|tile| {
             Some((self.tree.tiles.get_pane(&tile)?.clone(), self.tree.tiles.rect(tile)?))
         }).collect()
+    }
+
+    /// What a session's edge shows, and how many of its messages are still coming in, as the tests see them.
+    pub fn liveliness(&self, id: &str) -> (String, usize) {
+        let life = self.lives.get(id).map(|life| format!("{life:?}")).unwrap_or_default();
+        (life, self.chats.get(id).map_or(0, |chat| chat.arriving()))
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
@@ -4190,7 +4303,7 @@ impl App {
             if let Some(sound) = sound {
                 self.atelier.play_sound(sound);
             }
-            if fresh {
+            if fresh && self.state["settings"]["flash"] != "off" {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             }
         }
@@ -4349,6 +4462,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.keep_drafts(true);
         self.atelier.shutdown();
     }
 }
@@ -4371,6 +4485,7 @@ impl App {
         if accent != theme::accent_id() {
             theme::set_accent(ctx, accent);
         }
+        self.keep_drafts(false);
         self.take_picture(ctx);
         self.paste_image();
         self.drop_images(ctx);
@@ -4537,16 +4652,22 @@ impl App {
                 theme::aurora(ui.painter(), place, self.drift(&ctx));
             }
             let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
-            if shown < 1.0 && self.tab != Tab::Work {
-                ui.set_opacity(0.35 + 0.65 * egui::emath::easing::cubic_out(shown));
+            let eased = egui::emath::easing::cubic_out(shown);
+            let mut rise = 0.0;
+            if shown < 1.0 {
+                ui.set_opacity(0.1 + 0.9 * eased);
+                if self.state["settings"]["motion"] != "off" {
+                    rise = PAGE_RISE * (1.0 - eased);
+                }
                 ctx.request_repaint();
             }
-            match self.tab {
+            // Only its picture moves: what is clicked is already in its place.
+            ui.with_visual_transform(egui::emath::TSTransform::from_translation(vec2(0.0, rise)), |ui| match self.tab {
                 Tab::Work => self.panels(ui),
                 Tab::Projects => self.projects_page(ui),
                 Tab::Models => self.models_page(ui),
                 _ => self.column_page(ui),
-            }
+            });
         });
         if !self.notice.is_empty() && matches!(self.dialog, Dialog::None) {
             self.notice_bubble(&ctx);
