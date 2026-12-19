@@ -437,7 +437,7 @@ impl App {
         let width = ui.available_width();
         let now = ui.input(|i| i.time);
         let before = chat.known.replace(items.len());
-        if let Some(before) = before && items.len() > before && items.len() - before <= COMES_MOST && self.state["settings"]["motion"] != "off" {
+        if let Some(before) = before && items.len() > before && items.len() - before <= COMES_MOST && Clock::of(ui.ctx()).front && self.state["settings"]["motion"] != "off" {
             chat.arrived.extend((before..items.len()).map(|at| (at, now + (at - before) as f64 * COMES_APART)));
         } else if before.is_some_and(|before| items.len() < before) {
             chat.arrived.clear();

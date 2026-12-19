@@ -347,8 +347,8 @@ joueur validait chaque jour des dizaines de commandes.
   image dessinée une fois par point (au lieu de trois cercles) : environ
   10 Mo de moins sur la carte. Recherche sur la carte : les scripts trouvés
   brillent 10 % de plus, les autres 10 % de moins (`search_shine`).
-- Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
-  retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
+- Processeur au repos : l'aurore se redessine environ 30 fois par seconde (egui
+  retire 1/60 s de toute attente), le logo de la page vide environ 100 fois,
   et plus du tout quand la fenêtre n'est pas devant ou est réduite
   (`Atelier::front`, mis à jour à chaque image). Les nouvelles des sessions
   (`wake`) sont dessinées environ 30 fois par seconde devant, 7 derrière.
@@ -497,3 +497,6 @@ Paramètres.
   et flotte sur la page vide. « Fond animé » éteint : rien ne bouge.
 - Page vide : les trois dernières discussions (`used`) avec leur projet et son
   dossier ; la copie et la branche au survol.
+- Tout ce qui bouge tout seul suit `Clock` (`src/ui.rs`), pas l'heure d'egui :
+  elle s'arrête quand la fenêtre n'est pas devant et repart de là. L'éclat vert
+  d'une session finie entre-temps reste allumé et s'éteint au retour.

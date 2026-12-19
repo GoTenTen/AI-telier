@@ -253,11 +253,13 @@ impl App {
     fn life_now(&mut self, ctx: &egui::Context, id: &str, view: &Value) -> Life {
         let finished = view["alive"] == true && view["asking"] != true && view["waiting"] == true;
         let moving = self.state["settings"]["motion"] != "off";
-        let now = ctx.input(|i| i.time);
+        let clock = Clock::of(ctx);
+        let now = clock.time;
         if !finished {
             self.finished_at.remove(id);
         } else if !self.finished_at.contains_key(id) {
-            self.finished_at.insert(id.to_owned(), now);
+            // Behind another window it stays at its brightest, to be seen on the way back.
+            self.finished_at.insert(id.to_owned(), if clock.front { now } else { now - 0.2 * FLASH });
         }
         if view["alive"] != true {
             return Life::Calm;
@@ -270,7 +272,7 @@ impl App {
             if !moving || along >= 1.0 {
                 return Life::Calm;
             }
-            ctx.request_repaint();
+            clock.again(ctx, std::time::Duration::ZERO);
             return Life::Done(along);
         }
         if view["working"] == true { Life::Working } else { Life::Calm }

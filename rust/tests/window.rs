@@ -3887,6 +3887,20 @@ fn edges_and_messages_move_only_for_news() {
     assert!(life(&window).starts_with("Done"), "{}", life(&window));
     for _ in 0..110 { window.step(); }
     assert_eq!(life(&window), "Calm", "one flash, then nothing");
+    // Behind another window the flash waits, lit, and goes out on the way back.
+    let front = |window: &mut Harness<'_, App>, front| window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(front);
+    front(&mut window, false);
+    acts(0.0);
+    window.step();
+    acts(10.0);
+    window.step();
+    let held = life(&window);
+    assert!(held.starts_with("Done"), "{held}");
+    for _ in 0..200 { window.step(); }
+    assert_eq!(life(&window), held, "nothing moves");
+    front(&mut window, true);
+    for _ in 0..110 { window.step(); }
+    assert_eq!(life(&window), "Calm");
     atelier.send_text(&terminal, "show-menu");
     wait_until(&mut window, "the question", || terminal.screen_text().contains("Do you want to proceed?"));
     window.step();

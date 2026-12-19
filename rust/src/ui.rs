@@ -249,15 +249,16 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
             let painter = ui.painter();
             if state.active {
                 let moving = self.app.state["settings"]["motion"] != "off";
-                let time = if moving { ui.ctx().input(|i| i.time) } else { 0.0 };
+                let clock = Clock::of(ui.ctx());
+                let time = if moving { clock.time } else { 0.0 };
                 let strength = if theme::is_light() { 0.75 } else { 0.6 };
                 let (left, right) = (theme::drifting(time, 0.0).gamma_multiply(strength), theme::drifting(time, 9.0).gamma_multiply(strength));
                 // The edge: the lights, then the tab's own fill one point inside, open at the bottom onto its session.
                 theme::gradient_box(painter, rect, 0.0, left, right);
                 painter.rect_filled(egui::Rect::from_min_max(rect.min + vec2(1.0, 1.0), egui::pos2(rect.right() - 1.0, rect.bottom() + 1.0)), 0.0, fill);
-                if moving && self.app.atelier.front.load(Ordering::Relaxed) {
+                if moving {
                     // A colour that turns in forty seconds: ten pictures a second are plenty.
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    clock.again(ui.ctx(), std::time::Duration::from_millis(100));
                 }
             } else {
                 painter.rect_filled(rect.shrink(0.5), 0.0, fill);
@@ -344,9 +345,48 @@ pub struct Probe {
     pub tab: Option<String>,
 }
 
-/// How long a moving picture waits for its next frame: the aurora drifts so
-/// slowly that fifteen a second are enough (egui takes a frame off the wait).
-pub const DRIFT_FRAME: std::time::Duration = std::time::Duration::from_millis(80);
+/// How long a moving picture waits for its next frame: what drifts does so slowly
+/// that twenty a second are enough (egui takes a frame off the wait).
+pub const DRIFT_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Seconds for the logo of the empty page to turn once.
+const LOGO_TURN: f64 = 24.0;
+
+/// Its next frame: each one of a 60 Hz screen, about a hundred a second on a
+/// faster one, where following the screen would keep the processor busy for nothing.
+const LOGO_FRAME: std::time::Duration = std::time::Duration::from_millis(23);
+
+/// The time that everything moving by itself goes by. It stops while the window
+/// is behind another, then goes on from there: news drawn meanwhile moves nothing.
+#[derive(Clone, Copy, Default)]
+struct Clock {
+    time: f64,
+    read_at: f64,
+    front: bool,
+}
+
+impl Clock {
+    /// The longest step between two frames: after a rest it does not jump.
+    const STEP: f64 = 0.25;
+
+    fn of(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp(egui::Id::new("clock"))).unwrap_or_default()
+    }
+
+    /// Once a frame, with whether the window is in front.
+    fn tick(ctx: &egui::Context, front: bool) {
+        let (before, now) = (Self::of(ctx), ctx.input(|i| i.time));
+        let step = if front && before.front { (now - before.read_at).clamp(0.0, Self::STEP) } else { 0.0 };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("clock"), Self { time: before.time + step, read_at: now, front }));
+    }
+
+    /// Asks for a next frame, only in front.
+    fn again(self, ctx: &egui::Context, after: std::time::Duration) {
+        if self.front {
+            ctx.request_repaint_after(after);
+        }
+    }
+}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -831,12 +871,13 @@ fn bond(ui: &mut egui::Ui, glyph: char, name: &str, ready: bool) {
             painter.text(middle, egui::Align2::CENTER_CENTER, icon::CHECK, font, theme::DEEP());
         }
     } else {
-        let turn = (ui.input(|i| i.time) * 3.0) as usize % 3;
+        let clock = Clock::of(ui.ctx());
+        let turn = (clock.time * 3.0) as usize % 3;
         for dot in 0..3 {
             let colour = if dot == turn { theme::ACCENT() } else { theme::ACCENT().gamma_multiply(0.35) };
             painter.circle_filled(middle + vec2((dot as f32 - 1.0) * 9.0, 0.0), 3.0, colour);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        clock.again(ui.ctx(), std::time::Duration::from_millis(120));
     }
     ui.add_space(8.0);
 }
@@ -3051,10 +3092,14 @@ impl App {
         let top = (room.center().y - (below + logo) / 2.0).max(room.top() + 4.0);
         let middle = room.center().x;
         if logo > 0.0 {
-            // It turns, slowly, and floats a little.
+            // It turns, slowly, and floats a little. Its straight edges show every
+            // step: it is drawn far more often than the lights.
             let time = self.drift(ui.ctx());
+            if self.state["settings"]["motion"] != "off" {
+                Clock::of(ui.ctx()).again(ui.ctx(), LOGO_FRAME);
+            }
             let wave = |every: f64| (time / every * std::f64::consts::TAU).sin() as f32;
-            let turn = (time / 40.0 * std::f64::consts::TAU) as f32 % std::f32::consts::TAU + 0.1 * wave(7.0);
+            let turn = (time / LOGO_TURN * std::f64::consts::TAU) as f32 % std::f32::consts::TAU + 0.1 * wave(7.0);
             let ink = if theme::is_light() { Color32::from_rgb(38, 36, 34) } else { Color32::from_rgb(244, 243, 241) };
             opening::logo(ui.painter(), egui::pos2(middle, top + 50.0 + 4.0 * wave(7.0)), 92.0, turn, ink);
         }
@@ -4474,6 +4519,7 @@ impl App {
         // A probe's window is never in front: it can be told to act as if it were.
         let told = self.probe.is_some() && std::env::var("ATELIER_PROBE_AWAKE").is_ok();
         self.atelier.front.store(front || told, Ordering::Relaxed);
+        Clock::tick(ctx, front || told);
         if self.atelier.quitting.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -4583,10 +4629,9 @@ impl App {
         if self.state["settings"]["motion"] == "off" {
             return 0.0;
         }
-        if self.atelier.front.load(Ordering::Relaxed) {
-            ctx.request_repaint_after(DRIFT_FRAME);
-        }
-        ctx.input(|i| i.time)
+        let clock = Clock::of(ctx);
+        clock.again(ctx, DRIFT_FRAME);
+        clock.time
     }
 
     /// The same window, the logo coming first: not with the moving background off.
@@ -4683,6 +4728,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_stops_behind_another_window_and_never_jumps() {
+        let ctx = egui::Context::default();
+        let at = |time: f64, front: bool| {
+            let _ = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| Clock::tick(ui.ctx(), front));
+            Clock::of(&ctx).time
+        };
+        assert_eq!(at(100.0, true), 0.0);
+        assert!((at(100.1, true) - 0.1).abs() < 1e-9);
+        for seconds in 1..60 {
+            assert!((at(100.1 + seconds as f64, false) - 0.1).abs() < 1e-9, "still while behind");
+        }
+        assert!((at(170.0, true) - 0.1).abs() < 1e-9, "no jump on the way back");
+        assert!((at(170.1, true) - 0.2).abs() < 1e-9);
+        assert!((at(300.0, true) - 0.45).abs() < 1e-9, "nor after a rest");
+    }
 
     #[test]
     fn the_session_says_when_it_starts_again() {
