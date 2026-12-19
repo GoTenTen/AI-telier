@@ -255,7 +255,11 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.microphone_button(ui, terminal));
             let room = ui.available_width() - TOOLS.y - ui.spacing().item_spacing.x;
             let hint = format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal));
-            send |= self.draft_field(ui, terminal, room, &hint, true).0;
+            let (asked, field) = self.draft_field(ui, terminal, room, &hint, true);
+            send |= asked;
+            let led = self.state["tasks"].as_array().into_iter().flatten().any(|t| terminal.spec.task.as_deref() == t["id"].as_str() && (t["super"] == true || t["subagent"] == true));
+            let time = self.drift(ui.ctx());
+            theme::living_edge(ui.painter(), field.rect, 7.0, time, led);
             let (place, _) = ui.allocate_exact_size(vec2(TOOLS.y, 34.0), Sense::hover());
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.bar_images_menu(ui, terminal));
         });

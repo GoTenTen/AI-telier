@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::pages::{chip, day_of, fact, open_folder, section};
+use super::pages::{chip, chip_with, day_of, fact, open_folder, section};
 use super::*;
 use crate::insights::{ART_KINDS, local_date};
 
@@ -32,6 +32,20 @@ impl Shown {
             Shown::Metrics => "Métriques",
             Shown::Map => "Carte du code",
             Shown::Art(kind) => ART_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, l)| *l).unwrap_or(""),
+        }
+    }
+
+    fn icon(self) -> char {
+        match self {
+            Shown::Discussions => icon::CHAT,
+            Shown::Checks => icon::CHECK,
+            Shown::Commits => icon::HISTORY,
+            Shown::Docs => icon::DOCUMENT,
+            Shown::Metrics => icon::CHART,
+            Shown::Map => icon::NETWORK,
+            Shown::Art("animations") => icon::VIDEO,
+            Shown::Art("ecrans") => icon::SCREEN,
+            Shown::Art(_) => icon::PICTURE,
         }
     }
 
@@ -543,7 +557,7 @@ impl App {
                     let (rule, _) = ui.allocate_exact_size(vec2(9.0, 26.0), Sense::hover());
                     ui.painter().vline(rule.center().x, rule.y_range().shrink(4.0), egui::Stroke::new(1.0, theme::EDGE()));
                 }
-                if chip(ui, tab.label(), self.insights.shown == *tab).clicked() {
+                if chip_with(ui, Some(tab.icon()), tab.label(), self.insights.shown == *tab).clicked() {
                     self.insights.shown = *tab;
                 }
             }
