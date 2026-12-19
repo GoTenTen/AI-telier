@@ -905,6 +905,10 @@ fn a_request_is_allowed_for_good_from_the_window() {
     assert_eq!(world.atelier.always_allowed("Demo"), vec!["whoami"], "nothing added twice");
     click(&mut window, "Fermer");
     click(&mut window, "Paramètres");
+    // Further down the page than the window is tall.
+    window.get_by_label("Leurs demandes").scroll_to_me();
+    for _ in 0..40 { window.step(); }
+    assert!(window.get_by_label("Leurs demandes").rect().bottom() < 1100.0);
     click(&mut window, "Leurs demandes");
     assert!(window.query_by_label("déjà toujours autorisée").is_some(), "the request says it is allowed");
     assert!(window.query_by_label("Toujours autoriser…").is_none(), "and offers nothing more");
@@ -3816,6 +3820,106 @@ fn the_line_keeps_what_is_written_and_recalls_what_was_sent() {
     window.state_mut().show_terminal(&again.id);
     turned(&mut window);
     assert_eq!(line(&window), "le deuxième bis", "and the first still has its own");
+    atelier.shutdown();
+}
+
+/// With nothing open, the last discussions can be taken up again, each with the folder it works on.
+#[test]
+fn the_empty_page_offers_the_last_discussions_with_their_folder() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    let start = |title: &str| {
+        let task = atelier.start_task(title, Some("Demo"), Vec::new(), Some("claude")).unwrap();
+        atelier.close_terminal(task["terminal"].as_str().unwrap());
+        std::thread::sleep(Duration::from_millis(30));
+        task["id"].as_str().unwrap().to_owned()
+    };
+    let (_oldest, gate, filed) = (start("Oldest"), start("Fix the gate"), start("Filed away"));
+    atelier.finish_task(&filed, true).unwrap();
+    let free = atelier.open_free_session("claude").unwrap();
+    atelier.close_terminal(&free.id);
+    std::thread::sleep(Duration::from_millis(30));
+    let late = start("Last one");
+    let mut window = world.window();
+    frames(&mut window);
+    let path = world.repo.to_string_lossy().replace('/', "\\");
+    let top = |window: &Harness<'_, App>, words: &str| window.get_by_label_contains(&format!("Reprendre : {words}")).rect().top();
+    assert!(window.query_by_label(&format!("Reprendre : Fix the gate, dans Demo  ·  {path}")).is_some(), "the project and where it is");
+    assert!(window.query_by_label("Reprendre : Session libre 1, dans Tous les projets").is_some());
+    assert!(top(&window, "Last one") < top(&window, "Session libre 1") && top(&window, "Session libre 1") < top(&window, "Fix the gate"), "the last used first");
+    assert!(window.query_by_label_contains("Reprendre : Oldest").is_none(), "three at most");
+    assert!(window.query_by_label_contains("Reprendre : Filed away").is_none());
+    assert!(window.query_by_label("Commencer : Nouvelle tâche").is_some(), "the ways to start stay");
+    // Taken up again, then closed: the last used now.
+    window.get_by_label_contains("Reprendre : Fix the gate").click();
+    frames(&mut window);
+    assert_eq!(atelier.task_view(&gate).unwrap()["running"], true);
+    assert_eq!(atelier.task_view(&late).unwrap()["running"], false);
+    let running = atelier.task_view(&gate).unwrap()["terminal"].as_str().unwrap().to_owned();
+    atelier.close_terminal(&running);
+    wait_for(&mut window, "the empty page", |w| w.query_by_label_contains("Reprendre : Fix the gate").is_some());
+    wait_for(&mut window, "the new order", |w| top(w, "Fix the gate") < top(w, "Last one"));
+    atelier.shutdown();
+}
+
+/// A session's edge says it works, waits or has just finished; new messages slide in, not those read at first.
+#[test]
+fn edges_and_messages_move_only_for_news() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut App| { app.tick(ui.ctx()); app.draw(ui); }, App::new(atelier.clone(), None));
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    let life = |window: &Harness<'_, App>| window.state().liveliness(&terminal.id).0;
+    let now = atelier::system::now;
+    let acts = |last: f64| *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now() - last, seen: now() - 60.0, burst: Some(now() - 50.0), ..Default::default() };
+    acts(0.0);
+    window.step();
+    assert_eq!(life(&window), "Working");
+    acts(10.0);
+    window.step();
+    assert!(life(&window).starts_with("Done"), "{}", life(&window));
+    for _ in 0..110 { window.step(); }
+    assert_eq!(life(&window), "Calm", "one flash, then nothing");
+    atelier.send_text(&terminal, "show-menu");
+    wait_until(&mut window, "the question", || terminal.screen_text().contains("Do you want to proceed?"));
+    window.step();
+    assert_eq!(life(&window), "Asking");
+
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let mut text = said("première") + &said("deuxième");
+    fs::write(&file, &text).unwrap();
+    let came = |window: &mut Harness<'_, App>, text: &str, words: &str| {
+        fs::write(&file, text).unwrap();
+        for _ in 0..600 {
+            window.step();
+            if window.query_by_label(words).is_some() {
+                return window.state().liveliness(&terminal.id).1;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{words} never came");
+    };
+    assert_eq!(came(&mut window, &text, "deuxième"), 0, "what was there is just shown");
+    text += &said("troisième");
+    assert_eq!(came(&mut window, &text, "troisième"), 1);
+    for _ in 0..40 { window.step(); }
+    assert_eq!(window.state().liveliness(&terminal.id).1, 0, "in its place");
+    // With nothing moving: no flash, no slide.
+    atelier.change_setting("motion", "off").unwrap();
+    for _ in 0..70 { window.step(); std::thread::sleep(Duration::from_millis(20)); }
+    text += &said("quatrième");
+    assert_eq!(came(&mut window, &text, "quatrième"), 0);
     atelier.shutdown();
 }
 

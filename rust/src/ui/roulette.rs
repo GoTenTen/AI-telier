@@ -177,6 +177,42 @@ struct Face {
     asking: bool,
     /// It answers to a chief: a mission, a sub agent, a local agent.
     led: bool,
+    /// How its edge shows its state.
+    life: Life,
+}
+
+/// What a session's edge shows: nothing, its work, a wait for the player, or its end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Life {
+    Calm,
+    Working,
+    Asking,
+    /// Just finished: how far the flash has gone, from 0 to 1.
+    Done(f32),
+}
+
+/// One slow breath of a session that works, and the flash of one that finishes, in seconds.
+const BREATH: f64 = 3.2;
+const FLASH: f64 = 1.6;
+
+/// A session's edge: it breathes while it works, stays lit while it waits for the
+/// player, and flashes once when it finishes. `time` is 0 with nothing moving.
+pub(super) fn living_state(painter: &egui::Painter, rect: Rect, radius: f32, life: Life, time: f64) {
+    let (colour, lit) = match life {
+        Life::Calm => return,
+        Life::Working if time == 0.0 => (theme::ACCENT(), 0.45),
+        Life::Working => (theme::ACCENT(), 0.12 + 0.88 * (0.5 - 0.5 * (time / BREATH * std::f64::consts::TAU).cos()) as f32),
+        Life::Asking => (WAIT, 0.85),
+        Life::Done(along) => (OK, (along / 0.2).min(1.0) * (1.0 - ((along - 0.2) / 0.8).max(0.0)).powf(1.5)),
+    };
+    painter.rect_stroke(rect, radius, Stroke::new(1.6, colour.gamma_multiply(lit)), egui::StrokeKind::Inside);
+    // A glow around it, lighter and lighter.
+    const RINGS: i32 = 7;
+    for ring in 0..RINGS {
+        let far = (ring as f32 + 0.5) / RINGS as f32;
+        let out = 1.4 * ring as f32;
+        painter.rect_stroke(rect.expand(out), radius + out, Stroke::new(1.5, colour.gamma_multiply(lit * 0.34 * (1.0 - far) * (1.0 - far))), egui::StrokeKind::Outside);
+    }
 }
 
 /// What is open, as the window reads it for one frame.
@@ -199,6 +235,47 @@ impl Open<'_> {
 }
 
 impl App {
+    /// What a session's edge shows now, from its state as the window reads it.
+    pub(super) fn life_of(&mut self, ctx: &egui::Context, id: &str, view: &Value) -> Life {
+        // To see each in a probe's picture, one for each session: ATELIER_PROBE_LIFE=working,asking,done.
+        let asked = self.probe.as_ref().and_then(|_| std::env::var("ATELIER_PROBE_LIFE").ok());
+        let at = self.atelier.terminals().iter().position(|t| t.id == id).unwrap_or(0);
+        let life = match asked.as_deref().and_then(|all| all.split(',').nth(at)) {
+            Some("working") => Life::Working,
+            Some("asking") => Life::Asking,
+            Some("done") => Life::Done(0.3),
+            _ => self.life_now(ctx, id, view),
+        };
+        self.lives.insert(id.to_owned(), life);
+        life
+    }
+
+    fn life_now(&mut self, ctx: &egui::Context, id: &str, view: &Value) -> Life {
+        let finished = view["alive"] == true && view["asking"] != true && view["waiting"] == true;
+        let moving = self.state["settings"]["motion"] != "off";
+        let now = ctx.input(|i| i.time);
+        if !finished {
+            self.finished_at.remove(id);
+        } else if !self.finished_at.contains_key(id) {
+            self.finished_at.insert(id.to_owned(), now);
+        }
+        if view["alive"] != true {
+            return Life::Calm;
+        }
+        if view["asking"] == true {
+            return Life::Asking;
+        }
+        if let Some(at) = self.finished_at.get(id) {
+            let along = ((now - at) / FLASH) as f32;
+            if !moving || along >= 1.0 {
+                return Life::Calm;
+            }
+            ctx.request_repaint();
+            return Life::Done(along);
+        }
+        if view["working"] == true { Life::Working } else { Life::Calm }
+    }
+
     /// Whether the sessions are shown as a roulette, or side by side.
     pub(super) fn shows_roulette(&self) -> bool {
         self.state["settings"]["layout"] != "grid"
@@ -287,12 +364,13 @@ impl App {
     }
 
     /// Every session, in an order that stays: the free ones, the tasks, the local agents, Blender.
-    fn faces(&self, open: &Open) -> Vec<Face> {
+    fn faces(&mut self, ctx: &egui::Context, open: &Open) -> Vec<Face> {
         let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
         let mut ordered: Vec<&Arc<Terminal>> = open.terminals.iter().collect();
         ordered.sort_by_key(|t| t.spec.task.is_some());
+        let lives: Vec<Life> = ordered.iter().map(|t| self.life_of(ctx, &t.id, &t.view())).collect();
         let name = |pane: &Pane| self.pane_name(pane, open.terminals, open.agents);
-        let mut faces: Vec<Face> = ordered.into_iter().map(|terminal| {
+        let mut faces: Vec<Face> = ordered.into_iter().zip(lives).map(|(terminal, life)| {
             let view = terminal.view();
             let task = terminal.spec.task.as_deref().and_then(|id| tasks.iter().find(|t| t["id"] == id));
             let worked = task.map(|t| &t["worked"]).unwrap_or(&view["worked"]).as_i64().unwrap_or(0);
@@ -310,25 +388,26 @@ impl App {
             let pane = Pane::Terminal(terminal.id.clone());
             Face { name: name(&pane), pane, kind: terminal.spec.kind.clone(), model: view["live_model"].as_str().unwrap_or("").to_owned(),
                    mark: task.map(Mark::of).unwrap_or(Mark::Dot), colour: session_colour(&view), state, asking: view["asking"] == true,
-                   led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true) }
+                   led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true), life }
         }).collect();
         for agent in open.agents {
             let view = agent.view();
             let status = view["status"].as_str().unwrap_or("");
             let pane = Pane::Agent(agent.setup.ident.clone());
             faces.push(Face { name: name(&pane), pane, kind: "agent".to_owned(), model: "Modèle local".to_owned(), mark: Mark::Dot,
-                              colour: status_colour(status), state: capitalised(status_label(status)), asking: false, led: true });
+                              colour: status_colour(status), state: capitalised(status_label(status)), asking: false, led: true,
+                              life: if status == "running" { Life::Working } else { Life::Calm } });
         }
         if open.blender {
             faces.push(Face { pane: Pane::Blender, name: "Blender".to_owned(), kind: "blender".to_owned(), model: String::new(), mark: Mark::Dot,
-                              colour: OK, state: String::new(), asking: false, led: true });
+                              colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm });
         }
         faces
     }
 
     /// The whole work area as a roulette.
     pub(super) fn show_roulette(&mut self, ui: &mut egui::Ui, open: &Open) {
-        let mut faces = self.faces(open);
+        let mut faces = self.faces(ui.ctx(), open);
         if let Some(at) = self.roulette.probe_aside
             && let Some(face) = faces.get(at) {
             self.roulette.aside = Some(face.pane.clone());
@@ -542,6 +621,10 @@ impl App {
         painter.rect_filled(middle, 12.0, theme::DEEP().gamma_multiply(dim));
         let edge = if face.asking { WAIT } else if response.hovered() { theme::WEAK() } else { theme::HELD() };
         painter.rect_stroke(middle, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        // Fainter the further it is; its glow goes past the card, not past the stage.
+        let mut around = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage.expand(8.0)));
+        around.multiply_opacity(seen * (1.0 - 0.7 * dim));
+        living_state(&around, middle, 12.0, face.life, self.drift(ui.ctx()));
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
             let end = list.next_idx();
@@ -659,7 +742,10 @@ impl App {
         }
 
         let lit = if here.pane == aside.pane { second } else { first };
-        ui.painter().rect_stroke(lit, 12.0, Stroke::new(1.5, if here.asking { WAIT } else { theme::ACCENT() }), egui::StrokeKind::Inside);
+        // A finishing one keeps its flash.
+        if !matches!(here.life, Life::Done(_)) {
+            ui.painter().rect_stroke(lit, 12.0, Stroke::new(1.5, if here.asking { WAIT } else { theme::ACCENT() }), egui::StrokeKind::Inside);
+        }
         if ui.input(|i| i.pointer.any_pressed()) {
             if ui.rect_contains_pointer(second) && aside.pane != Pane::Blender {
                 self.work_in(&aside.pane, true);
@@ -690,6 +776,7 @@ impl App {
         });
         let edge = if face.asking { WAIT } else { theme::HELD() };
         ui.painter().rect_stroke(card, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        living_state(ui.painter(), card, 12.0, face.life, self.drift(ui.ctx()));
     }
 
     /// The row of medallions: each session's logo and its state, the one in the

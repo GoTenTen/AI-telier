@@ -56,7 +56,17 @@ pub(super) struct Chat {
     recalled: Option<(usize, String)>,
     /// Looking for words in what was said (Ctrl+F).
     find: Option<Find>,
+    /// How many things said were there at the last frame, and those that came since, with when.
+    known: Option<usize>,
+    arrived: HashMap<usize, f64>,
 }
+
+/// How long a message takes to come in from its side, how far from, and between two that come together.
+const COMES: f64 = 0.32;
+const COMES_FROM: f32 = 26.0;
+const COMES_APART: f64 = 0.09;
+/// More than this at once is a conversation being read, not messages coming.
+const COMES_MOST: usize = 8;
 
 /// What is looked for in a conversation.
 #[derive(Default)]
@@ -164,7 +174,7 @@ impl Default for Chat {
     fn default() -> Self {
         Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
                shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false,
-               lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None, find: None }
+               lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None, find: None, known: None, arrived: HashMap::new() }
     }
 }
 
@@ -199,6 +209,11 @@ impl Chat {
         self.draft = words.clone();
         self.recalled = Some((wanted, words));
         self.focus_draft = true;
+    }
+
+    /// How many messages are still sliding in.
+    pub(super) fn arriving(&self) -> usize {
+        self.arrived.len()
     }
 
     /// What was said, as last read.
@@ -321,6 +336,10 @@ impl App {
         if written_to && matches!(self.dialog, Dialog::None) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             chat.find.get_or_insert_default().focus = true;
         }
+        // To see it in a probe's picture: ATELIER_PROBE_FIND=words.
+        if chat.find.is_none() && self.probe.is_some() && let Ok(text) = std::env::var("ATELIER_PROBE_FIND") {
+            chat.find = Some(Find { text, ..Find::default() });
+        }
         chat.find.is_some()
     }
 
@@ -416,6 +435,17 @@ impl App {
             return;
         }
         let width = ui.available_width();
+        let now = ui.input(|i| i.time);
+        let before = chat.known.replace(items.len());
+        if let Some(before) = before && items.len() > before && items.len() - before <= COMES_MOST && self.state["settings"]["motion"] != "off" {
+            chat.arrived.extend((before..items.len()).map(|at| (at, now + (at - before) as f64 * COMES_APART)));
+        } else if before.is_some_and(|before| items.len() < before) {
+            chat.arrived.clear();
+        }
+        chat.arrived.retain(|_, at| now - *at < COMES);
+        if !chat.arrived.is_empty() {
+            ui.ctx().request_repaint();
+        }
         let sought = chat.find.as_ref().and_then(|find| find.hits.get(find.at).copied());
         let jump = chat.find.as_mut().is_some_and(|find| std::mem::take(&mut find.jump));
         if let (true, Some(at)) = (jump, sought) {
@@ -444,6 +474,14 @@ impl App {
             ui.add_space(8.0);
         }
         for (at, item) in items.iter().enumerate().skip(first) {
+            // One that just came slides in from its side: only its picture moves.
+            let along = chat.arrived.get(&at).map_or(1.0, |from| ((now - from) / COMES).clamp(0.0, 1.0) as f32);
+            let side = if matches!(item, Item::Asked(_) | Item::Pictures(_)) { 1.0 } else { -1.0 };
+            let moved = vec2(side * COMES_FROM * (1.0 - egui::emath::easing::back_out(along)), 0.0);
+            ui.scope(|ui| { ui.with_visual_transform(egui::emath::TSTransform::from_translation(moved), |ui| {
+            if along < 1.0 {
+                ui.set_opacity(egui::emath::easing::cubic_out(along));
+            }
             match item {
                 Item::Asked(text) => {
                     let open = chat.open.contains(&at);
@@ -473,6 +511,7 @@ impl App {
                     }
                 }
             }
+            }) });
             ui.add_space(8.0);
         }
         MARKED.set(Vec::new());

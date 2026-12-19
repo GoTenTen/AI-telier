@@ -476,3 +476,24 @@ Paramètres.
   jour, afficher plutôt un message qui propose de passer à une nouvelle
   conversation. Une session Claude Code coûte déjà environ 100 Mo hors de
   l'app : le gros de la mémoire est là, pas dans l'Ai-telier.
+
+## Résultats des agents, barre d'écriture et effets (2026-12-19)
+
+- Résultat envoyé au chef (`Atelier::pass_on_results`, lu toutes les 2 s) :
+  quand une mission ou un sub agent finit de répondre à son chef, ses derniers
+  mots partent dans la session du chef. Pas s'il vient d'appeler `tell_chief`,
+  ni s'il répondait au joueur. Ce qui est déjà parti est noté dans la tâche
+  (`heard`). Rien n'est écrit à un chef arrêté sur une question : l'Entrée y
+  répondrait ; le message attend.
+- `flash` (réglage, allumé par défaut) : l'icône qui clignote dans la barre de
+  Windows. `drafts.json` : les messages pas encore envoyés, par tâche ou
+  session libre (pas les images). Flèche du haut dans une ligne vide : les
+  messages envoyés avant, relus dans la conversation.
+- Chat : copier (`copy_beside`, `code_block`), Ctrl+F (`Find`, sans accents ni
+  majuscules, le plus récent d'abord). `ATELIER_PROBE_FIND=mots`.
+- Effets choisis par le joueur sur maquettes : bord entier des cartes
+  (`living_state`, `ATELIER_PROBE_LIFE=working,asking,done`), messages qui
+  viennent de leur côté, page qui monte en fondu (`PAGE_RISE`), logo qui tourne
+  et flotte sur la page vide. « Fond animé » éteint : rien ne bouge.
+- Page vide : les trois dernières discussions (`used`) avec leur projet et son
+  dossier ; la copie et la branche au survol.

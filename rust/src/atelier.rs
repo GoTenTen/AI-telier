@@ -1499,7 +1499,7 @@ impl Atelier {
         sessions.iter().map(|entry| {
             let running = self.free_terminal(entry);
             json!({"id": entry["id"], "name": entry["name"], "account": entry["account"], "provider": entry["provider"],
-                   "created": entry["created"], "finished": entry["finished"], "running": running.is_some(), "terminal": entry["terminal"],
+                   "created": entry["created"], "finished": entry["finished"], "used": if entry["used"].is_null() { &entry["created"] } else { &entry["used"] }, "running": running.is_some(), "terminal": entry["terminal"],
                    "worked": (entry["worked"].as_f64().unwrap_or(0.0) + running.map(|t| t.worked()).unwrap_or(0.0)).round() as i64})
         }).collect()
     }
@@ -1643,6 +1643,7 @@ impl Atelier {
             let mut sessions = self.free_sessions.lock().unwrap();
             if let Some(entry) = sessions.iter_mut().find(|s| s["terminal"] == terminal.id.as_str()) {
                 entry["worked"] = json!(entry["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+                entry["used"] = json!(now());
                 entry["terminal"] = Value::Null;
                 drop(sessions);
                 self.save_free_sessions();
@@ -1652,6 +1653,7 @@ impl Atelier {
         let mut tasks = self.tasks.lock().unwrap();
         if let Some(task) = tasks.iter_mut().find(|t| t["id"] == task_id.as_str() && t["terminal"] == terminal.id.as_str()) {
             task["worked"] = json!(task["worked"].as_f64().unwrap_or(0.0) + terminal.worked());
+            task["used"] = json!(now());
             task["terminal"] = Value::Null;
         }
         drop(tasks);
@@ -2741,7 +2743,8 @@ impl Atelier {
                "commits": stats.commits, "changes": stats.changes,
                "tests": self.projects.run_view(&format!("task:{ident}")),
                "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64,
-               "created": task["created"], "finished": task["finished"]})
+               "created": task["created"], "finished": task["finished"], "folder": task["folder"],
+               "used": if task["used"].is_null() { &task["created"] } else { &task["used"] }})
     }
 
     /// Commits and changes of each task: git is too slow to ask every frame.
