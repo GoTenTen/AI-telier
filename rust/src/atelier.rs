@@ -245,7 +245,7 @@ fn console_line(text: &str, limit: usize) -> String {
 /// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
 
-const SUPER_RULES: &str = include_str!("../assets/mission.md");
+const SUPER_RULES: &str = concat!(include_str!("../assets/mission.md"), include_str!("../assets/short.md"));
 
 /// A mission's rules, in the words of the program it runs in.
 fn mission_rules(provider: &str) -> String {
@@ -258,7 +258,8 @@ fn mission_rules(provider: &str) -> String {
         .replace("{images}", if claude { "Images are kept out of your copy, where you can read them." } else { "Images are kept in .agents/screens in your copy, out of git." })
 }
 const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
-const SUBAGENT_BRIEF: &str = include_str!("../assets/subagent.md");
+/// A sub agent's rules, then how it writes: few words, its chief needs no more.
+const SUBAGENT_BRIEF: &str = concat!(include_str!("../assets/subagent.md"), include_str!("../assets/short.md"));
 
 pub const DELEGATE: &str = "Local agents: the atelier tools (spawn_agent, list_agents, agent_log, agent_diff, stop_agent, \
 discard_agent) run a local model (Bonsai 27B, through OpenCode) on the user's graphics card, for free, \

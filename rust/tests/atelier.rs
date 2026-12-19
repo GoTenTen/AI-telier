@@ -406,6 +406,7 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     assert_eq!(first[first.len() - 2], "--", "after a marker: --add-dir would swallow it");
     let brief = first[first.iter().position(|a| *a == "--append-system-prompt").unwrap() + 1];
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
+    assert!(!brief.contains("How you write, to spend few tokens"), "the player reads this one: whole sentences");
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
     assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len(), "these tools only: {allowed}");
     assert!(allowed.contains("mcp__atelier__blender_look") && !allowed.contains("blender_run"), "a script in Blender is the player's to allow: {allowed}");
@@ -882,6 +883,7 @@ fn a_mission_gets_its_rules_and_its_own_branch() {
     assert!(written.contains("Build the shop & its tests"));
     assert!(written.contains("super agent") && written.contains("one single report") && written.contains("ask_chief") && written.contains("tell_chief"));
     assert!(written.contains("AGENTS.md") && written.contains("CLAUDE.md"), "the project's rules, whichever file has them");
+    assert!(written.contains("How you write, to spend few tokens"), "it spares its words");
     assert!(branches(&world.repo).contains(mission["branch"].as_str().unwrap()));
 }
 
@@ -1563,6 +1565,7 @@ fn a_chief_starts_a_claude_sub_agent_that_reports_back() {
     let brief = after("--append-system-prompt");
     assert!(brief.contains("Claude sub agent") && brief.contains("tell_chief"), "{brief}");
     assert!(!brief.contains("start_mission("), "{brief}");
+    assert!(brief.contains("How you write, to spend few tokens"), "it spares its words: {brief}");
     assert!(runs[1]["argv"].to_string().contains("Write the shop"));
 
     // Its tools: the local agents and a way to report, nothing to start more.

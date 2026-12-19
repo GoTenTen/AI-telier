@@ -431,6 +431,9 @@ Paramètres.
   (`ui/opening.rs`, dessiné d'après ses mesures). Un clic ou Échap le saute ;
   « Fond animé » coupé : pas de logo. Une image fixe : `ATELIER_PROBE_OPENING=1.4`.
 - Ce qui se déplie dans la barre de gauche glisse (`slide`, `slid`).
+- Sub agents et missions écrivent en style télégraphique (`assets/short.md`,
+  ajouté à leurs consignes), pour dépenser moins ; le chef remet leurs rapports
+  en français clair pour le joueur. Les tâches et le chef écrivent normalement.
 
 ## À faire, demandé par le joueur (pas encore commencé)
 
