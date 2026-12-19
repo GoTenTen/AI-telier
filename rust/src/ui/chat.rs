@@ -54,13 +54,117 @@ pub(super) struct Chat {
     field: Option<egui::Id>,
     /// An earlier message brought back with the arrows: how many back, and its words.
     recalled: Option<(usize, String)>,
+    /// Looking for words in what was said (Ctrl+F).
+    find: Option<Find>,
+}
+
+/// What is looked for in a conversation.
+#[derive(Default)]
+struct Find {
+    text: String,
+    /// What was last looked through: the conversation's length, and the words.
+    seen: (usize, String),
+    /// The messages that have the words, the newest first.
+    hits: Vec<usize>,
+    at: usize,
+    /// To bring into sight at the next frame.
+    jump: bool,
+    /// The line takes the keyboard at the next frame.
+    focus: bool,
+}
+
+impl Find {
+    fn look(&mut self, items: &[Item]) {
+        if self.seen.0 == items.len() && self.seen.1 == self.text {
+            return;
+        }
+        let (new_words, held) = (self.seen.1 != self.text, self.hits.get(self.at).copied());
+        self.seen = (items.len(), self.text.clone());
+        let wanted: Vec<char> = plain(self.text.trim());
+        self.hits = if wanted.is_empty() { Vec::new() } else {
+            items.iter().enumerate().rev().filter(|(_, item)| match item {
+                Item::Asked(text) => !places(&plain(&asked_words(text)), &wanted).is_empty(),
+                // As it is drawn: without the signs for bold and code.
+                Item::Said(text) => !places(&plain(&text.replace("**", "").replace('`', "")), &wanted).is_empty(),
+                _ => false,
+            }).map(|(at, _)| at).collect()
+        };
+        // Something new was said: the one being looked at stays.
+        self.at = if new_words { 0 } else { held.and_then(|held| self.hits.iter().position(|hit| *hit == held)).unwrap_or(0) };
+        self.jump |= new_words && !self.hits.is_empty();
+    }
+
+    /// The next older one, or newer; round to the other end after the last.
+    fn step(&mut self, older: bool) {
+        if !self.hits.is_empty() {
+            let count = self.hits.len();
+            self.at = (self.at + if older { 1 } else { count - 1 }) % count;
+            self.jump = true;
+        }
+    }
+}
+
+/// A text's letters without capitals or accents, as many as it has.
+fn plain(text: &str) -> Vec<char> {
+    text.chars().map(|c| {
+        let c = c.to_lowercase().next().unwrap_or(c);
+        match c {
+            'à' | 'â' | 'ä' | 'á' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' => 'i',
+            'ô' | 'ö' | 'ó' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            '’' => '\'',
+            '\u{a0}' | '\u{202f}' => ' ',
+            other => other,
+        }
+    }).collect()
+}
+
+/// Where the words are in a text, by letters, one after the other.
+fn places(text: &[char], wanted: &[char]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while !wanted.is_empty() && at + wanted.len() <= text.len() {
+        if text[at..at + wanted.len()] == *wanted {
+            found.push(at);
+            at += wanted.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+thread_local! {
+    /// The words looked for, marked in what is being drawn.
+    static MARKED: std::cell::RefCell<Vec<char>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Adds a text to a line, the words looked for on a light of their own.
+fn append_marked(job: &mut LayoutJob, text: &str, format: &TextFormat) {
+    MARKED.with_borrow(|wanted| {
+        let letters: Vec<char> = text.chars().collect();
+        let mut from = 0;
+        for at in places(&plain(text), wanted) {
+            if at > from {
+                job.append(&letters[from..at].iter().collect::<String>(), 0.0, format.clone());
+            }
+            from = at + wanted.len();
+            job.append(&letters[at..from].iter().collect::<String>(), 0.0, TextFormat { background: WAIT.gamma_multiply(0.45), ..format.clone() });
+        }
+        if from < letters.len() {
+            job.append(&letters[from..].iter().collect::<String>(), 0.0, format.clone());
+        }
+    });
 }
 
 impl Default for Chat {
     fn default() -> Self {
         Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
                shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false,
-               lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None }
+               lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None, find: None }
     }
 }
 
@@ -87,8 +191,7 @@ impl Chat {
         }
         let items = self.said();
         let mut sent: Vec<String> = items.iter().rev().filter_map(|item| match item {
-            Item::Asked(text) if !text.contains("[Ai-telier") => Some(crate::chat::pieces(text).into_iter()
-                .map(|piece| match piece { crate::chat::Piece::Typed(words) | crate::chat::Piece::Pasted(words) => words }).collect::<Vec<_>>().join("\n")),
+            Item::Asked(text) if !text.contains("[Ai-telier") => Some(asked_words(text)),
             _ => None,
         }).collect();
         sent.dedup();
@@ -153,7 +256,12 @@ impl App {
         // last time; the conversation takes the rest.
         let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(if self.bar_to.is_some() { 0.0 } else { 40.0 }, inner.height() * 0.7);
         let bottom = inner.with_min_y(inner.bottom() - reserve).with_max_y(inner.bottom() + 400.0);
-        let above = inner.with_max_y(bottom.top() - 8.0);
+        let mut above = inner.with_max_y(bottom.top() - 8.0);
+        if self.finds_here(ui, terminal) {
+            let line = above.with_max_y(above.top() + 34.0);
+            above.min.y = line.bottom() + 8.0;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| self.find_line(ui, terminal));
+        }
         let used = ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
             if view["working"] == true && menu.is_none() {
                 ui.horizontal(|ui| {
@@ -203,6 +311,71 @@ impl App {
         }
     }
 
+    /// Whether words are being looked for in this chat. Ctrl+F starts it in the one written to.
+    fn finds_here(&mut self, ui: &egui::Ui, terminal: &Terminal) -> bool {
+        let written_to = match &self.bar_to {
+            Some(to) => *to == terminal.id,
+            None => self.focused.as_ref().is_none_or(|id| *id == terminal.id),
+        };
+        let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if written_to && matches!(self.dialog, Dialog::None) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            chat.find.get_or_insert_default().focus = true;
+        }
+        chat.find.is_some()
+    }
+
+    /// The line to look for words: how many messages have them, and the arrows to go from one to the next.
+    fn find_line(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
+        let Some(chat) = self.chats.get_mut(&terminal.id) else { return };
+        let items = chat.said();
+        let Some(find) = chat.find.as_mut() else { return };
+        let mut close = false;
+        ui.painter().rect_filled(ui.max_rect(), 9.0, theme::CARD());
+        ui.painter().rect_stroke(ui.max_rect(), 9.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(8.0, 4.0))), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = |ui: &mut egui::Ui, sign: char, letter: &str, label: &str| {
+                    let text = theme::icon_font(11.0).map_or_else(|| RichText::new(letter), |font| RichText::new(sign.to_string()).font(font));
+                    let response = ui.add_sized(vec2(26.0, 24.0), egui::Button::new(text).frame_when_inactive(false));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                    response.on_hover_text(label).clicked()
+                };
+                close = button(ui, '\u{E711}', "×", "Fermer la recherche");
+                if button(ui, icon::CHEVRON_DOWN, "v", "Résultat plus récent") {
+                    find.step(false);
+                }
+                if button(ui, icon::CHEVRON_UP, "^", "Résultat plus ancien") {
+                    find.step(true);
+                }
+                find.look(&items);
+                let count = match (find.text.trim().is_empty(), find.hits.len()) {
+                    (true, _) => String::new(),
+                    (_, 0) => "rien trouvé".to_owned(),
+                    (_, many) => format!("{} sur {many}", find.at + 1),
+                };
+                ui.label(RichText::new(count).small().color(theme::WEAK()));
+                let field = ui.add(egui::TextEdit::singleline(&mut find.text).hint_text("Chercher dans la conversation")
+                    .desired_width(ui.available_width()).frame(egui::Frame::NONE).id_salt(("find", &terminal.id)));
+                field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Chercher dans la conversation"));
+                if std::mem::take(&mut find.focus) {
+                    field.request_focus();
+                }
+                let (enter, back, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
+                if field.lost_focus() && enter {
+                    find.step(!back);
+                    field.request_focus();
+                }
+                close |= escape && (field.has_focus() || field.lost_focus());
+                // What was just typed, at once.
+                find.look(&items);
+            });
+        });
+        if close {
+            chat.find = None;
+            chat.focus_draft = true;
+        }
+    }
+
     /// Looks for what is new, in the background, now and then.
     pub(super) fn refresh_chat(&mut self, ui: &egui::Ui, terminal: &Arc<Terminal>, every: f32) {
         // To see one waiting, in a probe's picture: ATELIER_PROBE_PASTED=file.png.
@@ -243,6 +416,24 @@ impl App {
             return;
         }
         let width = ui.available_width();
+        let sought = chat.find.as_ref().and_then(|find| find.hits.get(find.at).copied());
+        let jump = chat.find.as_mut().is_some_and(|find| std::mem::take(&mut find.jump));
+        if let (true, Some(at)) = (jump, sought) {
+            // Further back than what is drawn, or folded: all of it shows.
+            chat.shown = chat.shown.max(items.len() - at);
+            if matches!(&items[at], Item::Asked(text) if folded(text).1 || text.contains("<pasted_content")) {
+                chat.open.insert(at);
+            }
+        }
+        MARKED.set(chat.find.as_ref().map(|find| plain(find.text.trim())).unwrap_or_default());
+        let found = |ui: &egui::Ui, at: usize, place: egui::Rect| {
+            if sought == Some(at) {
+                ui.painter().rect_stroke(place.expand(2.0), 15.0, Stroke::new(1.5, WAIT), egui::StrokeKind::Outside);
+                if jump {
+                    ui.scroll_to_rect(place, Some(Align::Center));
+                }
+            }
+        };
         let first = items.len().saturating_sub(chat.shown);
         if first > 0 {
             ui.vertical_centered(|ui| {
@@ -256,13 +447,19 @@ impl App {
             match item {
                 Item::Asked(text) => {
                     let open = chat.open.contains(&at);
-                    let toggled = ui.with_layout(Layout::right_to_left(Align::Min), |ui| asked_bubble(ui, text, width, open)).inner;
+                    let (toggled, place) = ui.with_layout(Layout::right_to_left(Align::Min), |ui| asked_bubble(ui, text, width, open)).inner;
+                    found(ui, at, place);
+                    copy_beside(ui, at, place, true, "Copier ce que tu as écrit", || asked_words(text));
                     if toggled {
                         if open { chat.open.remove(&at); } else { chat.open.insert(at); }
                     }
                 }
                 Item::Pictures(sent) => pictures::sent(ui, &mut self.textures, sent, width),
-                Item::Said(text) => bubble(ui, text, width, theme::CARD(), theme::TEXT(), false),
+                Item::Said(text) => {
+                    let place = bubble(ui, text, width, theme::CARD(), theme::TEXT());
+                    found(ui, at, place);
+                    copy_beside(ui, at, place, false, "Copier la réponse", || text.clone());
+                }
                 Item::Note(text) => {
                     ui.vertical_centered(|ui| ui.label(RichText::new(text).small().color(theme::WEAK())));
                 }
@@ -278,6 +475,7 @@ impl App {
             }
             ui.add_space(8.0);
         }
+        MARKED.set(Vec::new());
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
@@ -464,17 +662,59 @@ fn who(terminal: &Terminal) -> &'static str {
     if terminal.spec.kind == "antigravity" { "Antigravity" } else { "Claude" }
 }
 
-/// A message: the player's on the right, Claude's on the left.
-fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32, plain: bool) {
+/// How long a button says it copied, in seconds.
+const COPIED: f64 = 1.4;
+
+/// A small button that copies: drawn only when `shown`, or just after, with a tick.
+fn copy_button(ui: &egui::Ui, id: egui::Id, place: egui::Rect, shown: bool, label: &str, words: impl FnOnce() -> String) {
+    let response = ui.interact(place, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let now = ui.input(|i| i.time);
+    if response.clicked() {
+        ui.ctx().copy_text(words());
+        ui.data_mut(|d| d.insert_temp(id, now));
+    }
+    let left = ui.data(|d| d.get_temp::<f64>(id)).map_or(0.0, |at| COPIED - (now - at));
+    let done = left > 0.0;
+    if done {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    if !(shown || done || response.hovered()) {
+        return;
+    }
+    if response.hovered() {
+        ui.painter().rect_filled(place, 6.0, theme::IDLE());
+    }
+    let ink = if done { OK } else if response.hovered() { theme::TEXT() } else { theme::WEAK() };
+    match theme::icon_font(13.0) {
+        Some(font) => { ui.painter().text(place.center(), egui::Align2::CENTER_CENTER, if done { icon::CHECK } else { icon::COPY }, font, ink); }
+        None => { ui.painter().text(place.center(), egui::Align2::CENTER_CENTER, if done { "ok" } else { "copier" }, FontId::proportional(10.0), ink); }
+    }
+    response.on_hover_text(if done { "Copié" } else { label });
+}
+
+/// The button to copy a message, beside its bubble while the pointer is over its line.
+fn copy_beside(ui: &egui::Ui, at: usize, bubble: egui::Rect, left: bool, label: &str, words: impl FnOnce() -> String) {
+    let x = if left { bubble.left() - 18.0 } else { bubble.right() + 18.0 };
+    let place = egui::Rect::from_center_size(egui::pos2(x, bubble.top() + 18.0), vec2(26.0, 26.0));
+    let line = bubble.union(place);
+    copy_button(ui, ui.id().with(("copy", at)), place, ui.rect_contains_pointer(line), label, words);
+}
+
+/// What the player wrote, without the marks round a pasted text.
+fn asked_words(text: &str) -> String {
+    crate::chat::pieces(text).into_iter().map(|piece| match piece {
+        crate::chat::Piece::Typed(words) | crate::chat::Piece::Pasted(words) => words,
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// Claude's message, on the left. Where it was drawn.
+fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32) -> egui::Rect {
     let most = (width * BUBBLE_SHARE).max(160.0);
     egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_max_width(most);
-        if plain {
-            ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
-        } else {
-            markdown(ui, text, ink);
-        }
-    });
+        markdown(ui, text, ink);
+    }).response.rect
 }
 
 /// The start of a long text, and whether anything was left out.
@@ -503,11 +743,11 @@ fn fitted(ui: &egui::Ui, text: &str, font: FontId, most: f32) -> f32 {
 
 /// What the player wrote, on the right, in a bubble as wide as its words: a pasted text as one line saying how long
 /// it is, a long message cut short; all of it once unfolded. True when the player
-/// asks to fold or unfold it.
-fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
+/// asks to fold or unfold it, and where it was drawn.
+fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> (bool, egui::Rect) {
     let most = (width * BUBBLE_SHARE).max(160.0);
     let mut toggled = false;
-    egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+    let drawn = egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         // Laid from the right, the bubble would take all the room it may: its width is measured first.
         let pieces = crate::chat::pieces(text);
         let (body, small) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));
@@ -530,7 +770,9 @@ fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
                     crate::chat::Piece::Typed(typed) => {
                         let (shown, cut) = if open { (typed.clone(), false) } else { folded(&typed) };
                         folds |= cut;
-                        ui.add(egui::Label::new(RichText::new(shown).color(theme::TEXT())).wrap());
+                        let mut job = LayoutJob::default();
+                        append_marked(&mut job, &shown, &TextFormat::simple(body.clone(), theme::TEXT()));
+                        ui.add(egui::Label::new(job).wrap());
                     }
                     crate::chat::Piece::Pasted(pasted) => {
                         folds = true;
@@ -551,7 +793,7 @@ fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> bool {
             }
         });
     });
-    toggled
+    (toggled, drawn.response.rect)
 }
 
 /// Claude writes in Markdown: titles, lists, **bold**, `code` and code blocks.
@@ -625,7 +867,7 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
         } else {
             TextFormat::simple(body.clone(), ink)
         };
-        job.append(piece, 0.0, format);
+        append_marked(job, piece, &format);
         piece.clear();
     };
     let mut chars = text.chars().peekable();
@@ -645,9 +887,13 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
 }
 
 fn code_block(ui: &mut egui::Ui, code: &str) {
-    egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+    // Room on the right for its button.
+    let margin = egui::Margin { left: 10, right: 34, top: 8, bottom: 8 };
+    let drawn = egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(margin).show(ui, |ui| {
         ui.add(egui::Label::new(RichText::new(code).monospace().size(12.5).color(theme::TEXT())).wrap());
-    });
+    }).response.rect;
+    let place = egui::Rect::from_center_size(egui::pos2(drawn.right() - 17.0, drawn.top() + 17.0), vec2(24.0, 24.0));
+    copy_button(ui, ui.next_auto_id().with("copy"), place, true, "Copier le code", || code.to_owned());
 }
 
 fn family_icon(family: Family) -> char {

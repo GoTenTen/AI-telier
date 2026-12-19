@@ -163,6 +163,7 @@ pub mod icon {
     pub const LINK: char = '\u{E71B}';
     pub const CUBE: char = '\u{F158}';
     pub const SETTINGS: char = '\u{E713}';
+    pub const COPY: char = '\u{E8C8}';
     pub const SEARCH: char = '\u{E721}';
     pub const SUN: char = '\u{E706}';
     pub const MOON: char = '\u{E708}';

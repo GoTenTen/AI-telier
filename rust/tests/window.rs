@@ -3819,6 +3819,89 @@ fn the_line_keeps_what_is_written_and_recalls_what_was_sent() {
     atelier.shutdown();
 }
 
+/// Messages and code are copied from their button; Ctrl+F goes from one message with the words to the next.
+#[test]
+fn a_chat_is_copied_from_and_looked_through() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    turned(&mut window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let mut text = user("Répare la **PORTE** du hub") + &said("La porte est **réparée**.\n```lua\nlocal Door = {}\nreturn Door\n```");
+    for number in 0..200 {
+        text += &said(&format!("Étape {number}"));
+    }
+    text += &user("Et la boutique ?");
+    text += &said("Elle est à côté de la porte.");
+    fs::write(&file, &text).unwrap();
+    wait_for(&mut window, "the conversation", |w| w.query_by_label_contains("à côté de la porte").is_some());
+
+    let copied = |window: &mut Harness<'_, App>| {
+        for _ in 0..4 {
+            window.step();
+            let commands = &window.output().platform_output.commands;
+            if let Some(text) = commands.iter().find_map(|c| match c { egui::OutputCommand::CopyText(text) => Some(text.clone()), _ => None }) {
+                return text;
+            }
+        }
+        panic!("nothing copied");
+    };
+    window.get_all_by_label("Copier la réponse").last().unwrap().click();
+    assert_eq!(copied(&mut window), "Elle est à côté de la porte.");
+    window.get_all_by_label("Copier ce que tu as écrit").last().unwrap().click();
+    assert_eq!(copied(&mut window), "Et la boutique ?");
+
+    // Without capitals or accents, the newest first, then further back than what is drawn.
+    assert!(window.query_by_label_contains("du hub").is_none(), "too old to be drawn yet");
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    frames(&mut window);
+    window.get_by_label("Chercher dans la conversation").type_text("Porté");
+    frames(&mut window);
+    assert!(window.query_by_label("1 sur 3").is_some());
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    frames(&mut window);
+    assert!(window.query_by_label("2 sur 3").is_some());
+    let place = window.get_by_label_contains("réparée").rect();
+    assert!(place.top() > 0.0 && place.bottom() < 1100.0, "brought into sight: {place:?}");
+    window.get_by_label("Copier le code").click();
+    assert_eq!(copied(&mut window), "local Door = {}\nreturn Door");
+    click(&mut window, "Résultat plus ancien");
+    assert!(window.query_by_label("3 sur 3").is_some());
+    assert!(window.query_by_label_contains("du hub").is_some());
+    click(&mut window, "Résultat plus ancien");
+    assert!(window.query_by_label("1 sur 3").is_some(), "round to the newest");
+    click(&mut window, "Résultat plus récent");
+    assert!(window.query_by_label("3 sur 3").is_some());
+    // Something new is said: the one looked at stays.
+    text += &said("Une autre porte.");
+    fs::write(&file, &text).unwrap();
+    wait_for(&mut window, "the new one counted", |w| w.query_by_label("4 sur 4").is_some());
+    window.get_by_label("Chercher dans la conversation").focus();
+    window.get_by_label("Chercher dans la conversation").type_text("zzz");
+    frames(&mut window);
+    assert!(window.query_by_label("rien trouvé").is_some());
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    assert!(window.query_by_label("Chercher dans la conversation").is_none());
+    window.get_by_label("Message à Claude").type_text("retour");
+    frames(&mut window);
+    assert_eq!(window.get_by_label("Message à Claude").value().unwrap_or_default(), "retour", "the keyboard is back in the line");
+    assert!(!terminal.screen_text().contains("zzz"));
+    atelier.shutdown();
+}
+
 /// Two chats side by side, one bar: it writes to the one the player works in.
 #[test]
 fn the_bar_writes_to_the_session_worked_in_of_two() {
