@@ -106,7 +106,7 @@ fn main() -> eframe::Result {
                     ctx.request_repaint_after(me.wake_delay());
                 }
             }));
-            Ok(Box::new(App::new(atelier, probe)))
+            Ok(Box::new(App::new(atelier, probe).with_opening()))
         }),
     )
 }

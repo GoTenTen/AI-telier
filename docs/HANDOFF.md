@@ -427,6 +427,10 @@ Paramètres.
   couleurs mouvantes (`Look::Living`). Le joueur ne veut pas de fond coloré ici.
 - Tout ce qui bouge passe par `App::drift` : arrêté par « Fond animé », en
   attente quand la fenêtre n'est pas devant.
+- Au lancement, le logo recule, tourne et on passe dans sa découpe de droite
+  (`ui/opening.rs`, dessiné d'après ses mesures). Un clic ou Échap le saute ;
+  « Fond animé » coupé : pas de logo. Une image fixe : `ATELIER_PROBE_OPENING=1.4`.
+- Ce qui se déplie dans la barre de gauche glisse (`slide`, `slid`).
 
 ## À faire, demandé par le joueur (pas encore commencé)
 
