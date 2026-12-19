@@ -1455,7 +1455,7 @@ impl Atelier {
         sessions.iter().map(|entry| {
             let running = self.free_terminal(entry);
             json!({"id": entry["id"], "name": entry["name"], "account": entry["account"], "provider": entry["provider"],
-                   "created": entry["created"], "running": running.is_some(), "terminal": entry["terminal"],
+                   "created": entry["created"], "finished": entry["finished"], "running": running.is_some(), "terminal": entry["terminal"],
                    "worked": (entry["worked"].as_f64().unwrap_or(0.0) + running.map(|t| t.worked()).unwrap_or(0.0)).round() as i64})
         }).collect()
     }
@@ -2539,6 +2539,37 @@ impl Atelier {
         Ok(json!({"id": ident, "closed": true, "note": "its session is closed; its copy, branch and conversation stay: the user can resume it from the Ai-telier"}))
     }
 
+    /// Marks a task finished: its session closes and it goes with the finished
+    /// ones, everything of it kept. Or takes that mark back.
+    pub fn finish_task(&self, ident: &str, finished: bool) -> Answer<()> {
+        let task = self.task(ident)?;
+        if let Some(terminal) = task["terminal"].as_str().filter(|_| finished) {
+            self.close_terminal(terminal);
+        }
+        let mut tasks = self.tasks.lock().unwrap();
+        let entry = tasks.iter_mut().find(|t| t["id"] == ident).ok_or(Problem::NotFound)?;
+        entry["finished"] = if finished { json!(now()) } else { Value::Null };
+        drop(tasks);
+        self.save_tasks();
+        self.wake();
+        Ok(())
+    }
+
+    /// The same for a kept free session.
+    pub fn finish_free_session(&self, ident: &str, finished: bool) -> Answer<()> {
+        let entry = self.free_entry(ident)?;
+        if let Some(terminal) = entry["terminal"].as_str().filter(|_| finished) {
+            self.close_terminal(terminal);
+        }
+        let mut sessions = self.free_sessions.lock().unwrap();
+        let entry = sessions.iter_mut().find(|s| s["id"] == ident).ok_or(Problem::NotFound)?;
+        entry["finished"] = if finished { json!(now()) } else { Value::Null };
+        drop(sessions);
+        self.save_free_sessions();
+        self.wake();
+        Ok(())
+    }
+
     /// Takes a task off the Ai-telier for good: its session, its copy, its local
     /// agents. Its branch stays, with its commits. Refused while its copy holds
     /// changes not committed, which would be lost.
@@ -2610,7 +2641,7 @@ impl Atelier {
                "commits": stats.commits, "changes": stats.changes,
                "tests": self.projects.run_view(&format!("task:{ident}")),
                "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64,
-               "created": task["created"]})
+               "created": task["created"], "finished": task["finished"]})
     }
 
     /// Commits and changes of each task: git is too slow to ask every frame.

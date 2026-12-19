@@ -2544,6 +2544,93 @@ fn a_discussion_is_renamed_and_deleted_from_its_row() {
 }
 
 #[test]
+fn a_finished_discussion_is_put_away_and_comes_back() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let first = world.atelier.start_task("Fix the jump", Some("Demo"), Vec::new(), None).unwrap();
+    world.atelier.start_task("Make the shop", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = first["id"].as_str().unwrap().to_owned();
+    let view = || world.atelier.task_view(&ident).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    click(&mut window, "Ouvrir le projet Demo");
+    assert!(window.query_by_label("Archives : 1 discussion terminée").is_none(), "no empty place for them");
+    let tools: Vec<egui::Rect> = ["Terminer", "Renommer", "Supprimer"].iter().map(|verb| window.get_by_label(&format!("{verb} : Fix the jump")).rect()).collect();
+    assert!(tools[0].right() <= tools[1].left() && tools[1].right() <= tools[2].left(), "{tools:?}");
+
+    // Finished: closed, off the list, and everything of it kept. One at work asks first.
+    click(&mut window, "Terminer : Fix the jump");
+    if window.query_by_label("Oui").is_some() {
+        click(&mut window, "Annuler");
+        assert!(view()["running"] == true && view()["finished"].is_null(), "given up: it goes on");
+        click(&mut window, "Terminer : Fix the jump");
+    }
+    if window.query_by_label("Oui").is_some() {
+        click(&mut window, "Oui");
+    }
+    wait_for(&mut window, "put away under the list", |w| w.query_by_label("Archives : 1 discussion terminée").is_some());
+    assert!(window.query_by_label("Discussion : Fix the jump").is_none(), "folded away");
+    assert!(window.query_by_label("Discussion : Make the shop").is_some());
+    assert_eq!(view()["running"], false);
+    assert!(view()["finished"].is_number());
+    assert_eq!(world.atelier.terminals().len(), 1, "only its own session stopped");
+    assert!(git(&["branch", "--list", first["branch"].as_str().unwrap()], &world.repo).unwrap().contains(&ident), "its branch stays");
+    assert!(fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap().contains("\"finished\""), "kept for the next start");
+    assert!(window.query_by_label("1 discussion en pause ›").is_none(), "not counted as paused");
+
+    // Its bar is as wide as the rows, under them; unfolded, a click opens the discussion again.
+    let (row, bar) = (window.get_by_label("Discussion : Make the shop").rect(), window.get_by_label("Archives : 1 discussion terminée").rect());
+    assert!(bar.top() >= row.bottom() && bar.left() == row.left() && bar.right() == row.right(), "{row:?} {bar:?}");
+    click(&mut window, "Archives : 1 discussion terminée");
+    click(&mut window, "Discussion : Fix the jump");
+    wait_until(&mut window, "its session again", || view()["running"] == true);
+    window.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
+    wait_for(&mut window, "among the open ones", |w| w.query_by_label("Archives : 1 discussion terminée").is_none() && w.query_by_label("Discussion : Fix the jump").is_some());
+    // Closed, it is put away still, and the bar is as it was left.
+    world.atelier.close_task(&ident).unwrap();
+    wait_for(&mut window, "put away again", |w| w.query_by_label("Archives : 1 discussion terminée").is_some());
+    assert!(window.query_by_label("Discussion : Fix the jump").is_some());
+    click(&mut window, "Archives : 1 discussion terminée");
+    assert!(window.query_by_label("Discussion : Fix the jump").is_none(), "folded");
+    click(&mut window, "Archives : 1 discussion terminée");
+    click(&mut window, "Remettre en cours : Fix the jump");
+    wait_for(&mut window, "back with the others", |w| w.query_by_label("Terminer : Fix the jump").is_some() && w.query_by_label("Archives : 1 discussion terminée").is_none());
+    assert!(view()["finished"].is_null());
+    assert!(window.query_by_label("1 discussion en pause ›").is_some());
+    world.atelier.shutdown();
+}
+
+#[test]
+fn a_finished_session_libre_is_put_away_too() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Session libre");
+    wait_until(&mut window, "the session", || !world.cli_runs().is_empty());
+    wait_for(&mut window, "its line in the bar", |w| w.query_all_by_label("Session libre 1").any(|n| n.rect().width() > 1.0 && n.rect().left() < 250.0));
+    // Its line in the bar, the one furthest left.
+    frames(&mut window);
+    window.get_all_by_label("Session libre 1").min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).expect("listed by its name").click_secondary();
+    frames(&mut window);
+    click(&mut window, "Marquer comme terminée");
+    wait_for(&mut window, "put away", |w| w.query_by_label("Archives · 1").is_some());
+    assert!(world.atelier.terminals().is_empty(), "its program stopped");
+    assert!(window.query_by_label("Sessions libres en pause").is_none());
+    click(&mut window, "Archives · 1");
+    wait_for(&mut window, "its line", |w| w.query_by_label("Session libre 1").is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    frames(&mut window);
+    window.get_by_label("Session libre 1").click_secondary();
+    frames(&mut window);
+    click(&mut window, "Remettre en cours");
+    wait_for(&mut window, "paused with the others", |w| w.query_by_label("Sessions libres en pause").is_some() && w.query_by_label("Archives · 1").is_none());
+    assert_eq!(world.atelier.state()["free_sessions"].as_array().unwrap().len(), 1);
+    world.atelier.shutdown();
+}
+
+#[test]
 fn a_free_session_starts_from_the_bar_in_one_click() {
     let _guard = one_at_a_time();
     let world = World::new();

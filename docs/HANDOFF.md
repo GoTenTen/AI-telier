@@ -412,6 +412,11 @@ Paramètres.
   donné à la main n'est plus remplacé par le titre automatique) et une
   corbeille (`Dialog::DeleteTask`) au bout de chaque ligne. Supprimer garde la
   branche, sauf si la case est cochée, et prévient des fichiers sans commit.
+- Terminer une discussion (coche au bout de sa ligne, ou clic droit dans la
+  barre) ferme sa session et la range sous la barre « Archives » de son projet
+  (`finished`, l'heure) ; rien n'est effacé. Rouverte, elle revient parmi les
+  autres le temps qu'elle tourne. Les sessions libres terminées ont leur
+  « Archives » dans la barre de gauche. `ATELIER_PROBE_OPEN=finished`.
 - Voir sans ouvrir de fenêtre : `ATELIER_PROBE_SESSIONS="claude,mission:Titre"`
   et `ATELIER_PROBE_MIDDLE=1` avec `--probe`.
 - Ensuite, vu chez T3 Code : réveiller le chef tout seul quand un agent
