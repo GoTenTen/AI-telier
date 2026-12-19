@@ -534,8 +534,14 @@ fn task_state(task: &Value, terminal: Option<&Value>) -> (Color32, String) {
             1 => "1 commit".to_owned(),
             n => format!("{n} commits"),
         }),
+        None if !task["finished"].is_null() => (OFF, "terminée".to_owned()),
         None => (OFF, "en pause".to_owned()),
     }
+}
+
+/// Whether a task is put away with the finished ones: marked so, and not open again.
+fn put_away(task: &Value) -> bool {
+    !task["finished"].is_null() && task["running"] != true
 }
 
 fn status_label(status: &str) -> &str {
@@ -1534,15 +1540,17 @@ impl App {
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
         let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
-        let paused = tasks.iter().filter(|t| t["running"] != true).count();
+        let paused = tasks.iter().filter(|t| t["running"] != true && !put_away(t)).count();
         for task in tasks.into_iter().filter(|t| t["running"] == true) {
             empty = false;
             let (colour, tag) = task_state(&task, by_id(&task["terminal"]));
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
             let name = task["title"].as_str().unwrap_or("");
-            if self.row(ui, Mark::of(&task), colour, name, &tag) {
+            let row = self.row_response(ui, Mark::of(&task), colour, name, &tag);
+            if row.clicked() {
                 self.open_task(&task);
             }
+            self.task_menu(&row, &task);
         }
         let kept = self.state["free_sessions"].as_array().cloned().unwrap_or_default();
         for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
@@ -1568,7 +1576,8 @@ impl App {
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
             }
         }
-        let resting: Vec<&Value> = kept.iter().filter(|s| s["terminal"].is_null()).collect();
+        let resting: Vec<&Value> = kept.iter().filter(|s| s["terminal"].is_null() && s["finished"].is_null()).collect();
+        let finished: Vec<Value> = kept.iter().filter(|s| s["terminal"].is_null() && !s["finished"].is_null()).cloned().collect();
         if !resting.is_empty() {
             empty = false;
             ui.add_space(4.0);
@@ -1576,7 +1585,7 @@ impl App {
             for free in resting {
                 let tag = duration(free["worked"].as_i64().unwrap_or(0));
                 let row = self.row_response(ui, Mark::Dot, OFF, free["name"].as_str().unwrap_or(""), &tag)
-                    .on_hover_text("Reprendre cette session, avec sa conversation (clic droit : renommer, retirer)");
+                    .on_hover_text("Reprendre cette session, avec sa conversation (clic droit : renommer, terminer, retirer)");
                 if row.clicked() {
                     self.resume_free(free["id"].as_str().unwrap_or(""));
                 }
@@ -1593,7 +1602,65 @@ impl App {
         } else if empty {
             ui.weak("Rien pour l'instant.");
         }
+        self.finished_list(ui, finished);
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// The free sessions the player marked finished, folded under the rest, the
+    /// last finished first: the others are in their project's page. A click
+    /// opens one again.
+    fn finished_list(&mut self, ui: &mut egui::Ui, mut finished: Vec<Value>) {
+        if finished.is_empty() {
+            return;
+        }
+        finished.sort_by(|a, b| b["finished"].as_f64().unwrap_or(0.0).total_cmp(&a["finished"].as_f64().unwrap_or(0.0)));
+        ui.add_space(4.0);
+        // A probe can show it unfolded.
+        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("finished");
+        let heading = RichText::new(format!("Archives · {}", finished.len())).small().color(theme::WEAK());
+        egui::CollapsingHeader::new(heading).id_salt("finished").default_open(unfolded).show_unindented(ui, |ui| {
+            for one in &finished {
+                let tag = one["finished"].as_f64().map(pages::day_of).unwrap_or_default();
+                let row = self.row_response(ui, Mark::Dot, OFF, one["name"].as_str().unwrap_or(""), &tag).on_hover_text("Session libre terminée : un clic la rouvre");
+                if row.clicked() {
+                    self.resume_free(one["id"].as_str().unwrap_or(""));
+                }
+                self.free_session_menu(&row, one);
+            }
+        });
+    }
+
+    /// Marks a discussion finished, or not any more. One at work is stopped by
+    /// it: asked first.
+    fn finish_task(&mut self, task: &Value, finished: bool) {
+        let ident = task["id"].as_str().unwrap_or("").to_owned();
+        let working = self.state["terminals"].as_array().is_some_and(|all| all.iter().any(|t| t["id"] == task["terminal"] && t["working"] == true));
+        if finished && working {
+            self.dialog = Dialog::Confirm {
+                text: "Cette session travaille encore : l'arrêter et la ranger dans les terminées ?".to_owned(),
+                yes: Box::new(move |atelier| atelier.finish_task(&ident, true).map_err(|p| p.to_string())),
+            };
+            return;
+        }
+        if let Err(problem) = self.atelier.finish_task(&ident, finished) {
+            self.notice = problem.to_string();
+        }
+        self.read_state();
+    }
+
+    /// A discussion's right click, in the bar: finished or not, and its name.
+    fn task_menu(&mut self, row: &egui::Response, task: &Value) {
+        row.context_menu(|ui| {
+            let finished = !task["finished"].is_null();
+            if ui.button(if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
+                self.finish_task(task, !finished);
+                ui.close();
+            }
+            if ui.button("Renommer…").clicked() {
+                self.dialog = Dialog::RenameTask { ident: task["id"].as_str().unwrap_or("").to_owned(), name: task["title"].as_str().unwrap_or("").to_owned() };
+                ui.close();
+            }
+        });
     }
 
     /// Opens a kept free session again, with its conversation.
@@ -1618,6 +1685,14 @@ impl App {
             }
             if ui.button("Renommer…").clicked() {
                 self.dialog = Dialog::RenameSession { ident: ident.clone(), name: name.clone() };
+                ui.close();
+            }
+            let finished = !free["finished"].is_null();
+            if ui.button(if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
+                if let Err(problem) = self.atelier.finish_free_session(&ident, !finished) {
+                    self.notice = problem.to_string();
+                }
+                self.read_state();
                 ui.close();
             }
             if ui.button("Retirer de la liste").on_hover_text("La session s'arrête et quitte la liste ; sa conversation reste dans l'historique de Claude ou d'Antigravity").clicked() {

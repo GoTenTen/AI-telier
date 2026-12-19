@@ -69,7 +69,7 @@ fn all_tools() -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"task": {"type": "string"},
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
                    "required": ["task"]}}),
-        json!({"name": "list_tasks", "description": "Every task: id, task, branch, running or paused, commits and uncommitted changes.",
+        json!({"name": "list_tasks", "description": "Every task: id, task, branch, running or paused, finished (when the user filed it away as done, else null), commits and uncommitted changes.",
                "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "task_diff", "description": "A task's commits and changes since it started.", "inputSchema": id_only()}),
         json!({"name": "close_task",

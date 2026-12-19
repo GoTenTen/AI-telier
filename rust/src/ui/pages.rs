@@ -397,7 +397,7 @@ impl App {
         tasks.sort_by(|a, b| b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0)));
         for task in tasks {
             let title = task["title"].as_str().unwrap_or("");
-            let under = format!("{} · {}", task["project"].as_str().unwrap_or(""), if task["running"] == true { "ouverte" } else { "en pause" });
+            let under = format!("{} · {}", task["project"].as_str().unwrap_or(""), if task["running"] == true { "ouverte" } else if put_away(task) { "terminée" } else { "en pause" });
             if fits(title, task["task"].as_str().unwrap_or("")) {
                 found.push(("Discussion", title.to_owned(), under, Found::Task(task.clone())));
             }
@@ -671,7 +671,7 @@ impl App {
                 if !tests.is_empty() {
                     fact(ui, match tests { "passed" => "Tests ok", "failed" => "Tests en échec", _ => "Tests en cours" });
                 }
-                let tasks: Vec<&Value> = self.state["tasks"].as_array().map(|t| t.iter().filter(|t| t["project"] == name.as_str()).collect()).unwrap_or_default();
+                let tasks: Vec<&Value> = self.state["tasks"].as_array().map(|t| t.iter().filter(|t| t["project"] == name.as_str() && !put_away(t)).collect()).unwrap_or_default();
                 let running = tasks.iter().filter(|t| t["running"] == true).count();
                 fact(ui, &match (tasks.len(), running) {
                     (0, _) => "aucune discussion".to_owned(),
@@ -718,6 +718,8 @@ impl App {
         // The open ones first, then the newest.
         tasks.sort_by(|a, b| (b["running"] == true).cmp(&(a["running"] == true))
             .then(b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0))));
+        let (mut finished, tasks): (Vec<Value>, Vec<Value>) = tasks.into_iter().partition(put_away);
+        finished.sort_by(|a, b| b["finished"].as_f64().unwrap_or(0.0).total_cmp(&a["finished"].as_f64().unwrap_or(0.0)));
         let agents: Vec<Value> = self.state["agents"].as_array().into_iter().flatten().filter(|a| a["project"] == name).cloned().collect();
         let models: Vec<Value> = self.library.models().into_iter().filter(|m| m["project"] == name).collect();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -772,10 +774,19 @@ impl App {
 
                     section(ui, "Discussions", "Chaque tâche, mission ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
                     if tasks.is_empty() {
-                        ui.label(RichText::new("Aucune discussion pour l'instant : lance une tâche ici.").color(theme::WEAK()));
+                        let words = if finished.is_empty() { "Aucune discussion pour l'instant : lance une tâche ici." } else { "Aucune discussion en cours." };
+                        ui.label(RichText::new(words).color(theme::WEAK()));
                     }
                     for task in &tasks {
                         self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]));
+                    }
+                    if !finished.is_empty() {
+                        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("finished");
+                        if archives_bar(ui, name, finished.len(), unfolded) {
+                            for task in &finished {
+                                self.discussion_row(ui, task, None);
+                            }
+                        }
                     }
                     if !agents.is_empty() {
                         ui.add_space(10.0);
@@ -828,8 +839,8 @@ impl App {
         // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
         painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
         let left = rect.left() + 30.0;
-        // On the right its two small buttons, and what it did before them.
-        let tools = 76.0;
+        // On the right its three small buttons, and what it did before them.
+        let tools = 110.0;
         let right_room = 236.0 + tools;
         let (shown, cut) = elide(ui, &title, &theme::bold(14.0), (rect.width() - 30.0 - right_room).max(80.0));
         let painter = ui.painter();
@@ -848,6 +859,12 @@ impl App {
         }
         let ident = task["id"].as_str().unwrap_or("").to_owned();
         let place = |from_right: f32| egui::Rect::from_center_size(egui::pos2(rect.right() - from_right, rect.center().y), vec2(30.0, 30.0));
+        let finished = !task["finished"].is_null();
+        let (picture, plain, verb, hint) = if finished { (icon::UNDO, "↺", "Remettre en cours", "Remettre en cours") }
+            else { (icon::CHECK, "✔", "Terminer", "Terminée : la ranger, sans rien effacer") };
+        if row_tool(ui, (&ident, picture), place(92.0), plain, &format!("{verb} : {title}"), OK).on_hover_text(hint).clicked() {
+            self.finish_task(task, !finished);
+        }
         if row_tool(ui, (&ident, icon::RENAME), place(58.0), "✏", &format!("Renommer : {title}"), theme::TEXT()).on_hover_text("Renommer").clicked() {
             self.dialog = Dialog::RenameTask { ident: ident.clone(), name: title.clone() };
         }
@@ -1036,6 +1053,33 @@ impl App {
             });
         });
     }
+}
+
+/// The bar of a project's finished discussions, as wide as theirs: a click
+/// anywhere on it unfolds or folds them. Says whether they show.
+fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) -> bool {
+    let id = egui::Id::new(("archives", project));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(unfolded);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let words = if count > 1 { format!("{count} discussions terminées") } else { "1 discussion terminée".to_owned() };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Archives : {words}")));
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let painter = ui.painter();
+    let ink = if response.hovered() { theme::TEXT() } else { theme::WEAK() };
+    painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+    painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, "Archives", theme::bold(14.0), ink);
+    painter.text(egui::pos2(rect.right() - 46.0, rect.center().y), egui::Align2::RIGHT_CENTER, words, egui::FontId::proportional(12.0), ink);
+    let arrow = egui::pos2(rect.right() - 24.0, rect.center().y);
+    match theme::icon_font(12.0) {
+        Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, font, ink),
+        None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "⏶" } else { "⏷" }, egui::FontId::proportional(14.0), ink),
+    };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.add_space(6.0);
+    open
 }
 
 /// A small picture to click at a set place of a row: grey, in its own colour under the pointer.
