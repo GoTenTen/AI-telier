@@ -2440,6 +2440,7 @@ fn a_command_asked_ten_times_is_offered_to_allow_for_good() {
 /// A name given by hand stays: on the panel, in the file, and against the title written for it.
 #[test]
 fn a_task_renamed_by_hand_keeps_its_name() {
+    let _guard = one_at_a_time();
     let world = World::new(json!({}));
     let task = world.atelier.start_task("SLOW-TITLE help with the shop", Some("Demo"), Vec::new(), None).unwrap();
     let id = task["id"].as_str().unwrap();

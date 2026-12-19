@@ -778,13 +778,15 @@ impl App {
                         ui.label(RichText::new(words).color(theme::WEAK()));
                     }
                     for task in &tasks {
-                        self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]));
+                        self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]), None);
                     }
                     if !finished.is_empty() {
                         let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("finished");
                         if archives_bar(ui, name, finished.len(), unfolded) {
+                            // The tree's trunk starts a little under the bar, without touching it.
+                            let mut trunk = ui.cursor().top();
                             for task in &finished {
-                                self.discussion_row(ui, task, None);
+                                trunk = self.discussion_row(ui, task, None, Some(trunk));
                             }
                         }
                     }
@@ -828,13 +830,28 @@ impl App {
     }
 
     /// One discussion of a project, on one line: what it is, where, how far.
-    fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>) {
+    /// Put away, it is a little smaller and to the right, a branch of the tree
+    /// whose trunk comes down from `trunk`; says where the next one goes on from.
+    fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, trunk: Option<f32>) -> f32 {
         let (colour, state) = task_state(task, terminal);
         let title = task["title"].as_str().unwrap_or("").to_owned();
         let kind = if task["super"] == true { "Mission" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let filed = trunk.is_some();
+        let (indent, height, name_font, small) = if filed { (36.0, 38.0, theme::bold(12.5), 10.5) } else { (0.0, 44.0, theme::bold(14.0), 11.5) };
+        let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let rect = whole.with_min_x(whole.left() + indent);
+        let response = ui.interact(rect, ui.id().with(("discussion", task["id"].as_str().unwrap_or(""))), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion : {title}")));
         let painter = ui.painter();
+        const BEND: f32 = 7.0;
+        if let Some(top) = trunk {
+            let (x, y) = (whole.left() + 16.0, rect.center().y);
+            let line = egui::Stroke::new(1.5, theme::WEAK().gamma_multiply(0.6));
+            let bend = egui::epaint::QuadraticBezierShape::from_points_stroke([egui::pos2(x, y - BEND), egui::pos2(x, y), egui::pos2(x + BEND, y)], false, Color32::TRANSPARENT, line);
+            painter.line_segment([egui::pos2(x, top), egui::pos2(x, y - BEND)], line);
+            painter.add(bend);
+            painter.line_segment([egui::pos2(x + BEND, y), egui::pos2(rect.left() - 4.0, y)], line);
+        }
         painter.rect(rect, 8.0, if response.contains_pointer() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
         painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
@@ -842,15 +859,15 @@ impl App {
         // On the right its three small buttons, and what it did before them.
         let tools = 110.0;
         let right_room = 236.0 + tools;
-        let (shown, cut) = elide(ui, &title, &theme::bold(14.0), (rect.width() - 30.0 - right_room).max(80.0));
+        let (shown, cut) = elide(ui, &title, &name_font, (rect.width() - 30.0 - right_room).max(80.0));
         let painter = ui.painter();
-        painter.text(egui::pos2(left, rect.top() + 14.0), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
+        painter.text(egui::pos2(left, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, shown, name_font, theme::TEXT());
         let when = task["created"].as_f64().map(day_of).unwrap_or_default();
         let under = format!("{kind} · {} · {when}", task["branch"].as_str().unwrap_or(""));
-        painter.text(egui::pos2(left, rect.top() + 31.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK());
+        painter.text(egui::pos2(left, rect.center().y + if filed { 8.0 } else { 9.0 }), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(small), theme::WEAK());
         let commits = task["commits"].as_i64().unwrap_or(0);
         let facts = format!("{state} · {} · {} commit{}", duration(task["worked"].as_i64().unwrap_or(0)), commits, if commits > 1 { "s" } else { "" });
-        painter.text(egui::pos2(rect.right() - tools - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(12.0), theme::WEAK());
+        painter.text(egui::pos2(rect.right() - tools - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(small + 0.5), theme::WEAK());
         if cut {
             whole_on_rest(&response, &title);
         }
@@ -872,6 +889,7 @@ impl App {
             self.dialog = Dialog::DeleteTask { unsaved: self.atelier.unsaved_files(&ident), ident, title, commits, branch: false };
         }
         ui.add_space(6.0);
+        rect.center().y - BEND
     }
 
     /// Every model Claude made: of the project in use or of all, as pictures; the
@@ -1083,7 +1101,7 @@ fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) 
 }
 
 /// A small picture to click at a set place of a row: grey, in its own colour under the pointer.
-fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
+pub(super) fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
     let response = ui.interact(place, ui.id().with(("row tool", id)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let painter = ui.painter();
