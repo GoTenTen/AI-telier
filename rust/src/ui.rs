@@ -2774,6 +2774,16 @@ impl App {
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 self.atelier.play_sound(Sound::Done);
             }
+            let mut flashing = self.state["settings"]["flash"] != "off";
+            if ui.checkbox(&mut flashing, "Icône qui clignote").on_hover_text("Dans la barre de Windows, quand une session a fini ou t'attend. Sans ça, il reste le son et le nombre dans le titre.").changed() {
+                let value = if flashing { "on" } else { "off" };
+                self.setting("flash", value);
+                self.state["settings"]["flash"] = Value::String(value.to_owned());
+                if !flashing {
+                    // One already flashing stops at once.
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Reset));
+                }
+            }
             if ui.add_enabled(playing.is_none(), egui::Button::new("Écouter les sons").min_size(vec2(ui.available_width(), 26.0))).clicked() {
                 self.play_all_sounds(ui.ctx());
             }
@@ -4190,7 +4200,7 @@ impl App {
             if let Some(sound) = sound {
                 self.atelier.play_sound(sound);
             }
-            if fresh {
+            if fresh && self.state["settings"]["flash"] != "off" {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             }
         }

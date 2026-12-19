@@ -2748,7 +2748,7 @@ impl Atelier {
             "side" => value == "open" || value == "closed",
             "theme" => value == "dark" || value == "light",
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
-            "motion" => value == "on" || value == "off",
+            "motion" | "flash" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),

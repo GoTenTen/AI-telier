@@ -840,6 +840,37 @@ fn a_request_makes_its_sound_in_the_window() {
     atelier.shutdown();
 }
 
+/// The icon in Windows' bar flashes when a session has finished, unless the player turned that off.
+#[test]
+fn the_icon_flashes_only_if_the_player_wants_it() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let finished = |window: &mut Harness<'_, App>| {
+        // It worked for a while, then went quiet.
+        let terminal = world.atelier.open_free_session("claude").unwrap();
+        wait_until(window, "its input line", || terminal.prompt_box().is_some());
+        let now = atelier::system::now();
+        *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now - 10.0, seen: now - 60.0, burst: Some(now - 50.0), ..Default::default() };
+        let started = std::time::Instant::now();
+        let mut flashed = false;
+        while started.elapsed() < Duration::from_millis(2500) {
+            window.step();
+            flashed |= window.output().viewport_output.values().flat_map(|v| &v.commands)
+                .any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(terminal.view()["waiting"], true);
+        flashed
+    };
+    assert!(finished(&mut window), "as it always did");
+    click(&mut window, "Paramètres");
+    click(&mut window, "Icône qui clignote");
+    assert_eq!(world.atelier.config()["settings"]["flash"], "off");
+    assert!(!finished(&mut window), "turned off");
+    assert!(world.atelier.change_setting("flash", "maybe").is_err());
+}
+
 #[test]
 fn a_request_is_allowed_for_good_from_the_window() {
     let _guard = one_at_a_time();
