@@ -635,6 +635,31 @@ impl Follower {
     }
 }
 
+/// What an agent said last, its turn over.
+#[derive(Debug, PartialEq)]
+pub struct Outcome {
+    pub words: String,
+    /// The turn was asked by its chief (its task, or a message since), not by the player.
+    pub for_chief: bool,
+    /// It told its chief itself, and did nothing after.
+    pub told: bool,
+}
+
+/// What an agent's turn ended on: nothing while a tool runs, or when it was interrupted.
+pub fn result(items: &[Item]) -> Option<Outcome> {
+    let last = items.iter().rposition(|item| !matches!(item, Item::Said(_))).map_or(0, |at| at + 1);
+    let words: Vec<&str> = items[last..].iter().filter_map(|item| match item { Item::Said(text) => Some(text.as_str()), _ => None }).collect();
+    if words.is_empty() || matches!(items[..last].last(), Some(Item::Note(_))) {
+        return None;
+    }
+    let first = items.iter().position(|item| matches!(item, Item::Asked(_)));
+    let asked = items.iter().rposition(|item| matches!(item, Item::Asked(_)));
+    let for_chief = asked == first || matches!(asked.map(|at| &items[at]), Some(Item::Asked(text)) if text.contains("[Ai-telier"));
+    let told = items[asked.unwrap_or(0)..].iter().rev().find_map(|item| match item { Item::Tools(tools) => tools.calls.last(), _ => None })
+        .is_some_and(|call| call.name.ends_with("tell_chief") && !call.failed);
+    Some(Outcome { words: words.join("\n"), for_chief, told })
+}
+
 /// A menu Claude Code shows the player: a question and numbered choices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {

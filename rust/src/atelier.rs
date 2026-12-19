@@ -192,6 +192,18 @@ fn console_block(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
 }
 
+/// Whether a session waits for the player's answer to a question or a menu of its program.
+fn stopped_on_a_question(terminal: &Terminal) -> bool {
+    let screen = terminal.screen_text();
+    crate::terminal::asks_the_player(&screen) || crate::chat::menu(&screen).is_some()
+}
+
+/// Whether a file was written after a moment, in seconds since 1970.
+fn written_since(path: &Path, moment: f64) -> bool {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| at.as_secs_f64() >= moment)
+}
+
 /// Writes in a console as if pasted and sent: Enter apart from the paste, or it joins it.
 fn send_message(terminal: &Arc<Terminal>, text: &str) {
     terminal.write(format!("\x1b[200~{text}\x1b[201~").into_bytes());
@@ -498,6 +510,8 @@ pub struct Atelier {
     blender_looked: Mutex<Option<u64>>,
     chosen_chief: Mutex<Option<String>>,
     unread_reports: Mutex<Vec<String>>,
+    /// What the missions and sub agents running now write, by panel: their results go to the chief.
+    followed: Mutex<HashMap<String, crate::chat::Follower>>,
     logins: Mutex<HashMap<String, Value>>,
     agy_usage: Mutex<Vec<Value>>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
@@ -634,6 +648,7 @@ impl Atelier {
                 request_counts: Mutex::new(request_counts),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
+                followed: Default::default(),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
@@ -2088,15 +2103,70 @@ impl Atelier {
         let mut waiting = self.unread_reports.lock().unwrap();
         waiting.push(line);
         let told = self.deliver_reports(&mut waiting);
-        Ok(json!({"told": told, "note": if told { "your chief has it" } else { "no chief is open: it will read this when one is" }}))
+        Ok(json!({"told": told, "note": if told { "your chief has it" } else { "your chief cannot read now: it will get this as soon as it can" }}))
+    }
+
+    /// What the chief has not read yet, if it can read it now.
+    pub fn deliver_waiting_reports(&self) {
+        self.deliver_reports(&mut self.unread_reports.lock().unwrap());
     }
 
     fn deliver_reports(&self, waiting: &mut Vec<String>) -> bool {
         let Some(chief) = self.chief() else { return false };
+        // Stopped on a question to the player: the Enter after a message would answer it.
+        if !waiting.is_empty() && stopped_on_a_question(&chief) {
+            return false;
+        }
         for line in waiting.drain(..) {
             send_message(&chief, &line);
         }
         true
+    }
+
+    /// Once a mission or a sub agent has finished answering its chief, its last words go
+    /// to the chief by themselves, so that nobody has to open its panel to read them. Not
+    /// when it just told its chief itself, nor when it was answering the player.
+    pub fn pass_on_results(&self) {
+        let agents: Vec<(Value, Arc<Terminal>)> = {
+            let tasks = self.tasks.lock().unwrap().clone();
+            tasks.into_iter().filter(|t| t["super"] == true || t["subagent"] == true)
+                .filter_map(|t| { let terminal = self.running_terminal(&t)?; Some((t, terminal)) }).collect()
+        };
+        let mut followed = self.followed.lock().unwrap();
+        followed.retain(|id, _| agents.iter().any(|(_, terminal)| terminal.id == *id));
+        for (task, terminal) in agents {
+            if terminal.view()["working"] == true || stopped_on_a_question(&terminal) {
+                continue;
+            }
+            // A task's folder is used again by later ones: an older file is another task's.
+            let Some(path) = self.transcript(&terminal).filter(|path| written_since(path, terminal.started)) else { continue };
+            let follower = followed.entry(terminal.id.clone()).or_default();
+            follower.follow(Some(path.clone()));
+            let items = &follower.conversation.items;
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let heard = &task["heard"];
+            let before = if heard["file"] == file.as_str() { heard["items"].as_u64().unwrap_or(0) as usize } else { 0 };
+            if items.len() <= before {
+                continue;
+            }
+            let Some(result) = crate::chat::result(items) else { continue };
+            let now_heard = json!({"file": file, "items": items.len(), "words": head(&result.words, 200)});
+            // A conversation continued in another file starts with what was already said;
+            // a task from before this was kept: what it said until now is old.
+            let old = heard.is_null() || (heard["file"] != now_heard["file"] && heard["words"] == now_heard["words"]);
+            let ident = task["id"].as_str().unwrap_or("");
+            if let Some(entry) = self.tasks.lock().unwrap().iter_mut().find(|t| t["id"] == ident) {
+                entry["heard"] = now_heard;
+            }
+            self.save_tasks();
+            if old || result.told || !result.for_chief {
+                continue;
+            }
+            let who = if task["subagent"] == true { "sub agent" } else { "super agent" };
+            let line = format!("[Ai-telier] Résultat du {who} « {} » ({ident}, branche {}), envoyé automatiquement à la fin de son travail : {}",
+                               console_line(task["title"].as_str().unwrap_or(""), 80), task["branch"].as_str().unwrap_or(""), console_line(&result.words, 3000));
+            self.unread_reports.lock().unwrap().push(line);
+        }
     }
 
     fn running_mission(&self, ident: &str) -> Answer<Arc<Terminal>> {
@@ -2344,6 +2414,7 @@ impl Atelier {
                                "folder": folder.to_string_lossy(), "created": now(), "account": account.id});
         if let Some(role) = role {
             entry[role] = json!(true);
+            entry["heard"] = json!({});
         }
         if !images.is_empty() {
             let place = self.images_folder(&ident);
@@ -3449,7 +3520,8 @@ impl Atelier {
             let mut has_gpu = true;
             loop {
                 me.read_processor();
-                me.deliver_reports(&mut me.unread_reports.lock().unwrap());
+                me.pass_on_results();
+                me.deliver_waiting_reports();
                 if tick % 3 == 0 {
                     me.refresh_stats();
                 }

@@ -1532,6 +1532,94 @@ fn a_mission_reports_to_its_chief_and_a_chief_to_its_mission() {
     assert!(world.atelier.report_to_chief(plain["id"].as_str().unwrap(), "x").is_err());
 }
 
+/// An agent that stops has its last words sent to its chief, once, without its panel being opened.
+#[test]
+fn an_agent_that_stops_has_its_result_sent_to_its_chief() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let chief = world.atelier.open_free_session("claude").unwrap();
+    world.wait_cli_runs(1);
+    let folder_of = |task: &Value| {
+        let kept: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+        let entry = kept.as_array().unwrap().iter().find(|t| t["id"] == task["id"]).unwrap().clone();
+        let slug = atelier::chat::folder_slug(Path::new(entry["folder"].as_str().unwrap()));
+        world.atelier.paths.claude_home.join("projects").join(slug)
+    };
+    let typed = PathBuf::from(format!("{}.typed", world.cli_log.display()));
+    let heard = || fs::read_to_string(&typed).unwrap_or_default();
+    // What the monitor does every two seconds.
+    let turn = || { world.atelier.pass_on_results(); world.atelier.deliver_waiting_reports(); };
+    let quiet = || std::thread::sleep(Duration::from_millis(3400));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let used = |id: &str, name: &str| format!("{}\n{}\n", json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": {}}]}}),
+                                              json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}));
+    let add = |file: &Path, text: String| { use std::io::Write; fs::OpenOptions::new().create(true).append(true).open(file).unwrap().write_all(text.as_bytes()).unwrap(); };
+
+    // The folder's earlier conversation belongs to a task removed since.
+    let task = world.atelier.start_subagent("Write the shop", Some("Demo"), None).unwrap();
+    let place = folder_of(&task);
+    fs::create_dir_all(&place).unwrap();
+    let stale = place.join("stale.jsonl");
+    add(&stale, user("Another task") + &said("OLD-RESULT"));
+    fs::File::options().write(true).open(&stale).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    world.wait_cli_runs(2);
+    quiet();
+    turn();
+    let file = place.join("mine.jsonl");
+    add(&file, user("Write the shop") + &used("t1", "Edit"));
+    turn();
+    add(&file, said("Shop done.\n214 tests pass."));
+    turn();
+    turn();
+    wait_until("the result", || heard().contains("214 tests pass"));
+    std::thread::sleep(Duration::from_millis(500));
+    let text = heard();
+    assert!(text.contains("Résultat du sub agent") && text.contains("Shop done. 214") && text.contains(task["branch"].as_str().unwrap()), "{text:?}");
+    assert_eq!(text.matches("214 tests pass").count(), 1, "once: {text:?}");
+    assert!(!text.contains("OLD-RESULT"), "{text:?}");
+
+    // The player's own talk with it stays between them; a word from the chief is answered to the chief.
+    add(&file, user("What is a shop?") + &said("PLAYER-ANSWER"));
+    turn();
+    add(&file, user("[Ai-telier, de la part de ton chef] Add a price") + &said("Price added."));
+    turn();
+    wait_until("the second result", || heard().contains("Price added."));
+    assert!(!heard().contains("PLAYER-ANSWER"));
+    // It told its chief itself, then said so: nothing more to send. Work done after that is news.
+    add(&file, user("[Ai-telier, de la part de ton chef] Next") + &used("t2", "mcp__atelier__tell_chief") + &said("TOLD-ALREADY"));
+    turn();
+    add(&file, user("[Ai-telier, de la part de ton chef] Again") + &used("t3", "mcp__atelier__tell_chief") + &used("t4", "Edit") + &said("Fixed after."));
+    turn();
+    wait_until("the work after", || heard().contains("Fixed after."));
+    assert!(!heard().contains("TOLD-ALREADY"));
+
+    // The chief stopped on a question: the Enter after a message would answer it. Kept until then.
+    world.atelier.send_text(&chief, "show-menu");
+    wait_until("the question", || chief.screen_text().contains("Do you want to proceed?"));
+    add(&file, user("[Ai-telier, de la part de ton chef] More") + &said("HELD-BACK"));
+    turn();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!heard().contains("HELD-BACK"));
+    world.atelier.send_text(&chief, "answered");
+    wait_until("the question gone", || !chief.screen_text().contains("Do you want to proceed?"));
+    turn();
+    wait_until("what was held", || heard().contains("HELD-BACK"));
+
+    // Kept across openings: nothing said twice.
+    let kept: Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+    assert_eq!(kept[0]["heard"]["file"], "mine.jsonl");
+    // A plain task has no chief to tell.
+    let plain = world.atelier.start_task("Plain", Some("Demo"), Vec::new(), Some("claude")).unwrap();
+    let place = folder_of(&plain);
+    fs::create_dir_all(&place).unwrap();
+    quiet();
+    add(&place.join("plain.jsonl"), user("Plain") + &said("PLAIN-RESULT"));
+    turn();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!heard().contains("PLAIN-RESULT"));
+}
+
 #[test]
 fn a_chief_starts_a_claude_sub_agent_that_reports_back() {
     let _guard = one_at_a_time();
