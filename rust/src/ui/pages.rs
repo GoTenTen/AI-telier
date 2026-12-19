@@ -801,7 +801,7 @@ impl App {
                         return;
                     }
 
-                    section(ui, "Discussions", "Chaque tâche, mission ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
+                    section(ui, "Discussions", "Chaque tâche, super agent ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
                     if tasks.is_empty() {
                         let words = if finished.is_empty() { "Aucune discussion pour l'instant : lance une tâche ici." } else { "Aucune discussion en cours." };
                         ui.label(RichText::new(words).color(theme::WEAK()));
@@ -864,7 +864,7 @@ impl App {
     fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, trunk: Option<f32>) -> f32 {
         let (colour, state) = task_state(task, terminal);
         let title = task["title"].as_str().unwrap_or("").to_owned();
-        let kind = if task["super"] == true { "Mission" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
+        let kind = if task["super"] == true { "Super agent" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
         let filed = trunk.is_some();
         let (indent, height, name_font, small) = if filed { (36.0, 38.0, theme::bold(12.5), 10.5) } else { (0.0, 44.0, theme::bold(14.0), 11.5) };
         let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

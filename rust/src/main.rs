@@ -54,6 +54,11 @@ fn main() -> eframe::Result {
             let (kind, title) = kind.split_once(':').unwrap_or((kind, kind));
             let _ = match kind {
                 "mission" => atelier.start_mission(title, None, None).map(|_| ()),
+                // Led by the super agent started last.
+                "under" => {
+                    let leader = atelier.state()["tasks"].as_array().and_then(|all| all.iter().rev().find(|t| t["super"] == true)?["id"].as_str().map(str::to_owned));
+                    atelier.start_subagent_of(&leader.unwrap_or_default(), title).map(|_| ())
+                }
                 "subagent" => atelier.start_subagent(title, None, None).map(|_| ()),
                 _ => atelier.open_free_session(kind).map(|_| ()),
             };

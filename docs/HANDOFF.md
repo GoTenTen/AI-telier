@@ -347,8 +347,8 @@ joueur validait chaque jour des dizaines de commandes.
   image dessinée une fois par point (au lieu de trois cercles) : environ
   10 Mo de moins sur la carte. Recherche sur la carte : les scripts trouvés
   brillent 10 % de plus, les autres 10 % de moins (`search_shine`).
-- Processeur au repos : l'aurore se redessine 15 fois par seconde (egui
-  retire la durée d'une image de toute attente : 33 ms donnaient 60 images),
+- Processeur au repos : l'aurore se redessine environ 30 fois par seconde (egui
+  retire 1/60 s de toute attente), le logo de la page vide environ 100 fois,
   et plus du tout quand la fenêtre n'est pas devant ou est réduite
   (`Atelier::front`, mis à jour à chaque image). Les nouvelles des sessions
   (`wake`) sont dessinées environ 30 fois par seconde devant, 7 derrière.
@@ -497,3 +497,30 @@ Paramètres.
   et flotte sur la page vide. « Fond animé » éteint : rien ne bouge.
 - Page vide : les trois dernières discussions (`used`) avec leur projet et son
   dossier ; la copie et la branche au survol.
+- Tout ce qui bouge tout seul suit `Clock` (`src/ui.rs`), pas l'heure d'egui :
+  elle s'arrête quand la fenêtre n'est pas devant et repart de là. L'éclat vert
+  d'une session finie entre-temps reste allumé et s'éteint au retour.
+
+## L'équipe : qui lance qui, et la vue Équipe (2026-12-19)
+
+- Les noms, les mêmes partout dans l'app : **chef d'orchestre** (lance des super
+  agents et des sub agents), **super agent** (lance ses propres sub agents ; dans
+  le code et les outils : `mission`), **sub agent** (n'en lance aucun), **agent
+  local** (le modèle de la carte graphique). « Mission » ne s'affiche plus.
+- Un super agent a `mcp::SUPER_TOOLS`, pour les tâches dont il est le `parent`
+  et aucune autre (vérifié dans `Mcp::run_tool`). Trois sub agents au travail à
+  la fois (`SUBAGENTS_OF_ONE`). Chaque lancement est demandé au joueur : il
+  dépense le forfait Claude. Le sub agent part de la branche du super agent, et
+  `merge_task` le fusionne dans cette branche, dans la copie du super agent.
+- Messages et résultats d'un sub agent vont à son `parent` tant qu'il tourne,
+  sinon au chef (`Atelier::leader`). Le résultat d'un super agent attend la fin
+  de ses sub agents.
+- Tokens : `Conversation::tokens`, relus toutes les 2 s (`read_spent`) dans
+  `spent` de chaque session. Claude Code écrit une réponse sur plusieurs lignes
+  avec le même total : comptée une fois par `message.id`. Les relus du cache
+  sont à part. Les sessions en pause ne sont pas comptées.
+- `src/ui/team.rs` : troisième vue, pas gardée au redémarrage (`App::team`).
+  Toute demande d'ouvrir une session (`reveal`) la quitte. Les liens passent sous
+  les cartes, la lueur des boules est redessinée par-dessus. Sonde :
+  `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
+  sub agent du dernier super agent.

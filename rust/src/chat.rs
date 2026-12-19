@@ -334,10 +334,31 @@ fn lines_changed(name: &str, input: &Value) -> (usize, usize) {
     }
 }
 
+/// The tokens a conversation spent: read for the first time, written, and read
+/// again from the cache, which costs far less.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tokens {
+    pub read: u64,
+    pub written: u64,
+    pub again: u64,
+}
+
+impl Tokens {
+    fn plus(self, other: Tokens) -> Tokens {
+        Tokens { read: self.read + other.read, written: self.written + other.written, again: self.again + other.again }
+    }
+}
+
 /// Builds the conversation, a line at a time.
 #[derive(Default)]
 pub struct Conversation {
     pub items: Vec<Item>,
+    /// The model that answered last, by its own id.
+    pub model: String,
+    /// What the answers before the last one spent, then the last one: Claude Code
+    /// writes one answer over several lines, each with the tokens of the whole.
+    spent: Tokens,
+    last_answer: (String, Tokens),
     /// A line cut in two by a read made while it was being written.
     rest: String,
     /// Antigravity's tool calls still waiting for their answer, in order: its
@@ -357,7 +378,30 @@ impl Conversation {
         }
     }
 
+    pub fn tokens(&self) -> Tokens {
+        self.spent.plus(self.last_answer.1)
+    }
+
+    fn count(&mut self, answer: &str, model: &str, tokens: Tokens) {
+        if tokens != Tokens::default() && !model.is_empty() {
+            self.model = model.to_owned();
+        }
+        if answer.is_empty() || self.last_answer.0 != answer {
+            self.spent = self.tokens();
+        }
+        self.last_answer = (answer.to_owned(), tokens);
+    }
+
     fn line(&mut self, line: &Value) {
+        let number = |value: &Value| value.as_u64().unwrap_or(0);
+        if line.get("input_tokens").is_some() || line.get("output_tokens").is_some() {
+            let tokens = Tokens { read: number(&line["input_tokens"]), written: number(&line["output_tokens"]), again: number(&line["cache_read_tokens"]) };
+            self.count("", line["model"].as_str().unwrap_or(""), tokens);
+        } else if let Some(usage) = line["message"].get("usage").filter(|_| line["type"] == "assistant") {
+            let tokens = Tokens { read: number(&usage["input_tokens"]) + number(&usage["cache_creation_input_tokens"]),
+                                  written: number(&usage["output_tokens"]), again: number(&usage["cache_read_input_tokens"]) };
+            self.count(line["message"]["id"].as_str().unwrap_or(""), line["message"]["model"].as_str().unwrap_or(""), tokens);
+        }
         if line.get("step_index").is_some() {
             return self.antigravity_line(line);
         }
@@ -635,6 +679,14 @@ impl Follower {
     }
 }
 
+/// What an agent is doing, from the last tool it called in this turn.
+pub fn doing(items: &[Item]) -> String {
+    match items.iter().rev().find(|item| matches!(item, Item::Tools(_) | Item::Asked(_))) {
+        Some(Item::Tools(tools)) => tools.summary(),
+        _ => String::new(),
+    }
+}
+
 /// What an agent said last, its turn over.
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
@@ -771,6 +823,30 @@ mod tests {
         assert_eq!(pictures[0].size, [4, 2]);
         assert_eq!(pictures[0].pixels().unwrap(), (4, 2, vec![10; 32]));
         assert_ne!(pictures[0], pictures[1]);
+    }
+
+    #[test]
+    fn the_tokens_are_counted_once_an_answer() {
+        let answer = |id: &str, read: u64, written: u64, text: &str| format!("{}\n", serde_json::json!({"type": "assistant", "message": {
+            "id": id, "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": read, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 9000, "output_tokens": written}}}));
+        let mut talk = Conversation::default();
+        assert_eq!(talk.tokens(), Tokens::default());
+        // One answer over three lines, then another.
+        talk.feed(&(answer("m1", 5, 1, "a") + &answer("m1", 5, 40, "b") + &answer("m1", 5, 40, "c")));
+        assert_eq!(talk.tokens(), Tokens { read: 105, written: 40, again: 9000 });
+        talk.feed(&answer("m2", 1, 10, "d"));
+        assert_eq!(talk.tokens(), Tokens { read: 206, written: 50, again: 18000 });
+        assert_eq!(talk.model, "claude-sonnet-5-5");
+        // Antigravity says them step by step; a step without any changes nothing.
+        let mut talk = Conversation::default();
+        for (read, written, again) in [(15000, 500, 0), (2000, 300, 15000)] {
+            talk.feed(&format!("{}\n", serde_json::json!({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "x", "model": "gemini-4-neon-high",
+                "input_tokens": read, "output_tokens": written, "cache_read_tokens": again})));
+            talk.feed("{\"step_index\": 2, \"type\": \"GENERIC\", \"content\": \"ok\"}\n");
+        }
+        assert_eq!(talk.tokens(), Tokens { read: 17000, written: 800, again: 15000 });
+        assert_eq!(talk.model, "gemini-4-neon-high");
     }
 
     #[test]

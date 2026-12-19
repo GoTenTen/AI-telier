@@ -15,6 +15,10 @@ const TAIL: u64 = 256 * 1024; // the end of a conversation is enough to find its
 
 /// claude-opus-5-5 -> Opus 5.5, claude-fable-5-1-20261001 -> Fable 5.1.
 pub fn model_label(ident: &str) -> String {
+    // Antigravity's: "gemini-4-neon-high" reads as "Gemini 4 Neon High".
+    if ident.starts_with("gemini-") {
+        return ident.split('-').map(|part| part[..1].to_uppercase() + &part[1..]).collect::<Vec<_>>().join(" ");
+    }
     let parse = || {
         let rest = ident.strip_prefix("claude-")?;
         let mut parts: Vec<&str> = rest.split('-').collect();

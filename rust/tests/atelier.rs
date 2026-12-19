@@ -623,6 +623,7 @@ fn a_free_session_is_kept_with_its_name_paused_and_taken_back_with_its_conversat
     // Its own login, to see the conversation Claude keeps.
     let account = atelier.add_account("Chef", "claude").unwrap();
     let first = atelier.open_free_session(&account.id).unwrap();
+    world.wait_cli_runs(1); // the runs are read in the order they started
     let second = atelier.open_free_session("claude").unwrap();
     let runs = world.wait_cli_runs(2);
     let sessions = kept(&world);
@@ -1338,7 +1339,11 @@ fn the_tools_are_shared_out_by_role() {
     assert!(!task_as_chief.iter().any(|n| n == "ask_chief" || n == "start_task"));
     assert!(task_as_chief.iter().any(|n| n == "start_subagent"), "the chief a player picks can start one too");
     assert!(chief.iter().any(|n| n == "start_subagent"));
-    assert!(!mission.iter().any(|n| n == "start_subagent") && !plain.iter().any(|n| n == "start_subagent"));
+    assert!(!plain.iter().any(|n| n == "start_subagent"));
+    for name in atelier::mcp::SUPER_TOOLS {
+        assert!(mission.iter().any(|n| n == name), "a super agent leads its own sub agents: {name}");
+    }
+    assert!(!mission.iter().any(|n| ["start_mission", "start_task", "push_branch", "list_requests"].contains(&n.as_str())), "{mission:?}");
     let mcp = Mcp { port: 1, task: Some("t".to_owned()), mission: false, chief: false, subagent: false, blender_port: 1 };
     assert!(mcp.run_tool("ask_chief", &json!({"command": "ls"}))["error"].as_str().unwrap().contains("unknown"));
 }
@@ -1618,6 +1623,129 @@ fn an_agent_that_stops_has_its_result_sent_to_its_chief() {
     turn();
     std::thread::sleep(Duration::from_millis(600));
     assert!(!heard().contains("PLAIN-RESULT"));
+}
+
+/// The chief leads super agents, a super agent its own sub agents, a sub agent nobody.
+#[test]
+fn a_super_agent_leads_its_own_sub_agents() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    atelier.change_setting("super_account", "claude").unwrap();
+    let chief = atelier.open_free_session("claude").unwrap();
+    world.wait_cli_runs(1);
+    let mission = atelier.start_mission("Build the hub", Some("Demo"), None).unwrap();
+    let other = atelier.start_subagent("Not its own", Some("Demo"), None).unwrap();
+    let runs = world.wait_cli_runs(3);
+    let argv = runs.iter().find(|r| r["argv"].to_string().contains("Build the hub")).unwrap()["argv"].as_array().unwrap().clone();
+    let allowed = argv[argv.iter().position(|a| a == "--allowedTools").unwrap() + 1].as_str().unwrap();
+    assert!(allowed.contains("mcp__atelier__merge_task") && !allowed.contains("start_subagent"), "the player allows each start: {allowed}");
+    let folder = |id: &str| {
+        let kept: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+        PathBuf::from(kept.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["folder"].as_str().unwrap())
+    };
+    let terminal = |task: &Value| atelier.terminals().into_iter().find(|t| task["terminal"] == t.id.as_str()).unwrap();
+    let (super_id, its_terminal) = (mission["id"].as_str().unwrap(), terminal(&mission));
+
+    // From its own branch, with what it committed there.
+    let its_copy = folder(super_id);
+    fs::write(its_copy.join("hub.txt"), "hub").unwrap();
+    git(&["add", "-A"], &its_copy).unwrap();
+    git(&["commit", "-q", "-m", "hub"], &its_copy).unwrap();
+    let lead = atelier::mcp::Mcp { port: world.port, task: Some(super_id.to_owned()), mission: true, chief: false, subagent: false, blender_port: 1 };
+    let sub = lead.run_tool("start_subagent", &json!({"task": "Make the doors"}));
+    assert_eq!((&sub["parent"], &sub["subagent"], &sub["base_branch"], &sub["project"]), (&mission["id"], &json!(true), &mission["branch"], &json!("Demo")), "{sub}");
+    let sub_id = sub["id"].as_str().unwrap().to_owned();
+    assert!(folder(&sub_id).join("hub.txt").is_file());
+    world.wait_cli_runs(4);
+
+    // It leads those, and no other task.
+    let own = lead.run_tool("list_tasks", &json!({}));
+    assert_eq!(own.as_array().unwrap().iter().map(|t| &t["id"]).collect::<Vec<_>>(), [&sub["id"]]);
+    for name in ["task_diff", "mission_screen", "tell_mission", "close_task", "merge_task", "remove_task"] {
+        for id in [&other["id"], &mission["id"]] {
+            assert!(lead.run_tool(name, &json!({"id": id, "message": "x"}))["error"].as_str().unwrap().contains("not a sub agent you started"), "{name}");
+        }
+    }
+    assert_eq!(lead.run_tool("tell_mission", &json!({"id": sub_id, "message": "Use wood"}))["ok"], true);
+    // A sub agent starts nobody, whatever it says it is.
+    assert!(atelier.start_subagent_of(&sub_id, "x").is_err());
+    assert!(atelier.start_subagent_of("nobody", "x").is_err());
+
+    // What it says goes to the super agent, not to the chief; the chief's own still reaches the chief.
+    let mcp = |id: &str| atelier::mcp::Mcp { port: world.port, task: Some(id.to_owned()), mission: false, chief: false, subagent: true, blender_port: 1 };
+    assert_eq!(mcp(&sub_id).run_tool("tell_chief", &json!({"message": "DOORS-DONE"}))["told"], true);
+    assert_eq!(mcp(other["id"].as_str().unwrap()).run_tool("tell_chief", &json!({"message": "OTHER-DONE"}))["told"], true);
+    wait_until("both reports", || its_terminal.screen_text().contains("DOORS-DONE") && chief.screen_text().contains("OTHER-DONE"));
+    assert!(!chief.screen_text().contains("DOORS-DONE") && !its_terminal.screen_text().contains("OTHER-DONE"));
+
+    // Its work goes into the super agent's branch; the project's own does not move.
+    fs::write(folder(&sub_id).join("doors.txt"), "doors").unwrap();
+    let merged = lead.run_tool("merge_task", &json!({"id": sub_id}));
+    assert_eq!(merged["merged"], true, "{merged}");
+    assert!(its_copy.join("doors.txt").is_file() && !world.repo.join("doors.txt").exists());
+    assert_eq!(lead.run_tool("list_tasks", &json!({})), json!([]));
+
+    // Three at once, no more. The super agent gone, what they say goes to the chief.
+    let more: Vec<Value> = (0..3).map(|n| lead.run_tool("start_subagent", &json!({"task": format!("Part {n}")}))).collect();
+    assert!(more.iter().all(|t| t["parent"] == super_id), "{more:?}");
+    assert!(lead.run_tool("start_subagent", &json!({"task": "One more"}))["error"].as_str().unwrap().contains("already work for you"));
+    atelier.refresh_stats();
+    let view = atelier.task_view(super_id).unwrap();
+    assert_eq!((view["added"].as_u64(), view["removed"].as_u64()), (Some(2), Some(0)), "{view}");
+    atelier.close_terminal(&its_terminal.id);
+    assert_eq!(mcp(more[0]["id"].as_str().unwrap()).run_tool("tell_chief", &json!({"message": "PART-DONE"}))["told"], true);
+    wait_until("the chief has it", || chief.screen_text().contains("PART-DONE"));
+}
+
+/// The result of a super agent's sub agent goes to it by itself, and its own waits
+/// until its sub agents are done.
+#[test]
+fn a_super_agent_ends_after_its_sub_agents() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    atelier.change_setting("super_account", "claude").unwrap();
+    let chief = atelier.open_free_session("claude").unwrap();
+    let mission = atelier.start_mission("Build the hub", Some("Demo"), None).unwrap();
+    let sub = atelier.start_subagent_of(mission["id"].as_str().unwrap(), "Make the doors").unwrap();
+    world.wait_cli_runs(3);
+    let terminal = |task: &Value| atelier.terminals().into_iter().find(|t| task["terminal"] == t.id.as_str()).unwrap();
+    let (lead, helper) = (terminal(&mission), terminal(&sub));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"id": text, "model": "claude-sonnet-5-5", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 70}, "content": [{"type": "text", "text": text}]}}));
+    std::thread::sleep(Duration::from_millis(3400));
+    let write = |terminal: &atelier::terminal::Terminal, text: String| {
+        let place = atelier.paths.claude_home.join("projects").join(atelier::chat::folder_slug(&terminal.spec.folder));
+        fs::create_dir_all(&place).unwrap();
+        use std::io::Write;
+        fs::OpenOptions::new().create(true).append(true).open(place.join("talk.jsonl")).unwrap().write_all(text.as_bytes()).unwrap();
+    };
+    let now = atelier::system::now;
+    let acts = |terminal: &atelier::terminal::Terminal, last: f64| *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now() - last, seen: now() - 60.0, burst: Some(now() - 50.0), ..Default::default() };
+    let turn = || { atelier.pass_on_results(); atelier.read_spent(); atelier.deliver_waiting_reports(); };
+
+    // It only waits for its sub agent: nothing for the chief yet.
+    write(&lead, user("Build the hub") + &said("WAITING-FOR-DOORS"));
+    acts(&lead, 10.0);
+    acts(&helper, 0.0);
+    turn();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!chief.screen_text().contains("WAITING-FOR-DOORS"));
+    assert_eq!((lead.view()["spent"]["read"].as_u64(), lead.view()["spent"]["written"].as_u64(), lead.view()["spent"]["again"].as_u64()), (Some(10), Some(5), Some(70)));
+
+    // The sub agent is done: its leader hears it, alone.
+    write(&helper, user("Make the doors") + &said("DOORS-RESULT"));
+    acts(&helper, 10.0);
+    acts(&lead, 10.0);
+    turn();
+    wait_until("its result", || lead.screen_text().contains("DOORS-RESULT"));
+    assert!(!chief.screen_text().contains("DOORS-RESULT") && !chief.screen_text().contains("WAITING-FOR-DOORS"));
+    // Then the super agent's own, to the chief.
+    write(&lead, user("[Ai-telier] Résultat du sub agent : DOORS-RESULT") + &said("HUB-RESULT"));
+    acts(&lead, 10.0);
+    turn();
+    wait_until("the end", || chief.screen_text().contains("HUB-RESULT"));
 }
 
 #[test]

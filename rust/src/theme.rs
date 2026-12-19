@@ -511,7 +511,7 @@ pub fn NEON_INK() -> Color32 {
 }
 
 /// A soft round light, strongest in its middle, gone at `radius`.
-fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
+pub fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
     let rings = [(0.0, 1.0), (0.35, 0.62), (0.65, 0.26), (1.0, 0.0)];
     let segments = 48;
     let mut mesh = egui::Mesh::default();
