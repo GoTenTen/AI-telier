@@ -408,6 +408,10 @@ Paramètres.
   La conversation les montre : lues dans le fichier de Claude Code, ou dans
   `.agents/screens` pour Antigravity. `ATELIER_PROBE_PASTED=image.png` en
   met une dans la ligne d'un `--probe`.
+- Page d'un projet, liste des discussions : un crayon (`rename_task`, le nom
+  donné à la main n'est plus remplacé par le titre automatique) et une
+  corbeille (`Dialog::DeleteTask`) au bout de chaque ligne. Supprimer garde la
+  branche, sauf si la case est cochée, et prévient des fichiers sans commit.
 - Voir sans ouvrir de fenêtre : `ATELIER_PROBE_SESSIONS="claude,mission:Titre"`
   et `ATELIER_PROBE_MIDDLE=1` avec `--probe`.
 - Ensuite, vu chez T3 Code : réveiller le chef tout seul quand un agent

@@ -387,6 +387,10 @@ enum Dialog {
     /// A few letters to go anywhere: a page, a project, a discussion, a model.
     Search { text: String, chosen: usize },
     RenameSession { ident: String, name: String },
+    /// A discussion's name, changed from its project's page.
+    RenameTask { ident: String, name: String },
+    /// A discussion to delete; its branch goes too only if `branch` is ticked.
+    DeleteTask { ident: String, title: String, commits: i64, unsaved: usize, branch: bool },
     /// What the super agents asked their chief, this session.
     Requests,
     /// The commands the super agents ask again and again, to allow for good in one click.
@@ -3453,7 +3457,9 @@ impl App {
                         }
                     });
                 }
-                Dialog::RenameSession { ident, name } => {
+                renaming @ (Dialog::RenameSession { .. } | Dialog::RenameTask { .. }) => {
+                    let task = matches!(renaming, Dialog::RenameTask { .. });
+                    let (Dialog::RenameSession { ident, name } | Dialog::RenameTask { ident, name }) = renaming else { unreachable!() };
                     ui.heading("Renommer la session");
                     let field = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Nom de la session"));
@@ -3463,10 +3469,40 @@ impl App {
                             keep = false;
                         }
                         if ui.button("Renommer").clicked() || entered {
-                            match self.atelier.rename_free_session(ident, name) {
-                                Ok(()) => keep = false,
+                            let renamed = if task { self.atelier.rename_task(ident, name) } else { self.atelier.rename_free_session(ident, name) };
+                            match renamed {
+                                Ok(()) => {
+                                    keep = false;
+                                    self.read_state();
+                                }
                                 Err(problem) => self.notice = problem.to_string(),
                             }
+                        }
+                    });
+                }
+                Dialog::DeleteTask { ident, title, commits, unsaved, branch } => {
+                    ui.heading("Supprimer la session");
+                    ui.label(format!("« {title} » s'arrête et quitte la liste, avec sa copie du projet."));
+                    if *unsaved > 0 {
+                        ui.colored_label(BAD, if *unsaved > 1 { format!("{unsaved} fichiers modifiés sans commit seront perdus.") } else { "1 fichier modifié sans commit sera perdu.".to_owned() });
+                    }
+                    let held = match *commits { 0 => String::new(), 1 => " (1 commit)".to_owned(), n => format!(" ({n} commits)") };
+                    ui.checkbox(branch, format!("Supprimer aussi sa branche{held}"));
+                    if *branch && *commits > 0 {
+                        ui.colored_label(BAD, "Ce qui n'a pas été fusionné sera perdu.");
+                    } else if !*branch {
+                        ui.weak("Sa branche reste dans le projet, avec ses commits.");
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false;
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD))).clicked() {
+                            keep = false;
+                            let (target, whole) = (ident.clone(), *branch);
+                            self.in_background(ctx, Box::new(move |atelier: &Arc<Atelier>| {
+                                if whole { atelier.discard_task(&target) } else { atelier.discard_task_but_branch(&target) }.map_err(|p| p.to_string())
+                            }));
                         }
                     });
                 }

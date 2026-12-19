@@ -96,7 +96,7 @@ impl World {
             clipboard: Arc::new(atelier::view::Copied::default),
             microphone: Arc::new(|stop, heard| { while !stop.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); } heard.lock().unwrap().extend(vec![100i16; 16000]); Ok(()) }),
             blender_port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),
-            titler: Some(std::sync::Arc::new(|asked: &str| if asked.contains("SHORT-TITLE") { Ok("« Mobilier de rue. »
+            titler: Some(std::sync::Arc::new(|asked: &str| if asked.contains("SLOW-TITLE") { std::thread::sleep(Duration::from_millis(400)); Ok("Too late".to_owned()) } else if asked.contains("SHORT-TITLE") { Ok("« Mobilier de rue. »
 ".to_owned()) } else { Err("no titles in tests".to_owned()) })),
         };
         let atelier = Atelier::new(paths, options);
@@ -2435,4 +2435,19 @@ fn a_command_asked_ten_times_is_offered_to_allow_for_good() {
     }
     assert!(atelier.often_asked().is_empty(), "{:?}", atelier.often_asked());
     assert_eq!(atelier.state()["often_asked"], 0);
+}
+
+/// A name given by hand stays: on the panel, in the file, and against the title written for it.
+#[test]
+fn a_task_renamed_by_hand_keeps_its_name() {
+    let world = World::new(json!({}));
+    let task = world.atelier.start_task("SLOW-TITLE help with the shop", Some("Demo"), Vec::new(), None).unwrap();
+    let id = task["id"].as_str().unwrap();
+    world.atelier.rename_task(id, "  Ma   boutique ").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(world.atelier.task_view(id).unwrap()["title"], "Ma boutique");
+    assert_eq!(world.atelier.state()["terminals"][0]["title"], "Ma boutique", "its panel too");
+    assert!(fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap().contains("Ma boutique"));
+    assert!(world.atelier.rename_task(id, "   ").is_err());
+    assert_eq!(world.atelier.rename_task("nope", "x"), Err(Problem::NotFound));
 }
