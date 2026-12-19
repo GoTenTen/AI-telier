@@ -2487,6 +2487,63 @@ fn a_project_s_page_lists_its_discussions_and_goes_back() {
 }
 
 #[test]
+fn a_discussion_is_renamed_and_deleted_from_its_row() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let first = world.atelier.start_task("Fix the jump", Some("Demo"), Vec::new(), None).unwrap();
+    let second = world.atelier.start_task("Make the shop", Some("Demo"), Vec::new(), None).unwrap();
+    let ident = |task: &serde_json::Value| task["id"].as_str().unwrap().to_owned();
+    let branch = |task: &serde_json::Value| git(&["branch", "--list", task["branch"].as_str().unwrap()], &world.repo).unwrap();
+    let listed = |id: &str| world.atelier.state()["tasks"].as_array().unwrap().iter().any(|t| t["id"] == id);
+    world.atelier.close_task(&ident(&first)).unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    click(&mut window, "Mes projets");
+    click(&mut window, "Ouvrir le projet Demo");
+
+    // Both buttons are inside the row, side by side at its right end.
+    let row = window.get_by_label("Discussion : Fix the jump").rect();
+    let (pen, bin) = (window.get_by_label("Renommer : Fix the jump").rect(), window.get_by_label("Supprimer : Fix the jump").rect());
+    assert!(row.contains_rect(pen) && row.contains_rect(bin) && pen.right() <= bin.left(), "{row:?} {pen:?} {bin:?}");
+
+    // Renamed, without opening it.
+    click(&mut window, "Renommer : Fix the jump");
+    let field = window.get_by_label("Nom de la session");
+    field.focus();
+    field.type_text(" higher");
+    frames(&mut window);
+    click(&mut window, "Renommer");
+    wait_for(&mut window, "the new name", |w| w.query_by_label("Discussion : Fix the jump higher").is_some());
+    assert_eq!(world.atelier.task_view(&ident(&first)).unwrap()["running"], false, "the click did not open it");
+
+    // Given up: nothing goes.
+    click(&mut window, "Supprimer : Fix the jump higher");
+    click(&mut window, "Annuler");
+    assert!(listed(&ident(&first)));
+
+    // Deleted: its branch stays unless asked.
+    click(&mut window, "Supprimer : Fix the jump higher");
+    assert!(window.query_by_label("Sa branche reste dans le projet, avec ses commits.").is_some());
+    click(&mut window, "Supprimer");
+    wait_until(&mut window, "it is gone", || !listed(&ident(&first)));
+    wait_for(&mut window, "its row gone", |w| w.query_by_label("Discussion : Fix the jump higher").is_none());
+    assert!(!branch(&first).trim().is_empty(), "its branch stays");
+    assert!(listed(&ident(&second)), "the other one is not touched");
+
+    // An open one, with a file not committed: said before, then all goes with the box ticked.
+    let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap()).unwrap();
+    let copy = PathBuf::from(saved[0]["folder"].as_str().unwrap());
+    fs::write(copy.join("shop.lua"), "return {}").unwrap();
+    click(&mut window, "Supprimer : Make the shop");
+    assert!(window.query_by_label("1 fichier modifié sans commit sera perdu.").is_some());
+    click(&mut window, "Supprimer aussi sa branche");
+    click(&mut window, "Supprimer");
+    wait_until(&mut window, "its copy and branch gone", || !listed(&ident(&second)) && !copy.exists() && branch(&second).trim().is_empty());
+    assert!(world.atelier.terminals().is_empty(), "its session stopped");
+    world.atelier.shutdown();
+}
+
+#[test]
 fn a_free_session_starts_from_the_bar_in_one_click() {
     let _guard = one_at_a_time();
     let world = World::new();

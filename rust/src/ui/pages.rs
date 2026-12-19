@@ -824,11 +824,13 @@ impl App {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion : {title}")));
         let painter = ui.painter();
-        painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        painter.rect(rect, 8.0, if response.contains_pointer() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
         painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
         let left = rect.left() + 30.0;
-        let right_room = 250.0;
+        // On the right its two small buttons, and what it did before them.
+        let tools = 76.0;
+        let right_room = 236.0 + tools;
         let (shown, cut) = elide(ui, &title, &theme::bold(14.0), (rect.width() - 30.0 - right_room).max(80.0));
         let painter = ui.painter();
         painter.text(egui::pos2(left, rect.top() + 14.0), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
@@ -837,12 +839,20 @@ impl App {
         painter.text(egui::pos2(left, rect.top() + 31.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK());
         let commits = task["commits"].as_i64().unwrap_or(0);
         let facts = format!("{state} · {} · {} commit{}", duration(task["worked"].as_i64().unwrap_or(0)), commits, if commits > 1 { "s" } else { "" });
-        painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(12.0), theme::WEAK());
+        painter.text(egui::pos2(rect.right() - tools - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(12.0), theme::WEAK());
         if cut {
             whole_on_rest(&response, &title);
         }
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if terminal.is_some() { "Ouvrir sa session" } else { "La reprendre" }).clicked() {
             self.open_task(task);
+        }
+        let ident = task["id"].as_str().unwrap_or("").to_owned();
+        let place = |from_right: f32| egui::Rect::from_center_size(egui::pos2(rect.right() - from_right, rect.center().y), vec2(30.0, 30.0));
+        if row_tool(ui, (&ident, icon::RENAME), place(58.0), "✏", &format!("Renommer : {title}"), theme::TEXT()).on_hover_text("Renommer").clicked() {
+            self.dialog = Dialog::RenameTask { ident: ident.clone(), name: title.clone() };
+        }
+        if row_tool(ui, (&ident, icon::DELETE), place(24.0), "🗑", &format!("Supprimer : {title}"), BAD).on_hover_text("Supprimer").clicked() {
+            self.dialog = Dialog::DeleteTask { unsaved: self.atelier.unsaved_files(&ident), ident, title, commits, branch: false };
         }
         ui.add_space(6.0);
     }
@@ -1026,4 +1036,20 @@ impl App {
             });
         });
     }
+}
+
+/// A small picture to click at a set place of a row: grey, in its own colour under the pointer.
+fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
+    let response = ui.interact(place, ui.id().with(("row tool", id)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let painter = ui.painter();
+    let ink = if response.hovered() { lit } else { theme::WEAK() };
+    if response.hovered() {
+        painter.rect_filled(place, 7.0, lit.gamma_multiply(0.14));
+    }
+    match theme::icon_font(14.0) {
+        Some(font) => painter.text(place.center(), egui::Align2::CENTER_CENTER, id.1, font, ink),
+        None => painter.text(place.center(), egui::Align2::CENTER_CENTER, plain, egui::FontId::proportional(14.0), ink),
+    };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

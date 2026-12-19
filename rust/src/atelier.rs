@@ -1401,16 +1401,26 @@ impl Atelier {
 
     /// Names a kept free session; its panel shows the new name at once.
     pub fn rename_free_session(&self, ident: &str, name: &str) -> Answer<()> {
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() {
-            return bad("un nom vide ne dit rien : écris-en un");
-        }
-        let name: String = name.chars().take(TITLE_LIMIT).collect();
+        let name = given_name(name)?;
         let mut sessions = self.free_sessions.lock().unwrap();
         let entry = sessions.iter_mut().find(|s| s["id"] == ident).ok_or(Problem::NotFound)?;
         entry["name"] = json!(name);
         drop(sessions);
         self.save_free_sessions();
+        self.wake();
+        Ok(())
+    }
+
+    /// Names a task by hand: its panel shows it at once, and no title written
+    /// for it later takes its place.
+    pub fn rename_task(&self, ident: &str, name: &str) -> Answer<()> {
+        let name = given_name(name)?;
+        let mut tasks = self.tasks.lock().unwrap();
+        let entry = tasks.iter_mut().find(|t| t["id"] == ident).ok_or(Problem::NotFound)?;
+        entry["title"] = json!(name);
+        entry["named"] = json!(true);
+        drop(tasks);
+        self.save_tasks();
         self.wake();
         Ok(())
     }
@@ -2362,6 +2372,9 @@ impl Atelier {
         let Some(title) = (self.titler)(&question).ok().and_then(|said| short_title(&said)) else { return };
         let mut tasks = self.tasks.lock().unwrap();
         let Some(entry) = tasks.iter_mut().find(|t| t["id"] == ident) else { return };
+        if entry["named"] == true {
+            return;
+        }
         entry["title"] = json!(title);
         drop(tasks);
         self.save_tasks();
@@ -2459,6 +2472,19 @@ impl Atelier {
 
     pub fn discard_task(&self, ident: &str) -> Answer<()> {
         self.drop_task(ident, false)
+    }
+
+    /// Deletes a task with its copy, as `discard_task`, but its branch stays in
+    /// the project with every commit made.
+    pub fn discard_task_but_branch(&self, ident: &str) -> Answer<()> {
+        self.drop_task(ident, true)
+    }
+
+    /// The files of a task's copy changed and not committed, read now.
+    pub fn unsaved_files(&self, ident: &str) -> usize {
+        let Ok(task) = self.task(ident) else { return 0 };
+        let folder = Path::new(task["folder"].as_str().unwrap_or(""));
+        if folder.is_dir() { git_value(&["status", "--porcelain"], folder).lines().count() } else { 0 }
     }
 
     /// The chief's merge, when the player asks for it: a task's work into the
@@ -3326,14 +3352,17 @@ impl Atelier {
         self.usage_now.store(true, Ordering::SeqCst);
     }
 
-    /// The panels, a kept free session's under its name as it is now.
+    /// The panels, a kept free session's or a task's under its name as it is now.
     fn terminals_view(&self) -> Vec<Value> {
         let sessions = self.free_sessions.lock().unwrap().clone();
+        let tasks = self.tasks.lock().unwrap().clone();
         self.terminals().iter().map(|terminal| {
             let mut view = terminal.view();
             if let Some(entry) = sessions.iter().find(|s| s["terminal"] == terminal.id.as_str()) {
                 view["title"] = entry["name"].clone();
                 view["free"] = entry["id"].clone();
+            } else if let Some(task) = tasks.iter().find(|t| t["terminal"] == terminal.id.as_str()) {
+                view["title"] = task["title"].clone();
             }
             view
         }).collect()
@@ -3610,6 +3639,15 @@ fn load_tasks(paths: &Paths) -> Vec<Value> {
         .into_iter()
         .filter(|task| task["folder"].as_str().is_some_and(|folder| Path::new(folder).is_dir()))
         .collect()
+}
+
+/// A name written by the player, on one line and not too long.
+fn given_name(name: &str) -> Answer<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return bad("un nom vide ne dit rien : écris-en un");
+    }
+    Ok(name.chars().take(TITLE_LIMIT).collect())
 }
 
 /// Removes a copy of the project. The session just closed may still hold its
