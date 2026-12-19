@@ -643,14 +643,29 @@ fn meter_title(ui: &mut egui::Ui, kind: &str, title: &str, words: &str) {
     });
 }
 
-/// A small card of figures, at the foot of the side bar.
-fn meter_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(9).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+/// One block of the side bar: what goes together, in a dark box of its own.
+fn block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(theme::mix(theme::SIDE(), theme::CARD(), 0.75)).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(11).inner_margin(5).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         add(ui);
     });
-    ui.add_space(5.0);
+    ui.add_space(2.0);
+}
+
+/// A line between two parts of a block.
+fn block_rule(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(rect.x_range().shrink(6.0), rect.center().y, egui::Stroke::new(1.0, theme::EDGE()));
+}
+
+/// A group of figures, at the foot of the side bar.
+fn meter_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    block_rule(ui);
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
 }
 
 /// When the five-hour limit starts again, from what /usage gave ("31 oct. 22:30"):
@@ -903,6 +918,8 @@ enum Look {
     Plain,
     /// The one thing the card is for.
     Main,
+    /// The same, its colours always moving: the time they go by.
+    Living(f64),
     Danger,
 }
 
@@ -989,14 +1006,16 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
     if ui.is_rect_visible(rect) {
         let (hovered, held) = (response.hovered() && enabled, response.is_pointer_button_down_on() && enabled);
         let (fill, ink) = match look {
-            Look::Main => (if held { theme::ACCENT().gamma_multiply(0.8) } else if hovered { theme::ACCENT_HOVER() } else { theme::ACCENT() }, Color32::WHITE),
+            Look::Main | Look::Living(_) => (if held { theme::ACCENT().gamma_multiply(0.8) } else if hovered { theme::ACCENT_HOVER() } else { theme::ACCENT() }, Color32::WHITE),
             Look::Danger => (if hovered { BAD.gamma_multiply(0.22) } else { Color32::TRANSPARENT }, BAD),
             Look::Plain => (if held { theme::HELD() } else if hovered { theme::HOVER() } else { theme::IDLE() }, theme::TEXT()),
         };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
         let painter = ui.painter();
-        let ink = if look == Look::Main && enabled { theme::NEON_INK() } else { ink };
-        if look == Look::Main && enabled {
+        let ink = if matches!(look, Look::Main | Look::Living(_)) && enabled { theme::NEON_INK() } else { ink };
+        if let (Look::Living(time), true) = (look, enabled) {
+            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15), time);
+        } else if look == Look::Main && enabled {
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
             let turn = spin(ui, response.id, hovered, held);
             theme::neon_box(painter, rect, 7.0, if held { 1.0 } else { lit * 0.8 }, lit, turn);
@@ -1345,7 +1364,7 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show(ui, |ui| self.footer(ui));
+        egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| self.footer(ui));
         let logins_read_at = self.logins_read_at;
         ui.horizontal(|ui| {
             let mut name = egui::text::LayoutJob::default();
@@ -1374,18 +1393,17 @@ impl App {
         });
         self.logins_read_at = logins_read_at;
         ui.add_space(2.0);
-        self.project_switch(ui);
-        ui.add_space(6.0);
-        self.search_line(ui);
-        ui.add_space(10.0);
+        block(ui, |ui| {
+            self.project_switch(ui);
+            block_rule(ui);
+            self.search_line(ui);
+        });
         let width = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Nothing in it may widen the panel: what is too long is cut.
             ui.set_max_width(width);
-            self.start_area(ui);
-            ui.add_space(10.0);
-            self.nav(ui);
-            ui.add_space(12.0);
+            block(ui, |ui| self.start_area(ui));
+            block(ui, |ui| self.nav(ui));
             self.running(ui);
         });
     }
@@ -1396,7 +1414,7 @@ impl App {
         let settings = self.state["settings"].clone();
         let chosen = settings["account"].as_str().unwrap_or("claude").to_owned();
         let width = ui.available_width();
-        if icon_button(ui, Some(icon::TASK), "Nouvelle tâche", Look::Main, Some(width)).clicked() {
+        if icon_button(ui, Some(icon::TASK), "Nouvelle tâche", Look::Living(self.drift(ui.ctx())), Some(width)).clicked() {
             self.dialog = Dialog::NewTask { project: self.current_project(), account: chosen.clone(), task: String::new(), images: Vec::new() };
         }
         ui.horizontal(|ui| {
@@ -1411,7 +1429,11 @@ impl App {
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
             let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), 0.15);
             theme::button_box(ui.painter(), rect, 7.0, lit, more.is_pointer_button_down_on());
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(19.0), theme::TEXT());
+            // Drawn, not written: a letter sits too low in its line.
+            let (middle, arm) = (egui::emath::GuiRounding::round_to_pixels(rect.center(), ui.ctx().pixels_per_point()), 5.5);
+            for out in [vec2(arm, 0.0), vec2(0.0, arm)] {
+                ui.painter().line_segment([middle - out, middle + out], egui::Stroke::new(1.5, theme::TEXT()));
+            }
             let more = more.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mission, agent local");
             egui::Popup::menu(&more).width(220.0).show(|ui| {
                 if icon_button(ui, Some(icon::FLAG), "Nouvelle mission", Look::Plain, Some(210.0)).on_hover_text("Un super agent, seul sur une mission, dans sa branche").clicked() {
@@ -1459,17 +1481,25 @@ impl App {
     fn running(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let running = ["tasks", "terminals", "agents", "free_sessions"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
+        let requests = self.state["requests"].as_u64().unwrap_or(0);
+        let often = self.state["often_asked"].as_u64().unwrap_or(0);
+        if running || requests > 0 || often > 0 {
+            block(ui, |ui| self.running_block(ui, running, requests, often));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    fn running_block(&mut self, ui: &mut egui::Ui, running: bool, requests: u64, often: u64) {
         if running {
+            let ctx = ui.ctx().clone();
             self.sessions(ui, &ctx);
         }
-        let requests = self.state["requests"].as_u64().unwrap_or(0);
         if requests > 0 {
             let link = ui.add(egui::Label::new(RichText::new(format!("{requests} demande(s) en attente du chef ›")).color(sound_colour(Sound::Request))).sense(Sense::click()));
             if link.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Les voir, et en autoriser pour de bon").clicked() {
                 self.dialog = Dialog::Requests;
             }
         }
-        let often = self.state["often_asked"].as_u64().unwrap_or(0);
         if often > 0 {
             let text = RichText::new(format!("! {often} commande(s) souvent demandée(s) ›")).strong().color(theme::ACCENT());
             let link = ui.add(egui::Label::new(text).sense(Sense::click()));
@@ -1477,7 +1507,6 @@ impl App {
                 self.dialog = Dialog::OftenAsked;
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 
     fn session_settings(&mut self, ui: &mut egui::Ui, settings: &Value, chosen: &str) {
@@ -2754,6 +2783,10 @@ impl App {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
+        block(ui, |ui| self.footer_block(ui));
+    }
+
+    fn footer_block(&mut self, ui: &mut egui::Ui) {
         let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
         let id = egui::Id::new("consumption");
         // A probe can show it unfolded.
@@ -2790,10 +2823,9 @@ impl App {
             ui.data_mut(|d| d.insert_temp(id, open));
         }
         if open {
-            ui.add_space(3.0);
             self.meters(ui);
         }
-        ui.add_space(3.0);
+        block_rule(ui);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
             if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, Some(half)).clicked() {
@@ -2806,7 +2838,6 @@ impl App {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
-        ui.add_space(4.0);
     }
 
     /// What is used, by whom: a card for each plan, then one for this PC.
@@ -4400,13 +4431,12 @@ impl App {
         let open = self.state["settings"]["side"] != "closed";
         let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SLIDE, egui::emath::easing::cubic_out);
         let margin = (6.0 + 6.0 * shown).round() as i8;
-        let frame = egui::Frame::new().fill(theme::SIDE()).inner_margin(margin).stroke(egui::Stroke::new(1.0, theme::EDGE()));
-        egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).frame(frame).show(ui, |ui| {
-            // The main colour's lights drift behind it, as behind the pages.
+        let frame = egui::Frame::new().fill(theme::SIDE()).inner_margin(margin);
+        egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+            // Dark, with a thin line of light moving down its right side.
             let place = ui.max_rect().expand(margin as f32);
             let time = self.drift(&ctx);
-            theme::light_from_above(ui.painter(), place.with_max_y(place.top() + 260.0), theme::ACCENT().gamma_multiply(0.12));
-            theme::aurora(&ui.painter().with_clip_rect(place), place, time);
+            theme::light_line(&ui.painter().with_clip_rect(place), place.with_min_x(place.right() - 1.5), time);
             if shown >= 1.0 {
                 self.side(ui);
             } else if shown <= 0.0 {

@@ -422,6 +422,11 @@ Paramètres.
 - Ensuite, vu chez T3 Code : réveiller le chef tout seul quand un agent
   finit, puis parler aux programmes par une vraie liaison (SDK de Claude,
   `agy acp`) plutôt que par le terminal.
+- Barre de gauche : fond noir, une boîte par groupe (`block`), un filet de
+  lumière qui descend à droite (`theme::light_line`) et « Nouvelle tâche » aux
+  couleurs mouvantes (`Look::Living`). Le joueur ne veut pas de fond coloré ici.
+- Tout ce qui bouge passe par `App::drift` : arrêté par « Fond animé », en
+  attente quand la fenêtre n'est pas devant.
 
 ## À faire, demandé par le joueur (pas encore commencé)
 

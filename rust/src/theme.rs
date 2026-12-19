@@ -43,7 +43,7 @@ macro_rules! colour {
 colour!(/// Backgrounds, from the deepest to the nearest.
         DEEP, (15, 14, 13), (200, 197, 192));
 colour!(PANEL, (22, 20, 19), (214, 211, 206));
-colour!(SIDE, (18, 17, 16), (206, 203, 197), 0.05);
+colour!(SIDE, (14, 13, 12), (206, 203, 197));
 colour!(CARD, (29, 27, 25), (223, 220, 214));
 colour!(EDGE, (46, 42, 39), (188, 184, 177), 0.12);
 colour!(/// What can be clicked, at rest, under the pointer, held.
@@ -232,7 +232,17 @@ fn fonts() -> FontDefinitions {
         fonts.families.insert(FontFamily::Name("icons".into()), family);
         ICONS.store(true, Ordering::Relaxed);
     }
+    raise(&mut fonts, "segoe");
+    raise(&mut fonts, "semibold");
     fonts
+}
+
+/// Segoe's letters sit low in their line: a little higher, they are in the
+/// middle of the buttons.
+fn raise(fonts: &mut FontDefinitions, name: &str) {
+    if let Some(data) = fonts.font_data.get_mut(name) {
+        std::sync::Arc::make_mut(data).tweak.y_offset_factor = -0.11;
+    }
 }
 
 fn style(style: &mut egui::Style) {
@@ -324,15 +334,39 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// A light that comes down from the top of a place and fades away.
-pub fn light_from_above(painter: &egui::Painter, rect: egui::Rect, colour: Color32) {
+/// A thin line of light down the side of a place: the main colour's three lights
+/// going slowly down it.
+pub fn light_line(painter: &egui::Painter, rect: egui::Rect, time: f64) {
+    let turn = (time / ROUND).rem_euclid(1.0) as f32;
+    let pieces = (rect.height() / 12.0).ceil().max(1.0) as u32;
     let mut mesh = egui::Mesh::default();
-    for (point, seen) in [(rect.left_top(), colour), (rect.right_top(), colour), (rect.right_bottom(), Color32::TRANSPARENT), (rect.left_bottom(), Color32::TRANSPARENT)] {
-        mesh.colored_vertex(point, seen);
+    for piece in 0..=pieces {
+        let share = piece as f32 / pieces as f32;
+        let (y, colour) = (egui::lerp(rect.y_range(), share), lights_at(share - turn).gamma_multiply(0.85));
+        mesh.colored_vertex(egui::pos2(rect.left(), y), colour);
+        mesh.colored_vertex(egui::pos2(rect.right(), y), colour);
+        if piece > 0 {
+            let at = piece * 2;
+            mesh.add_triangle(at - 2, at - 1, at);
+            mesh.add_triangle(at - 1, at + 1, at);
+        }
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The one button that stays alive: its fill drifts between the main colour's
+/// lights, which go round its edge. `lit` from 0 at rest to 1 under the pointer.
+pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, time: f64) {
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if lit > 0.0 {
+        let glow = egui::Shadow { offset: [0, 0], blur: (14.0 * lit) as u8, spread: 0, color: ACCENT().gamma_multiply(lit * if is_light() { 0.22 } else { 0.35 }) };
+        painter.add(glow.as_shape(rect, radius));
+    }
+    let base = if is_light() { CARD() } else { DEEP() };
+    let amount = if is_light() { 0.14 } else { 0.26 } + 0.10 * lit;
+    gradient_box(painter, rect, radius, mix(base, drifting(time, 0.0), amount), mix(base, drifting(time, 9.0), amount));
+    let turn = (time / ROUND).rem_euclid(1.0) as f32;
+    ring(painter, rect, radius, 1.2 + 0.3 * lit, |at| lights_at(way_round(rect, at) - turn));
 }
 
 /// The three lights around a ring: where `turn` (0 to 1) of the way round falls between them.

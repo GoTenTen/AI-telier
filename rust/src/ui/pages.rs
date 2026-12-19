@@ -276,7 +276,10 @@ impl App {
         let label = if current.is_empty() { "Aucun projet".to_owned() } else { current.clone() };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Projet : {label}")));
         let painter = ui.painter();
-        theme::button_box(painter, rect, 9.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15), response.is_pointer_button_down_on());
+        // Flat in its block: only the pointer lights it.
+        if response.hovered() {
+            painter.rect_filled(rect, 7.0, theme::IDLE());
+        }
         let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
         badge(painter, square, if current.is_empty() { "?" } else { &current });
         let room = rect.width() - 74.0;
@@ -316,10 +319,10 @@ impl App {
     pub(super) fn search_line(&mut self, ui: &mut egui::Ui) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rechercher"));
-        let fill = if response.hovered() { theme::HOVER() } else if theme::is_light() { theme::CARD() } else { theme::DEEP() };
         let painter = ui.painter();
-        let edge = if response.hovered() { theme::mix(fill, theme::ACCENT(), 0.75) } else { theme::EDGE() };
-        painter.rect(rect, 7.0, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        if response.hovered() {
+            painter.rect_filled(rect, 7.0, theme::IDLE());
+        }
         if let Some(font) = theme::icon_font(12.0) {
             painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, font, theme::WEAK());
         }
