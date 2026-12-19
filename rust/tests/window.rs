@@ -2583,6 +2583,8 @@ fn a_finished_discussion_is_put_away_and_comes_back() {
     let (row, bar) = (window.get_by_label("Discussion : Make the shop").rect(), window.get_by_label("Archives : 1 discussion terminée").rect());
     assert!(bar.top() >= row.bottom() && bar.left() == row.left() && bar.right() == row.right(), "{row:?} {bar:?}");
     click(&mut window, "Archives : 1 discussion terminée");
+    let filed = window.get_by_label("Discussion : Fix the jump").rect();
+    assert!(filed.height() < row.height() && filed.left() > row.left() + 20.0 && filed.right() == row.right(), "smaller, to the right: {filed:?} {row:?}");
     click(&mut window, "Discussion : Fix the jump");
     wait_until(&mut window, "its session again", || view()["running"] == true);
     window.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
