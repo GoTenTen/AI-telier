@@ -18,6 +18,7 @@ pub mod projects;
 pub mod skills;
 pub mod update;
 pub mod sounds;
+pub mod steps;
 pub mod system;
 pub mod terminal;
 pub mod theme;

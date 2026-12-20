@@ -139,7 +139,7 @@ pub struct Terminal {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub started: f64,
     pub live_model: Mutex<String>,
-    /// Its conversation so far: {"read", "written", "again"} in tokens, and what it is "doing".
+    /// Its conversation so far: {"read", "written", "again"} in tokens, what it is "doing", and its "steps".
     pub spent: Mutex<Value>,
     pub last_words: Mutex<LastWords>,
     pub activity: Arc<Mutex<Activity>>,

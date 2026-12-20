@@ -34,11 +34,12 @@ p = subprocess.Popen([str(target/'Ai-telier.exe'),'--probe',out,os.environ.get('
 def u(t): return json.dumps({'type':'user','message':{'role':'user','content':t}})+'\n'
 def a(*b): return json.dumps({'type':'assistant','message':{'id':str(random.random()),'model':'claude-sonnet-5-5','usage':{'input_tokens':random.randint(5000,90000),'output_tokens':random.randint(500,9000),'cache_read_input_tokens':400000},'role':'assistant','content':list(b)}})+'\n'
 def t(x): return {'type':'text','text':x}
+def s(done, *titles): return a({'type':'tool_use','id':str(random.random()),'name':'mcp__atelier__show_steps','input':{'steps':[{'title':x,'status':'done' if i<done else 'in_progress' if i==done else 'pending'} for i,x in enumerate(titles)]}})
 talks = [
- u("Ajoute un vaisseau au milieu du hub, avec un son quand on s'approche.")+a(t("Je découpe en **trois morceaux** et je lance l'équipe. Chacun travaille dans sa propre copie du jeu."))+a(t("Les sons sont prêts et relus. Le testeur vérifie le lobby.\n\nLe vaisseau cache le point de départ des joueurs. Je déplace le **vaisseau** ou le **point de départ** ?")),
- u("Modélise le vaisseau du hub dans Blender, puis montre-le sous quatre angles.")+a(t("La coque est faite. Je passe aux ailes et aux réacteurs."))+a({'type':'tool_use','id':'r1','name':'Read','input':{'file_path':'tools/kit/vaisseau.py'}})+a(t("Les ailes semblaient trop fines vues de loin, je les épaissis.")),
- u("Vérifie que le lobby marche encore avec le vaisseau au centre.")+a({'type':'tool_use','id':'r2','name':'Bash','input':{'command':'tools/test.sh'}})+a(t("214 tests réussis. Le point d'arrivée des joueurs tombe dans le vaisseau, je le déplace devant.")),
- u("Joue un son grave quand un joueur est à moins de 20 pas.")+a(t("C'est fini. Le son monte doucement en approchant et s'arrête en s'éloignant.")),
+ u("Ajoute un vaisseau au milieu du hub, avec un son quand on s'approche.")+s(2,'Lire le hub','Lancer les agents','Relire les sons','Fusionner')+a(t("Je découpe en **trois morceaux** et je lance l'équipe. Chacun travaille dans sa propre copie du jeu."))+a(t("Les sons sont prêts et relus. Le testeur vérifie le lobby.\n\nLe vaisseau cache le point de départ des joueurs. Je déplace le **vaisseau** ou le **point de départ** ?")),
+ u("Modélise le vaisseau du hub dans Blender, puis montre-le sous quatre angles.")+s(3,'Coque','Ailes','Réacteurs','Photos','Ranger le modèle')+a(t("La coque est faite. Je passe aux ailes et aux réacteurs."))+a({'type':'tool_use','id':'r1','name':'Read','input':{'file_path':'tools/kit/vaisseau.py'}})+a(t("Les ailes semblaient trop fines vues de loin, je les épaissis.")),
+ u("Vérifie que le lobby marche encore avec le vaisseau au centre.")+s(1,'Lancer les tests','Déplacer le départ','Vérifier')+a({'type':'tool_use','id':'r2','name':'Bash','input':{'command':'tools/test.sh'}})+a(t("214 tests réussis. Le point d'arrivée des joueurs tombe dans le vaisseau, je le déplace devant.")),
+ u("Joue un son grave quand un joueur est à moins de 20 pas.")+s(3,'Trouver le son','Distance','Tester')+a(t("C'est fini. Le son monte doucement en approchant et s'arrête en s'éloignant.")),
 ]
 def good(log):
     for l in log.read_text(encoding='utf-8',errors='replace').splitlines():

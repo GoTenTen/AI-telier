@@ -408,7 +408,7 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
     assert!(!brief.contains("How you write, to spend few tokens"), "the player reads this one: whole sentences");
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
-    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len(), "these tools only: {allowed}");
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len() + 1, "these tools only: {allowed}");
     assert!(allowed.contains("mcp__atelier__blender_look") && !allowed.contains("blender_run"), "a script in Blender is the player's to allow: {allowed}");
     assert!(!allowed.contains("start_mission") && !allowed.contains("start_subagent"), "the player allows those: {allowed}");
     assert!(allowed.contains("mcp__atelier__wait_agent"));
@@ -853,7 +853,7 @@ fn the_real_program_speaks_mcp_on_its_console_streams() {
     let replies: Vec<Value> = String::from_utf8_lossy(&output.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(replies.len(), 4, "one reply per question, none for the notification");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "atelier");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::BLENDER_TOOLS.len());
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::BLENDER_TOOLS.len() + 1);
     assert_eq!(replies[2]["result"]["isError"], true, "the Atelier is not running on port 1");
     assert_eq!(replies[3]["error"]["code"], -32603);
 }

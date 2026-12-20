@@ -4075,6 +4075,61 @@ fn a_question_is_read_and_answered_from_the_team() {
     atelier.shutdown();
 }
 
+/// The steps an agent ticks show on its card, in each view, unless the player turned that off.
+#[test]
+fn a_session_shows_how_far_it_is() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let session = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    assert!(window.query_by_label_contains(" sur 3").is_none(), "no list, nothing made up");
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let steps = |states: [&str; 3]| {
+        let list: Vec<Value> = states.iter().zip(["Lire le code", "Refaire le HUD", "Tester"]).map(|(status, title)| json!({"status": status, "title": title})).collect();
+        format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": states.concat(), "name": "mcp__atelier__show_steps", "input": {"steps": list}}]}}))
+    };
+    let mut talk = user("Refais le HUD") + &steps(["done", "in_progress", "pending"]);
+    let mut tell = |more: String| {
+        talk += &more;
+        fs::write(&file, &talk).unwrap();
+        atelier.read_spent(); // what the monitor does every two seconds
+    };
+    tell(String::new());
+    wait_for(&mut window, "how far it is", |w| w.query_by_label("1 sur 3").is_some() && w.query_by_label("Refaire le HUD").is_some());
+    atelier.change_setting("layout", "grid").unwrap();
+    frames(&mut window);
+    wait_for(&mut window, "the same in the grid", |w| w.query_by_label("1 sur 3").is_some());
+    tell(steps(["done", "done", "done"]));
+    wait_for(&mut window, "all done", |w| w.query_by_label("3 sur 3").is_some());
+    // Asked for something else, the old list is no longer its own.
+    tell(user("Et le menu ?"));
+    wait_for(&mut window, "nothing yet", |w| w.query_by_label("3 sur 3").is_none());
+    tell(steps(["done", "done", "pending"]));
+    wait_for(&mut window, "the new list", |w| w.query_by_label("2 sur 3").is_some());
+
+    let rules = atelier.paths.data.join("conductor").join("CLAUDE.md");
+    let told = |file: &std::path::Path| fs::read_to_string(file).unwrap_or_default().contains("show_steps");
+    let asked_before = told(&rules);
+    click(&mut window, "Paramètres");
+    click(&mut window, "Trait d'avancement");
+    assert_eq!(atelier.config()["settings"]["progress"], "off");
+    window.state_mut().show_terminal(&session.id);
+    frames(&mut window);
+    assert!(window.query_by_label("2 sur 3").is_none(), "gone everywhere");
+    atelier.open_free_session("claude").unwrap();
+    assert!(asked_before && !told(&rules), "and no session is asked for its steps any more");
+    atelier.shutdown();
+}
+
 /// Messages and code are copied from their button; Ctrl+F goes from one message with the words to the next.
 #[test]
 fn a_chat_is_copied_from_and_looked_through() {
