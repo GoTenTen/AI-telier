@@ -305,7 +305,9 @@ impl App {
             if alive && self.bar_to.is_some() {
                 // The roulette has one bar for them all.
             } else if alive {
-                self.composer(ui, terminal);
+                if self.composer(ui, terminal) {
+                    self.send_draft(terminal);
+                }
             } else {
                 ui.weak("Session fermée.");
             }
@@ -517,7 +519,8 @@ impl App {
         MARKED.set(Vec::new());
     }
 
-    fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+    /// The line to write in, with its tools. True when it asks to be sent.
+    pub(super) fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) -> bool {
         let mut send = false;
         self.waiting_pictures(ui, terminal);
         // Aligned at the top: centred, the line would take all the height there is.
@@ -537,9 +540,7 @@ impl App {
             let (place, _) = ui.allocate_exact_size(vec2(TOOLS.y, 34.0), Sense::hover());
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.bar_images_menu(ui, terminal));
         });
-        if send {
-            self.send_draft(terminal);
-        }
+        send
     }
 
     /// The round button that sends what is written. True when clicked with something to send.
@@ -836,7 +837,7 @@ fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> (bool,
 }
 
 /// Claude writes in Markdown: titles, lists, **bold**, `code` and code blocks.
-fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
+pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
     let mut code: Option<String> = None;
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
@@ -996,8 +997,9 @@ fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
     });
 }
 
-/// A menu of Claude Code's as buttons: pressing one types its number.
-fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) {
+/// A menu of Claude Code's as buttons: pressing one types its number. True when one is pressed.
+pub(super) fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) -> bool {
+    let mut chosen = false;
     egui::Frame::new().fill(WAIT.gamma_multiply(0.14)).stroke(Stroke::new(1.0, WAIT.gamma_multiply(0.7))).corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1016,13 +1018,16 @@ fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) {
                     let shown = if said.chars().count() > 60 { format!("{}…", said.chars().take(60).collect::<String>()) } else { said };
                     if ui.button(shown).on_hover_text(option).clicked() {
                         terminal.write((at + 1).to_string().into_bytes());
+                        chosen = true;
                     }
                 }
                 if ui.button("Annuler").on_hover_text("Échap").clicked() {
                     terminal.write(b"\x1b".to_vec());
+                    chosen = true;
                 }
             });
         });
+    chosen
 }
 
 /// Claude Code asks in English: its usual questions, in French.

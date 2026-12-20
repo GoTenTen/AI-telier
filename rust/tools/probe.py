@@ -1,0 +1,60 @@
+"""A picture of the app with made-up sessions and the fake CLI, without opening a window.
+
+    cargo build --bins --examples
+    python tools/probe.py out.png [place of the session in the middle]
+
+KINDS  the sessions: claude:x, mission:title (super agent), subagent:title, under:title
+       (sub agent of the last super agent), antigravity; the first one is the chief
+TH     dark or light      ACC  accent colour     LAY  roulette or grid     MO  on or off
+SEC    seconds before the picture (at least 10: the conversations take a moment)
+ATELIER_PROBE_TEAM=1, ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
+and the others of docs/HANDOFF.md. Start two at once at least a second apart.
+"""
+import json, os, random, re, subprocess, sys, tempfile, time, pathlib
+top = pathlib.Path(tempfile.mkdtemp(prefix='atelier-probe-'))
+repo = top / 'LaMenace'; repo.mkdir(parents=True)
+(repo / 'readme.txt').write_text('x')
+for a in (['init','-q','-b','main'],['config','user.name','T'],['config','user.email','t@t'],['add','-A'],['commit','-q','-m','start']):
+    subprocess.run(['git',*a],cwd=repo,check=True,capture_output=True)
+target = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or pathlib.Path(__file__).parent.parent / 'target') / 'debug'
+fake = str(target/'examples/fake_cli.exe')
+out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
+(top/'app').mkdir()
+(top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':{'path':str(repo),'test':None}},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
+  'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3'}}))
+log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
+N=time.time(); D=86400
+(top/'app/free_sessions.json').write_text(json.dumps([dict({'id':f'f{i}','name':f'Session libre {i}','account':'claude','provider':'claude','created':N,'terminal':None,'worked':6+i,'conversation':'x'},**({'finished':N} if i==4 else {})) for i in range(1,5)]))
+def T(i,title,days,fin=None,**k): return dict({'id':i,'project':'LaMenace','task':title,'title':title,'branch':'atelier/'+i,'base':'HEAD','base_branch':'main','folder':str(top/'none'/i),'created':N-days*D,'account':'claude','worked':1500.0},**({'finished':N-fin*D} if fin is not None else {}),**k)
+[(top/'none'/f'a{i}').mkdir(parents=True) for i in range(1,6)]
+(top/'app/tasks.json').write_text(json.dumps([T('a1','Refonte complete de la map PVE',20),T('a2','Reprendre les armes du labo',13,**{'super':True}),T('a3','Lancer le hub de LaMenace',20,2,**{'super':True}),T('a4','Boutique : menu de gauche',20,0.1),T('a5','Verifier les meshes du labo',27,6,subagent=True)]))
+kinds = os.environ.get('KINDS','claude,mission:Vaisseau du hub,subagent:Essai du lobby,mission:Sons du vaisseau,antigravity')
+env = dict(os.environ, ATELIER_HOME=str(top), FAKE_CLI_LOG=str(log), ATELIER_PROBE_SESSIONS=kinds, ATELIER_PROBE_MIDDLE=middle, ATELIER_PROBE_AWAKE='1')
+p = subprocess.Popen([str(target/'Ai-telier.exe'),'--probe',out,os.environ.get('SEC','14')],env=env)
+def u(t): return json.dumps({'type':'user','message':{'role':'user','content':t}})+'\n'
+def a(*b): return json.dumps({'type':'assistant','message':{'id':str(random.random()),'model':'claude-sonnet-5-5','usage':{'input_tokens':random.randint(5000,90000),'output_tokens':random.randint(500,9000),'cache_read_input_tokens':400000},'role':'assistant','content':list(b)}})+'\n'
+def t(x): return {'type':'text','text':x}
+talks = [
+ u("Ajoute un vaisseau au milieu du hub, avec un son quand on s'approche.")+a(t("Je découpe en **trois morceaux** et je lance l'équipe. Chacun travaille dans sa propre copie du jeu."))+a(t("Les sons sont prêts et relus. Le testeur vérifie le lobby.\n\nLe vaisseau cache le point de départ des joueurs. Je déplace le **vaisseau** ou le **point de départ** ?")),
+ u("Modélise le vaisseau du hub dans Blender, puis montre-le sous quatre angles.")+a(t("La coque est faite. Je passe aux ailes et aux réacteurs."))+a({'type':'tool_use','id':'r1','name':'Read','input':{'file_path':'tools/kit/vaisseau.py'}})+a(t("Les ailes semblaient trop fines vues de loin, je les épaissis.")),
+ u("Vérifie que le lobby marche encore avec le vaisseau au centre.")+a({'type':'tool_use','id':'r2','name':'Bash','input':{'command':'tools/test.sh'}})+a(t("214 tests réussis. Le point d'arrivée des joueurs tombe dans le vaisseau, je le déplace devant.")),
+ u("Joue un son grave quand un joueur est à moins de 20 pas.")+a(t("C'est fini. Le son monte doucement en approchant et s'arrête en s'éloignant.")),
+]
+def good(log):
+    for l in log.read_text(encoding='utf-8',errors='replace').splitlines():
+        try: yield json.loads(l)
+        except ValueError: pass
+end = time.time()+8; n = 0; seen=set()
+while time.time() < end:
+    runs = list(good(log)) if log.exists() else []
+    free = top/'app/free_sessions.json'
+    ids = [x.get('conversation') for x in []] if free.exists() else []
+    for k, run in enumerate(runs):
+        if k in seen or 'cwd' not in run: continue
+        cwd = run['cwd']; argv = run['argv']
+        name = argv[argv.index('--session-id')+1] if '--session-id' in argv else 'conv'
+        folder = top/'claude-home/projects'/re.sub(r'[^A-Za-z0-9]','-',cwd); folder.mkdir(parents=True,exist_ok=True)
+        at = 0 if 'conductor' in cwd else (len(seen) % 3)+1
+        (folder/f'{name}.jsonl').write_text(talks[at] if at < len(talks) else talks[-1], encoding='utf-8'); seen.add(k)
+    time.sleep(.2)
+p.wait(40)

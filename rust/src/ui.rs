@@ -18,6 +18,7 @@ use crate::theme::{self, icon};
 use crate::view;
 
 mod chat;
+mod forward;
 mod insight;
 mod opening;
 mod pages;
@@ -526,6 +527,10 @@ pub struct App {
     roulette: roulette::Roulette,
     /// The team is shown, instead of its sessions.
     team: bool,
+    /// The one of the team whose card is in front, to read and answer it.
+    forward: Option<forward::Forward>,
+    /// An answer written while a menu was open, waiting for it to close, and since when.
+    after_menu: Option<(String, Instant)>,
     /// The session the roulette's bar writes to, when it shows one.
     bar_to: Option<String>,
 }
@@ -1387,7 +1392,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), bar_to: None }
+               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -3043,6 +3048,7 @@ impl App {
             self.show_team(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
             return;
         }
+        self.forward = None;
         if self.shows_roulette() {
             self.show_roulette(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
             return;
@@ -4681,6 +4687,7 @@ impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.bar_to = None;
+        self.answer_after_menu(&ctx);
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.
         let open = self.state["settings"]["side"] != "closed";

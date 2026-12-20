@@ -1,7 +1,70 @@
 # Handoff — où en est l'Ai-telier
 
 À lire en reprenant le travail sur un autre PC (ou dans une nouvelle session
-Claude Code). Mis à jour le 2026-11-20.
+Claude Code). Mis à jour le 2026-12-20.
+
+## À lire en premier (nouvelle discussion)
+
+**Où on en est.** Tout ce qui est fini est dans `main`, et rien n'est en cours.
+Derniers ajouts : vue Équipe, super agents qui lancent leurs sub agents, trois
+points jaunes et cartouche qui s'avance pour répondre (les trois dernières
+sections de ce fichier). À faire ensuite, quand le joueur le demande : Codex.
+
+**Le joueur.** Français, sans expérience du code. Réponses en français, simples
+et courtes, sans jargon. Il valide l'esthétique sur des **maquettes dans le
+chat** avant qu'on code ; ses croquis se suivent à la lettre. Pas d'emoji dans
+l'app. Il utilise le thème sombre, l'accent bleu, la roulette, le mode
+esthétique et le fond animé, sur un écran à 279 Hz.
+
+**Les règles.**
+- `main` ne bouge que s'il dit « merge ». Une branche par fonctionnalité.
+- **`C:\Dev\Atelier-rust` reste toujours sur `main`**, sans modification : le
+  bouton de mise à jour de l'app s'en sert et refuse sinon. On travaille dans une
+  copie à part :
+  `git -C C:/Dev/Atelier-rust worktree add --detach <dossier temporaire>/work origin/main`
+  puis `git switch -c claude/<nom>` dedans. On peut y garder
+  `CARGO_TARGET_DIR=C:/Dev/Atelier-rust/rust/target` (compilation bien plus courte)
+  tant qu'une seule copie compile en debug ; sinon, voir plus bas.
+- « merge » : dans un worktree temporaire sur `origin/main`,
+  `git merge --no-ff <branche>`, vérifier que l'arbre obtenu est celui de la
+  branche testée, `git push origin HEAD:main`, retirer le worktree. Jamais de
+  push forcé. Le joueur installe ensuite lui-même : **Paramètres → mise à jour →
+  Redémarrer**. On ne touche pas au `main` local.
+- Version « release » seulement s'il dit « compil », et jamais pendant que
+  l'app tourne (`tasklist //FI "IMAGENAME eq Ai-telier.exe"`).
+- Il se sert du PC en même temps : aucune fenêtre ouverte sur son bureau. On
+  teste sans fenêtre et on regarde des images (`--probe`). On n'arrête que les
+  programmes qu'on a lancés.
+- Demander avant tout téléchargement ou programme nouveau. Déjà acceptés : modèles GGUF,
+  llama.cpp de PrismML, crates Rust, Node.js, Antigravity CLI, Whisper, Blender
+  et Blender MCP. **Codex CLI : pas encore demandé.** Graphify et Obsidian : non.
+- Ne jamais changer les réglages ou les MCP de Claude, ni accepter à sa place
+  une fenêtre de confiance ou une connexion. Jamais de clé ou de mot de passe dans
+  le chat ou le dépôt. Pas d'autorisation générale pour les agents.
+- Antigravity : après un changement de ses arguments de lancement,
+  `cargo test --test real a_real_mission -- --ignored`. Jamais `--add-dir`.
+- Côté couleurs : le menu de gauche reste sombre, sans fond coloré ; le néon de
+  « Nouvelle tâche » reste ; les boules des liens sont unies, de même taille, sans traînée.
+
+**Les outils** (depuis `rust/`) :
+- `bash tools/test_all.sh` : compile et lance tous les tests en parallèle,
+  environ une minute.
+- `python tools/probe.py image.png` : une photo de l'app avec de fausses
+  sessions. Regarder l'image avant de dire que c'est beau, dans les deux thèmes.
+- Les fichiers du dépôt sont en fins de ligne CRLF dans la copie de travail.
+
+**Pas encore essayé en vrai** (les tests utilisent de faux agents) :
+- un super agent qui lance un sub agent, dont le résultat lui revient ;
+- le résultat envoyé tout seul au chef ;
+- les trois points et la réponse depuis la cartouche, avec une vraie question de
+  Claude (texte, choix, autorisation) et d'Antigravity ;
+- si les agents finissent bien par un court paragraphe qui se comprend seul.
+
+**Questions laissées ouvertes** : renommer « Session libre » ? autoriser pour de bon un
+script Blender précis ? Ne rien changer sans son accord.
+
+**Idées proposées, pas choisies** : résumé au retour du joueur, aller à celui qui
+attend, messages enregistrés, épingler une discussion, une couleur par projet.
 
 ## Reprendre sur un autre PC
 
@@ -37,9 +100,9 @@ cargo build --release
 
 - Une branche par fonctionnalité ; rien dans `main` sans l'accord du joueur ;
   rien n'est poussé sans son accord.
-- Commits en anglais, à l'impératif, terminés par la ligne `Co-Authored-By`.
+- Commits en anglais, à l'impératif, sans emoji, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (313 tests au 2026-11-20, plus 8 « vrais » essais
+- `cargo test` doit passer (388 tests au 2026-12-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -524,3 +587,21 @@ Paramètres.
   les cartes, la lueur des boules est redessinée par-dessus. Sonde :
   `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
   sub agent du dernier super agent.
+
+## Lire et répondre depuis l'équipe (2026-12-20)
+
+- **Trois points jaunes** en haut à droite d'une cartouche : l'agent a une
+  question pour le joueur. Soit un menu ou une autorisation à l'écran, soit un
+  dernier message qui finit sur une question (`chat::ends_on_a_question`). La
+  question d'un agent à son chef n'en fait pas partie (`LastWords::for_chief`).
+  « A fini » n'a pas de signe en plus du contour vert.
+- **Un clic avance la cartouche** au milieu (`src/ui/forward.rs`) : la fin du
+  dernier message (`chat::closing`, environ 480 signes, paragraphes entiers), les choix
+  d'un menu en boutons, la même ligne d'écriture que la discussion (le brouillon
+  est partagé), et « Voir toute la discussion ». Échap, la croix ou un clic à
+  côté la referment.
+- Écrire pendant qu'un menu est ouvert : Échap ferme le menu, et le message part
+  une fois qu'il est fermé (`answer_after_menu`). Au bout de 4 s, il reste dans sa ligne.
+- `Terminal::last_words` est rempli par `read_spent`, toutes les 2 s. Les
+  consignes (`chief.md`, `short.md`) demandent un dernier paragraphe qui se
+  comprend seul. Sonde : `ATELIER_PROBE_FORWARD=0`.
