@@ -509,6 +509,16 @@ Paramètres.
    dans un terminal. À commencer par là. Reste à demander : son accord pour
    installer le programme en ligne de commande, et si Codex peut être chef
    d'orchestre ou seulement agent.
+2. **Bouton « Lancer Rojo » dans les discussions**, noté le 2026-12-20 : un petit
+   bouton dans chaque discussion d'un projet Roblox, pour lancer le serveur
+   Rojo (`rojo serve`) sans quitter la discussion. `Atelier::start_rojo` et
+   `rojo_running` existent déjà : il manque surtout le bouton.
+3. **Barre d'avancement de la tâche**, noté le 2026-12-20 : dans la vue Équipe,
+   la roulette et la grille. Maquette montrée dans le chat, à valider par le
+   joueur avant de coder. Piste : les étapes que l'agent coche lui-même
+   (`TodoWrite`, `TaskCreate`, `TaskUpdate`, et `update_steps` ou `manage_task`
+   pour Antigravity, déjà reconnus dans `chat.rs`). Sans liste d'étapes, pas de
+   barre : ne jamais inventer un pourcentage.
 
 ## Idées pour la suite (non commencées)
 
