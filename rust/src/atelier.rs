@@ -197,7 +197,7 @@ fn drafts_in(path: &Path) -> Value {
 }
 
 /// Whether a session waits for the player's answer to a question or a menu of its program.
-fn stopped_on_a_question(terminal: &Terminal) -> bool {
+pub(crate) fn stopped_on_a_question(terminal: &Terminal) -> bool {
     let screen = terminal.screen_text();
     crate::terminal::asks_the_player(&screen) || crate::chat::menu(&screen).is_some()
 }
@@ -2256,9 +2256,14 @@ impl Atelier {
             let path = self.transcript(terminal).filter(|path| terminal.spec.task.is_none() || written_since(path, terminal.started));
             let Some(path) = path else { continue };
             let follower = followed.entry(terminal.id.clone()).or_default();
-            follower.follow(Some(path));
+            let new = follower.follow(Some(path));
             let (talk, tokens) = (&follower.conversation, follower.conversation.tokens());
             *terminal.spent.lock().unwrap() = json!({"read": tokens.read, "written": tokens.written, "again": tokens.again, "doing": crate::chat::doing(&talk.items)});
+            if new {
+                *terminal.last_words.lock().unwrap() = crate::chat::result(&talk.items).map(|end| crate::terminal::LastWords {
+                    question: crate::chat::ends_on_a_question(&end.words), text: crate::chat::closing(&end.words), for_chief: end.for_chief,
+                }).unwrap_or_default();
+            }
             // Claude's is read apart, with what /model changes; until then, the last answer's.
             let mut model = terminal.live_model.lock().unwrap();
             if !talk.model.is_empty() && (terminal.spec.kind == "antigravity" || model.is_empty()) {

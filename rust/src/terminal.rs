@@ -124,6 +124,15 @@ pub struct Spec {
     pub effort: String,
 }
 
+/// How a session's last message ends, its turn over.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastWords {
+    pub text: String,
+    pub question: bool,
+    /// It answered its chief, not the player.
+    pub for_chief: bool,
+}
+
 pub struct Terminal {
     pub id: String,
     pub spec: Spec,
@@ -132,6 +141,7 @@ pub struct Terminal {
     pub live_model: Mutex<String>,
     /// Its conversation so far: {"read", "written", "again"} in tokens, and what it is "doing".
     pub spent: Mutex<Value>,
+    pub last_words: Mutex<LastWords>,
     pub activity: Arc<Mutex<Activity>>,
     sender: EventLoopSender,
     alive: Arc<AtomicBool>,
@@ -213,6 +223,7 @@ impl Terminal {
             started: now(),
             live_model: Mutex::new(String::new()),
             spent: Mutex::new(Value::Null),
+            last_words: Default::default(),
             activity,
             sender,
             alive,

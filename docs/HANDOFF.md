@@ -524,3 +524,21 @@ Paramètres.
   les cartes, la lueur des boules est redessinée par-dessus. Sonde :
   `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
   sub agent du dernier super agent.
+
+## Lire et répondre depuis l'équipe (2026-12-20)
+
+- **Trois points jaunes** en haut à droite d'une cartouche : l'agent a une
+  question pour le joueur. Soit un menu ou une autorisation à l'écran, soit un
+  dernier message qui finit sur une question (`chat::ends_on_a_question`). La
+  question d'un agent à son chef n'en fait pas partie (`LastWords::for_chief`).
+  « A fini » n'a pas de signe en plus du contour vert.
+- **Un clic avance la cartouche** au milieu (`src/ui/forward.rs`) : la fin du
+  dernier message (`chat::closing`, environ 480 signes, paragraphes entiers), les choix
+  d'un menu en boutons, la même ligne d'écriture que la discussion (le brouillon
+  est partagé), et « Voir toute la discussion ». Échap, la croix ou un clic à
+  côté la referment.
+- Écrire pendant qu'un menu est ouvert : Échap ferme le menu, et le message part
+  une fois qu'il est fermé (`answer_after_menu`). Au bout de 4 s, il reste dans sa ligne.
+- `Terminal::last_words` est rempli par `read_spent`, toutes les 2 s. Les
+  consignes (`chief.md`, `short.md`) demandent un dernier paragraphe qui se
+  comprend seul. Sonde : `ATELIER_PROBE_FORWARD=0`.

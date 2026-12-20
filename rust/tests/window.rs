@@ -3969,7 +3969,10 @@ fn the_team_shows_who_leads_whom() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(atelier.terminals().iter().all(|t| !t.screen_text().contains("nowhere")));
 
+    // Its card comes forward; its whole discussion is one click further.
     click(&mut window, "Sub agent : Doors");
+    wait_for(&mut window, "its card", |w| w.query_by_label("Fiche : Doors").is_some());
+    click(&mut window, "Voir toute la discussion");
     turned(&mut window);
     assert_eq!(in_the_middle(&window), sub["terminal"].as_str().unwrap());
     assert_eq!(atelier.config()["settings"]["layout"], "roulette", "the view of the sessions is kept");
@@ -3979,6 +3982,96 @@ fn the_team_shows_who_leads_whom() {
     window.state_mut().show_terminal(&apart.id);
     turned(&mut window);
     assert_eq!(in_the_middle(&window), apart.id);
+    atelier.shutdown();
+}
+
+/// A question shows on its card; the card comes forward with the end of the message and a line to answer.
+#[test]
+fn a_question_is_read_and_answered_from_the_team() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let chief = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || chief.prompt_box().is_some());
+    wait_for(&mut window, "the choice of views", |w| w.query_by_label("Affichage : Équipe").is_some());
+    click(&mut window, "Affichage : Équipe");
+    let (calm, asks) = ("Chef d'orchestre : Session libre 1", "Chef d'orchestre : Session libre 1 (question)");
+    assert!(window.query_by_label(calm).is_some());
+
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap()));
+    let user = |text: &str| format!("{}\n", json!({"type": "user", "message": {"content": text}}));
+    let said = |text: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+    let story = format!("{}\n\nLe HUD est prêt.\n\nJe monte la barre de vie ?", "Un long récit. ".repeat(60));
+    let mut talk = user("Refais le HUD") + &said(&story);
+    fs::write(&file, &talk).unwrap();
+    atelier.read_spent(); // what the monitor does every two seconds
+    wait_for(&mut window, "the question", |w| w.query_by_label(asks).is_some());
+
+    click(&mut window, asks);
+    turned(&mut window);
+    assert!(window.query_by_label("Fiche : Session libre 1").is_some());
+    assert!(window.query_by_label_contains("Je monte la barre de vie ?").is_some() && window.query_by_label_contains("Un long récit").is_none(), "only the end");
+    // Closed with Escape, what was begun is kept, and the question with it.
+    window.input_mut().events.push(egui::Event::Text("Oui, ".to_owned()));
+    frames(&mut window);
+    window.key_press(egui::Key::Escape);
+    turned(&mut window);
+    assert!(window.query_by_label_contains("Fiche : ").is_none() && window.query_by_label(asks).is_some());
+    click(&mut window, asks);
+    turned(&mut window);
+    window.input_mut().events.push(egui::Event::Text("monte-la".to_owned()));
+    frames(&mut window);
+    window.key_press(egui::Key::Enter);
+    wait_until(&mut window, "the answer", || chief.screen_text().contains("received: Oui, monte-la"));
+    turned(&mut window);
+    assert!(window.query_by_label_contains("Fiche : ").is_none(), "back in its place once answered");
+    talk += &(user("Oui, monte-la") + &said("C'est fait."));
+    fs::write(&file, &talk).unwrap();
+    atelier.read_spent();
+    wait_for(&mut window, "nothing more asked", |w| w.query_by_label(calm).is_some());
+
+    // A click beside the card closes it too.
+    click(&mut window, calm);
+    turned(&mut window);
+    assert!(window.query_by_label_contains("C'est fait.").is_some());
+    let card = window.get_by_label("Fiche : Session libre 1").rect();
+    let beside = egui::pos2(card.left() - 30.0, card.center().y);
+    window.event(egui::Event::PointerMoved(beside));
+    for pressed in [true, false] {
+        window.event(egui::Event::PointerButton { pos: beside, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        window.step();
+    }
+    turned(&mut window);
+    assert!(window.query_by_label_contains("Fiche : ").is_none());
+
+    // A menu: its choices are buttons, and words written instead go once it is closed.
+    atelier.send_text(&chief, "show-menu");
+    wait_for(&mut window, "the menu", |w| w.query_by_label(asks).is_some());
+    click(&mut window, asks);
+    turned(&mut window);
+    assert!(window.query_by_label("Oui").is_some() && window.query_by_label("Non").is_some());
+    let line = window.get_by_label("Message à Claude").rect().center();
+    window.event(egui::Event::PointerMoved(line));
+    for pressed in [true, false] {
+        window.event(egui::Event::PointerButton { pos: line, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        window.step();
+    }
+    window.input_mut().events.push(egui::Event::Text("plus tard".to_owned()));
+    frames(&mut window);
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    std::thread::sleep(Duration::from_millis(500));
+    frames(&mut window);
+    assert!(!chief.screen_text().contains("plus tard"), "not while the menu is open");
+    chief.write(b"\r".to_vec()); // the fake closes its menu at the next line
+    wait_until(&mut window, "the words", || chief.screen_text().contains("plus tard"));
     atelier.shutdown();
 }
 

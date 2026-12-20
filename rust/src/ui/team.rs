@@ -21,6 +21,9 @@ const RESULT_TRIP: f64 = 2.3;
 const REST_BETWEEN: f64 = 0.5;
 /// One slow breath of a tie where the player is awaited.
 const WAIT_BREATH: f64 = 3.2;
+/// The three dots of a question: one round of them, and how late each is on the one before, in seconds.
+const DOTS_ROUND: f64 = 1.5;
+const DOTS_LATE: f64 = 0.18;
 /// A session apart from the team, on its line, with the room after it.
 const LINE: egui::Vec2 = vec2(236.0, 46.0);
 
@@ -30,22 +33,22 @@ const SUB: &str = "Sub agent";
 const LOCAL: &str = "Agent local";
 
 /// One session or local agent, as the view shows it.
-struct Member {
-    face: Face,
+pub(super) struct Member {
+    pub face: Face,
     /// What it is in the team, nothing for a session apart.
-    role: &'static str,
-    doing: String,
-    finished: bool,
-    worked: i64,
+    pub role: &'static str,
+    pub doing: String,
+    pub finished: bool,
+    pub worked: i64,
     /// Tokens read and written, and read again from the cache.
-    spent: Option<(u64, u64, u64)>,
+    pub spent: Option<(u64, u64, u64)>,
     lines: Option<(u64, u64)>,
     /// Its leader, by its place in the list.
     leader: Option<usize>,
 }
 
 impl Member {
-    fn tokens(&self) -> u64 {
+    pub fn tokens(&self) -> u64 {
         self.spent.map_or(0, |(read, written, _)| read + written)
     }
 
@@ -62,7 +65,7 @@ impl Member {
 }
 
 /// A number of tokens, short: "840", "64 k", "1,3 M".
-fn short_count(count: u64) -> String {
+pub(super) fn short_count(count: u64) -> String {
     match count {
         0..1000 => count.to_string(),
         1000..999_500 => format!("{} k", (count as f64 / 1000.0).round()),
@@ -129,15 +132,26 @@ fn tie(from: Pos2, to: Pos2, stroke: Stroke) -> CubicBezierShape {
 }
 
 /// One line of text, cut with "…" where the room ends.
-fn line(painter: &egui::Painter, text: &str, font: FontId, colour: Color32, room: f32) -> Arc<egui::Galley> {
+pub(super) fn line(painter: &egui::Painter, text: &str, font: FontId, colour: Color32, room: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(1.0));
     painter.layout_job(job)
 }
 
 /// The colour of a wait, to be read: darker on the light theme.
-fn wait_ink() -> Color32 {
+pub(super) fn wait_ink() -> Color32 {
     if theme::is_light() { theme::mix(WAIT, theme::TEXT(), 0.55) } else { WAIT }
+}
+
+/// Three dots that rise one after the other, like someone about to speak: it has a
+/// question. `right` is the middle of the last one; `time` is 0 with nothing moving.
+fn dots(painter: &egui::Painter, right: Pos2, time: f64) {
+    for dot in 0..3 {
+        let along = (time - dot as f64 * DOTS_LATE).rem_euclid(DOTS_ROUND) / DOTS_ROUND;
+        let up = if time > 0.0 && along < 0.6 { (along / 0.6 * std::f64::consts::PI).sin() as f32 } else { 0.0 };
+        let lit = if time > 0.0 { 0.55 + 0.45 * up } else { 1.0 };
+        painter.circle_filled(right + vec2((dot as f32 - 2.0) * 9.0, -3.5 * up), 3.1, wait_ink().gamma_multiply(lit));
+    }
 }
 
 /// A light on a tie: where, its colour, how far it shines.
@@ -177,6 +191,19 @@ impl App {
                     let doing = spent["doing"].as_str().unwrap_or("");
                     member.doing = if doing.is_empty() { "Travaille".to_owned() } else { doing.to_owned() };
                 }
+                // A question in its last words, or a menu, awaits the player as its program's own do.
+                let terminal = terminal(&member.face.pane).filter(|t| t.alive() && matches!(t.spec.kind.as_str(), "claude" | "antigravity"));
+                let words = terminal.map(|t| t.last_words.lock().unwrap().clone()).unwrap_or_default();
+                let said = words.question && view["working"] != true && !(words.for_chief && [SUPER, SUB].contains(&member.role));
+                if said || terminal.is_some_and(|t| crate::chat::menu(&t.screen_text()).is_some()) {
+                    member.face.asking = true;
+                    member.face.life = Life::Asking;
+                }
+                if member.face.asking {
+                    member.doing = "Te pose une question".to_owned();
+                    member.face.colour = WAIT;
+                    member.finished = false;
+                }
             } else if let Pane::Agent(id) = &member.face.pane
                 && let Some(view) = open.agents.iter().find(|a| a.setup.ident == *id).map(|a| a.view()) {
                 member.role = LOCAL;
@@ -203,7 +230,18 @@ impl App {
         let whole = ui.available_rect_before_wrap();
         ui.painter().rect_filled(whole.expand(8.0), 0.0, theme::DEEP());
         let mut opened = None;
-        egui::ScrollArea::vertical().id_salt("team").auto_shrink(false).show(ui, |ui| {
+        self.forward_along(ui.ctx());
+        // To see it in a probe's picture, by its place: ATELIER_PROBE_FORWARD=1.
+        if self.forward.is_none() && self.probe.is_some()
+            && let Some(at) = std::env::var("ATELIER_PROBE_FORWARD").ok().and_then(|at| at.parse::<usize>().ok())
+            && let Some(terminal) = open.terminals.get(at) {
+            self.bring_forward(terminal);
+        }
+        let front = self.forward.as_ref().map(|forward| Pane::Terminal(forward.id.clone()));
+        // Where the card in front comes from.
+        let mut from = None;
+        let wheel = if front.is_some() { egui::scroll_area::ScrollSource::NONE } else { egui::scroll_area::ScrollSource::ALL };
+        egui::ScrollArea::vertical().id_salt("team").scroll_source(wheel).auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let room = width - 24.0;
             let spots = places(&leaders, room);
@@ -220,7 +258,9 @@ impl App {
             let lights = self.ties(ui, &team, &leaders, &cards);
             let most = team.iter().map(|(_, m)| m.tokens()).max().unwrap_or(0);
             for ((_, member), card) in team.iter().zip(&cards) {
-                if self.member_card(ui, member, *card, most) {
+                if front.as_ref() == Some(&member.face.pane) {
+                    from = Some((*card, member));
+                } else if self.member_card(ui, member, *card, most) {
                     opened = Some(member.face.pane.clone());
                 }
             }
@@ -241,13 +281,29 @@ impl App {
             }
             for (place, (_, member)) in apart.iter().enumerate() {
                 let spot = pos2(origin.x + (place % in_row) as f32 * LINE.x, top + 16.0 + (place / in_row) as f32 * LINE.y);
-                if apart_line(ui, member, Rect::from_min_size(spot, vec2((LINE.x - 10.0).min(room), LINE.y - 8.0))) {
+                let place = Rect::from_min_size(spot, vec2((LINE.x - 10.0).min(room), LINE.y - 8.0));
+                if front.as_ref() == Some(&member.face.pane) {
+                    from = Some((place, member));
+                } else if apart_line(ui, member, place, self.drift(ui.ctx())) {
                     opened = Some(member.face.pane.clone());
                 }
             }
         });
-        // To that session, in the view the player keeps for them.
+        let in_front = front.as_ref().and_then(|pane| open.terminals.iter().find(|t| Pane::Terminal(t.id.clone()) == *pane));
+        match (from, in_front) {
+            (Some((place, member)), Some(terminal)) => self.forward_card(ui, whole, place, member, terminal),
+            // Closed or taken away meanwhile.
+            _ => self.forward = None,
+        }
+        // One that talks comes forward; another is shown in the view the player keeps for them.
+        let talks = |id: &str| open.terminals.iter().find(|t| t.id == id && matches!(t.spec.kind.as_str(), "claude" | "antigravity"));
         match opened {
+            Some(Pane::Terminal(id)) if talks(&id).is_some() => {
+                if let Some(terminal) = talks(&id) {
+                    self.bring_forward(terminal);
+                    ui.ctx().request_repaint();
+                }
+            }
             Some(Pane::Terminal(id)) => self.reveal_terminal(&id),
             Some(Pane::Agent(id)) => self.reveal = Some(format!("a-{id}")),
             Some(Pane::Blender) => {
@@ -326,8 +382,14 @@ impl App {
     fn member_card(&self, ui: &egui::Ui, member: &Member, card: Rect, most: u64) -> bool {
         let face = &member.face;
         let response = ui.interact(card, egui::Id::new(("team", format!("{:?}", face.pane))), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} : {}", member.role, face.name)));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} : {}{}", member.role, face.name, if face.asking { " (question)" } else { "" })));
         let painter = ui.painter();
+        if face.asking {
+            let time = self.drift(ui.ctx());
+            if time > 0.0 {
+                Clock::of(ui.ctx()).again(ui.ctx(), LOGO_FRAME);
+            }
+        }
         let edge = if face.asking { WAIT } else if member.finished { OK.gamma_multiply(0.55) } else { theme::HELD() };
         painter.rect(card, 11.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge), egui::StrokeKind::Inside);
         living_state(painter, card, 11.0, face.life, self.drift(ui.ctx()));
@@ -339,7 +401,10 @@ impl App {
         };
         logo(painter, pos2(left + 9.0, top + 24.0), 19.0, &face.kind);
         let room = right - left - 28.0;
-        write(pos2(left + 28.0, top + 17.0), &face.name, theme::bold(13.5), theme::TEXT(), room);
+        write(pos2(left + 28.0, top + 17.0), &face.name, theme::bold(13.5), theme::TEXT(), if face.asking { room - 32.0 } else { room });
+        if face.asking {
+            dots(painter, pos2(right - 2.0, top + 17.0), self.drift(ui.ctx()));
+        }
         write(pos2(left + 28.0, top + 34.0), if face.model.is_empty() { "Modèle pas encore connu" } else { &face.model }, small(), theme::WEAK(), room);
         painter.extend(face.mark.shapes(pos2(left + 5.0, top + 54.0), 4.5, face.colour));
         write(pos2(left + 17.0, top + 54.0), &member.doing, small(), if face.asking { wait_ink() } else { theme::TEXT() }, right - left - 17.0);
@@ -371,17 +436,21 @@ impl App {
 }
 
 /// A session that is not of the team, on one line. True when clicked.
-fn apart_line(ui: &egui::Ui, member: &Member, place: Rect) -> bool {
+fn apart_line(ui: &egui::Ui, member: &Member, place: Rect, time: f64) -> bool {
     let face = &member.face;
     let response = ui.interact(place, egui::Id::new(("apart", format!("{:?}", face.pane))), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("À part : {}", face.name)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("À part : {}{}", face.name, if face.asking { " (question)" } else { "" })));
     let painter = ui.painter();
     let edge = if face.asking { WAIT } else { theme::EDGE() };
     painter.rect(place, 9.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     logo(painter, pos2(place.left() + 18.0, place.center().y), 16.0, &face.kind);
-    let name = line(painter, &face.name, FontId::proportional(13.0), theme::TEXT(), place.width() - 62.0);
+    let name = line(painter, &face.name, FontId::proportional(13.0), theme::TEXT(), place.width() - if face.asking { 80.0 } else { 62.0 });
     painter.galley(pos2(place.left() + 34.0, place.center().y - name.size().y / 2.0), name, theme::TEXT());
-    painter.extend(face.mark.shapes(pos2(place.right() - 15.0, place.center().y), 4.5, face.colour));
+    if face.asking {
+        dots(painter, pos2(place.right() - 15.0, place.center().y), time);
+    } else {
+        painter.extend(face.mark.shapes(pos2(place.right() - 15.0, place.center().y), 4.5, face.colour));
+    }
     let response = if face.state.is_empty() { response } else { response.on_hover_text(&face.state) };
     response.clicked()
 }

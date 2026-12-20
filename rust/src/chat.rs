@@ -712,6 +712,48 @@ pub fn result(items: &[Item]) -> Option<Outcome> {
     Some(Outcome { words: words.join("\n"), for_chief, told })
 }
 
+/// How much of its last message is shown at once, in signs: more only if it ends on one long paragraph.
+const CLOSING: usize = 480;
+
+/// The end of a message, to be read without the rest: its last paragraphs, whole.
+pub fn closing(words: &str) -> String {
+    let mut parts: Vec<String> = vec![String::new()];
+    let mut code = false;
+    for line in words.trim().lines() {
+        if line.trim().is_empty() && !code {
+            parts.push(String::new());
+            continue;
+        }
+        code ^= line.trim_start().starts_with("```");
+        let part = parts.last_mut().expect("never empty");
+        if !part.is_empty() {
+            part.push('\n');
+        }
+        part.push_str(line);
+    }
+    parts.retain(|part| !part.is_empty());
+    let mut kept: Vec<String> = Vec::new();
+    let mut length = 0;
+    while let Some(part) = parts.pop() {
+        length += part.chars().count();
+        // What announces a list stays with it.
+        if !kept.is_empty() && length > CLOSING && !part.trim_end().ends_with(':') {
+            break;
+        }
+        kept.insert(0, part);
+    }
+    kept.join("\n\n")
+}
+
+/// Whether a message ends on a question: one in its last paragraph, not in a code block or a link.
+pub fn ends_on_a_question(words: &str) -> bool {
+    let closing = closing(words);
+    let last = closing.rsplit("\n\n").next().unwrap_or("");
+    let signs: Vec<char> = last.chars().collect();
+    !last.contains("```") && signs.iter().enumerate()
+        .any(|(at, sign)| *sign == '?' && signs.get(at + 1).is_none_or(|next| !next.is_alphanumeric() && !"=/&`".contains(*next)))
+}
+
 /// A menu Claude Code shows the player: a question and numbered choices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
@@ -1059,6 +1101,28 @@ mod tests {
         follower.follow(Some(old.clone()));
         assert!(follower.conversation.items.is_empty(), "a file written over: read again");
         let _ = fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_end_of_a_message_is_kept_whole() {
+        assert_eq!(closing("Fini."), "Fini.");
+        let long = format!("{}\n\nFait : la porte.\nVérifié : 12 tests.\n\nJe continue ?", "Un long récit. ".repeat(60));
+        assert_eq!(closing(&long), "Fait : la porte.\nVérifié : 12 tests.\n\nJe continue ?");
+        let list = format!("Avant.\n\nDeux choix :\n\n{}", "- un choix assez long pour remplir la place\n".repeat(14));
+        assert!(closing(&list).starts_with("Deux choix :"), "a list keeps what announces it");
+        let code = format!("{}\n\n```lua\nlocal a = 1\n\nreturn a\n```", "Avant. ".repeat(90));
+        assert_eq!(closing(&code), "```lua\nlocal a = 1\n\nreturn a\n```", "a block of code is not cut");
+        assert_eq!(closing(""), "");
+    }
+
+    #[test]
+    fn a_question_is_told_from_a_report() {
+        for asks in ["Je la monte ?", "Fait.\n\n**Je la monte ?**", "Je la monte ? Sinon je la laisse.", "Tu préfères :\n- la monter ?\n- la laisser ?"] {
+            assert!(ends_on_a_question(asks), "{asks}");
+        }
+        for tells in ["Fini.", "Pourquoi ce bug ? La porte manquait.\n\nCorrigé.", "Voir https://site.test/page?id=3", "```\na ? b : c\n```", ""] {
+            assert!(!ends_on_a_question(tells), "{tells}");
+        }
     }
 
     #[test]
