@@ -23,6 +23,7 @@ mod insight;
 mod opening;
 mod pages;
 mod pictures;
+mod progress;
 mod roulette;
 mod team;
 use pages::Library;
@@ -2741,6 +2742,7 @@ impl App {
                     self.setting("motion", if moving { "on" } else { "off" });
                 }
             });
+            self.progress_choice(ui);
         });
         card(ui, |ui| {
             title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
@@ -3278,6 +3280,7 @@ impl App {
     fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let view = terminal.view();
         let colour = session_colour(&view);
+        let steps = self.steps_of(&view);
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
         // The + and the microphone at the right of the top bar, as tools of the tab.
@@ -3314,6 +3317,9 @@ impl App {
                         self.focused = Some(terminal.id.clone());
                     }
                 }
+            }
+            if let Some(steps) = steps.as_ref().filter(|_| self.shows_roulette()) {
+                self.steps_words(ui, steps);
             }
             self.chat_switch(ui, terminal);
             if let Some(task) = &task {
@@ -3361,6 +3367,11 @@ impl App {
         }));
         if with_tools {
             self.tools(ui, terminal, tools_place);
+        }
+        // As a roulette, the line is on the card's head.
+        if let Some(steps) = steps.as_ref().filter(|_| !self.shows_roulette()) {
+            let working = self.life_of(ui.ctx(), &terminal.id, &view) == roulette::Life::Working;
+            self.steps_row(ui, steps, working);
         }
         // The keyboard goes to the program itself: its own input line, with all it
         // offers there (its commands as they are typed, its history, its menus).

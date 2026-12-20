@@ -6,6 +6,7 @@
 use egui::emath::TSTransform;
 use egui::{FontId, Pos2, Rect, Stroke, pos2};
 
+use super::progress::progress_line;
 use super::*;
 use crate::chat::{Item, Piece};
 
@@ -186,6 +187,9 @@ pub(super) struct Face {
     pub led: bool,
     /// How its edge shows its state.
     pub life: Life,
+    /// How far it is, and whether it goes on now.
+    pub steps: Option<crate::steps::Steps>,
+    pub working: bool,
 }
 
 /// What a session's edge shows: nothing, its work, a wait for the player, or its end.
@@ -400,7 +404,8 @@ impl App {
             let pane = Pane::Terminal(terminal.id.clone());
             Face { name: name(&pane), pane, kind: terminal.spec.kind.clone(), model: view["live_model"].as_str().unwrap_or("").to_owned(),
                    mark: task.map(Mark::of).unwrap_or(Mark::Dot), colour: session_colour(&view), state, asking: view["asking"] == true,
-                   led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true), life }
+                   led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true), life,
+                   steps: self.steps_of(&view), working: life == Life::Working }
         }).collect();
         for agent in open.agents {
             let view = agent.view();
@@ -408,11 +413,11 @@ impl App {
             let pane = Pane::Agent(agent.setup.ident.clone());
             faces.push(Face { name: name(&pane), pane, kind: "agent".to_owned(), model: "Modèle local".to_owned(), mark: Mark::Dot,
                               colour: status_colour(status), state: capitalised(status_label(status)), asking: false, led: true,
-                              life: if status == "running" { Life::Working } else { Life::Calm } });
+                              life: if status == "running" { Life::Working } else { Life::Calm }, steps: None, working: false });
         }
         if open.blender {
             faces.push(Face { pane: Pane::Blender, name: "Blender".to_owned(), kind: "blender".to_owned(), model: String::new(), mark: Mark::Dot,
-                              colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm });
+                              colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm, steps: None, working: false });
         }
         faces
     }
@@ -608,7 +613,8 @@ impl App {
         let mut painter = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage).intersect(middle));
         painter.multiply_opacity(seen);
         painter.rect_filled(middle, 12.0, theme::PANEL());
-        head(&painter, middle, face, far > 0.0, 0.0);
+        let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
+        head(&painter, middle, face, far > 0.0, 0.0, time);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
         let inside = painter.with_clip_rect(painter.clip_rect().intersect(body.expand2(vec2(4.0, 11.0))));
         if let Some(terminal) = open.terminal(&face.pane) {
@@ -772,7 +778,8 @@ impl App {
         // Nothing behind answers through it.
         ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
         ui.painter().rect_filled(card, 12.0, theme::PANEL());
-        head(ui.painter(), card, face, false, tools);
+        let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
+        head(ui.painter(), card, face, false, tools, time);
         let title = Rect::from_min_size(card.min, vec2(card.width(), HEAD));
         ui.interact(title, egui::Id::new(("roulette-title", salt)), Sense::hover())
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &face.name));
@@ -896,7 +903,7 @@ fn corner(card: Rect) -> Rect {
 /// A card's head: logo, name and model on one side, what it is doing on the
 /// other. Turned round on the right, where the left side is hidden.
 /// `tools` is the room kept at its far end for a button.
-fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f32) {
+fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f32, time: f64) {
     let y = card.top() + HEAD / 2.0;
     let (start, end, way) = if turned { (card.right(), card.left(), -1.0) } else { (card.left(), card.right(), 1.0) };
     let (near, far) = if turned { (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER) } else { (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER) };
@@ -912,7 +919,10 @@ fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f
         let x = if turned { state.right() } else { state.left() };
         painter.extend(face.mark.shapes(pos2(x - way * 11.0, y), 4.5, face.colour));
     }
-    painter.hline(card.x_range(), card.top() + HEAD, Stroke::new(1.0, theme::EDGE()));
+    match &face.steps {
+        Some(steps) => progress_line(painter, card.x_range().shrink(1.0), card.top() + HEAD, steps, face.working, time),
+        None => { painter.hline(card.x_range(), card.top() + HEAD, Stroke::new(1.0, theme::EDGE())); }
+    }
 }
 
 /// The last things said in a session behind, as its chat shows them, simpler.

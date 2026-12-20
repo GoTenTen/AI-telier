@@ -35,6 +35,8 @@ const BLENDER_RUN_WAIT: Duration = Duration::from_secs(300);
 const BLENDER_WAIT: Duration = Duration::from_secs(60);
 /// How long Blender may take to start for the panel.
 const BLENDER_START: Duration = Duration::from_secs(60);
+/// For every session: the list of its steps, read from its conversation (`steps.rs`). The tool itself does nothing.
+pub const STEPS_TOOL: &str = "show_steps";
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 4] = ["ask_chief", "tell_chief", "run_python", "run_blender"];
 /// What a super agent has for the sub agents it started, and for no other task.
@@ -109,6 +111,11 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "run_blender",
                "description": "Run a bpy Python script in Blender without a window (blender -b --factory-startup --python), with the same low rights as run_python: it writes only in art/3d (env ATELIER_ART for your copy's, ATELIER_PROJECT_ART for the project's), and stops after 5 minutes. Open and save .blend files there with bpy. Use it instead of asking for blender --python-expr. Returns the exit code and the end of its output.",
                "inputSchema": {"type": "object", "properties": {"code": {"type": "string", "description": "the bpy script; print what you need back"}}, "required": ["code"]}}),
+        json!({"name": STEPS_TOOL,
+               "description": "Show the user how far you are, on your card: the whole list of your steps, each time one changes.",
+               "inputSchema": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object",
+                   "properties": {"title": {"type": "string", "description": "in French, 2 to 5 words"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}},
+                   "required": ["title", "status"]}}}, "required": ["steps"]}}),
         json!({"name": "tell_chief",
                "description": "Tell your chief something it must know: you are blocked, you need a decision, or your mission is over (your one final report, in French). It arrives in its session at once.",
                "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}),
@@ -178,7 +185,7 @@ impl Mcp {
     /// Who gets what: a free session is a chief, a Claude task can be one, a super agent
     /// asks and leads its own sub agents, a sub agent reports and starts nobody.
     fn allowed(&self, name: &str) -> bool {
-        if BLENDER_TOOLS.contains(&name) {
+        if BLENDER_TOOLS.contains(&name) || name == STEPS_TOOL {
             return true;
         }
         match &self.task {
@@ -394,6 +401,7 @@ impl Mcp {
             }
         }
         match name {
+            STEPS_TOOL => json!({"shown": true}),
             "spawn_agent" => {
                 let mut body = json!({"task": args["task"], "title": args["title"]});
                 match &self.task {
@@ -537,6 +545,12 @@ mod tests {
         let reply = mcp.handle(&json!({"id": 3, "method": "tools/call", "params": {"name": "spawn_agent", "arguments": {"task": "do it"}}}), &tool).unwrap();
         assert_eq!(reply["result"]["isError"], false);
         assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("x1"));
+        // Every session can show its steps.
+        for (task, subagent) in [(None, false), (Some("t".to_owned()), false), (Some("t".to_owned()), true)] {
+            let session = Mcp { port: 1, task, mission: false, chief: false, subagent, blender_port: 1 };
+            assert!(session.tools().iter().any(|t| t["name"] == STEPS_TOOL));
+            assert_eq!(session.run_tool(STEPS_TOOL, &json!({"steps": []}))["shown"], true);
+        }
         let unknown = mcp.handle(&json!({"id": 4, "method": "nope"}), &tool).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -545,7 +559,7 @@ mod tests {
     fn a_task_gets_the_local_agents_only() {
         let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false, subagent: false, blender_port: 1 };
         let tools = mcp.tools();
-        assert_eq!(tools.len(), AGENT_TOOLS.len() + BLENDER_TOOLS.len());
+        assert_eq!(tools.len(), AGENT_TOOLS.len() + BLENDER_TOOLS.len() + 1, "and its steps to show");
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
         assert!(spawn["inputSchema"]["properties"].get("project").is_none(), "the task's project");
         assert!(spawn["description"].as_str().unwrap().contains("merge"));

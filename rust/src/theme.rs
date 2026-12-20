@@ -512,6 +512,11 @@ pub fn NEON_INK() -> Color32 {
 
 /// A soft round light, strongest in its middle, gone at `radius`.
 pub fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
+    halo(painter, middle, egui::Vec2::splat(radius), colour, strength);
+}
+
+/// The same, wider than high: `half` is how far it goes each way.
+pub fn halo(painter: &egui::Painter, middle: egui::Pos2, half: egui::Vec2, colour: Color32, strength: f32) {
     let rings = [(0.0, 1.0), (0.35, 0.62), (0.65, 0.26), (1.0, 0.0)];
     let segments = 48;
     let mut mesh = egui::Mesh::default();
@@ -519,7 +524,7 @@ pub fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Co
         let tint = colour.gamma_multiply(strength * power);
         for step in 0..segments {
             let angle = std::f32::consts::TAU * step as f32 / segments as f32;
-            mesh.colored_vertex(middle + radius * distance * egui::vec2(angle.cos(), angle.sin()), tint);
+            mesh.colored_vertex(middle + distance * half * egui::vec2(angle.cos(), angle.sin()), tint);
         }
     }
     for ring in 0..rings.len() as u32 - 1 {

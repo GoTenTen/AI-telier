@@ -142,6 +142,7 @@ pub fn mission_settings(test: &[String], always: &[String]) -> Value {
     for tool in crate::mcp::AGENT_TOOLS.iter().chain(&crate::mcp::MISSION_TOOLS).chain(crate::mcp::SUPER_TOOLS.iter().filter(|t| **t != "start_subagent")) {
         allow.push(format!("mcp(atelier/{tool})"));
     }
+    allow.push(format!("mcp(atelier/{})", crate::mcp::STEPS_TOOL));
     let mut deny: Vec<String> = MISSION_DENIED.iter().map(|c| format!("command({c})")).collect();
     // Its tools and hook are read from there: a mission never rewrites its own limits.
     deny.extend(["write_file(.agents)".to_owned(), "write_file(.git)".to_owned()]);

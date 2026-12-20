@@ -20,7 +20,7 @@ use crate::antigravity;
 use crate::backend::Backend;
 use crate::claude_info;
 use crate::config::{self, Paths};
-use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS, SUPER_TOOLS};
+use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS, STEPS_TOOL, SUPER_TOOLS};
 use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
 use crate::projects::{self, Projects, command_of};
 use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
@@ -275,6 +275,9 @@ fn mission_rules(provider: &str) -> String {
         .replace("{tools}", if claude { "as the tools named mcp__atelier__..." } else { "through call_mcp_tool (ServerName \"atelier\")" })
         .replace("{images}", if claude { "Images are kept out of your copy, where you can read them." } else { "Images are kept in .agents/screens in your copy, out of git." })
 }
+/// How a session keeps the list of steps its card shows: Antigravity has a tool of its own for it.
+const STEPS_BRIEF: &str = include_str!("../assets/steps.md");
+const STEPS_BRIEF_AGY: &str = "Your steps (update_steps) show on your card in the Ai-telier: write their titles in French, 2 to 5 words, and keep them up to date.";
 const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
 /// A sub agent's rules, then how it writes: few words, its chief needs no more.
 const SUBAGENT_BRIEF: &str = concat!(include_str!("../assets/subagent.md"), include_str!("../assets/short.md"));
@@ -1571,18 +1574,18 @@ impl Atelier {
 
     /// The tools a sub agent uses without being asked each time.
     fn subagent_allowed() -> String {
-        AGENT_TOOLS.iter().chain(["tell_chief"].iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(["tell_chief"].iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// The tools a chief uses without being asked each time. Starting a super agent or a sub agent stays the player's to allow.
     fn chief_allowed() -> String {
-        AGENT_TOOLS.iter().chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent", "merge_task", "push_branch"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent", "merge_task", "push_branch"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// What a Claude super agent uses without being asked: its own tools, those for its
     /// sub agents and the local agents. Starting a sub agent stays the player's to allow.
     fn mission_allowed() -> String {
-        AGENT_TOOLS.iter().chain(MISSION_TOOLS.iter()).chain(SUPER_TOOLS.iter().filter(|name| **name != "start_subagent")).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(MISSION_TOOLS.iter()).chain(SUPER_TOOLS.iter().filter(|name| **name != "start_subagent")).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// A Claude mission's limits, as Antigravity's: the same list of commands it runs
@@ -1606,6 +1609,11 @@ impl Atelier {
         Ok(file)
     }
 
+    /// Whether the cards show how far each session is: only then is it asked to say so.
+    fn shows_progress(&self) -> bool {
+        self.config()["settings"]["progress"] != "off"
+    }
+
     fn mcp_server(&self, task: Option<&str>) -> Value {
         let mut args = vec!["--mcp".to_owned(), "--port".to_owned(), self.port.load(Ordering::SeqCst).to_string()];
         if let Some(task) = task {
@@ -1624,8 +1632,9 @@ impl Atelier {
     fn conductor_folder_at(&self, folder: &Path) -> Result<PathBuf, String> {
         let folder = folder.to_path_buf();
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        for name in ["CLAUDE.md", "GEMINI.md"] {
-            fs::write(folder.join(name), CONDUCTOR).map_err(|e| e.to_string())?;
+        for (name, steps) in [("CLAUDE.md", STEPS_BRIEF), ("GEMINI.md", STEPS_BRIEF_AGY)] {
+            let rules = if self.shows_progress() { format!("{CONDUCTOR}\n{steps}\n") } else { CONDUCTOR.to_owned() };
+            fs::write(folder.join(name), rules).map_err(|e| e.to_string())?;
         }
         let servers = self.mcp_server(None);
         config::write(&folder.join(".mcp.json"), &json!({"mcpServers": servers})).map_err(|e| e.to_string())?;
@@ -1976,6 +1985,10 @@ impl Atelier {
             brief.push_str("\n\n");
             brief.push_str(&mission_rules(&account.provider));
         }
+        if self.shows_progress() {
+            brief.push_str("\n\n");
+            brief.push_str(if account.provider == "claude" { STEPS_BRIEF } else { STEPS_BRIEF_AGY });
+        }
         let config = self.config();
         let mut first_message = None;
         let mut antigravity_session = false;
@@ -2258,7 +2271,8 @@ impl Atelier {
             let follower = followed.entry(terminal.id.clone()).or_default();
             let new = follower.follow(Some(path));
             let (talk, tokens) = (&follower.conversation, follower.conversation.tokens());
-            *terminal.spent.lock().unwrap() = json!({"read": tokens.read, "written": tokens.written, "again": tokens.again, "doing": crate::chat::doing(&talk.items)});
+            *terminal.spent.lock().unwrap() = json!({"read": tokens.read, "written": tokens.written, "again": tokens.again, "doing": crate::chat::doing(&talk.items),
+                                                   "steps": talk.steps.as_ref().map(crate::steps::Steps::value)});
             if new {
                 *terminal.last_words.lock().unwrap() = crate::chat::result(&talk.items).map(|end| crate::terminal::LastWords {
                     question: crate::chat::ends_on_a_question(&end.words), text: crate::chat::closing(&end.words), for_chief: end.for_chief,
@@ -2860,7 +2874,7 @@ impl Atelier {
             "side" => value == "open" || value == "closed",
             "theme" => value == "dark" || value == "light",
             "accent" => crate::theme::ACCENTS.iter().any(|a| a.id == value),
-            "motion" | "flash" => value == "on" || value == "off",
+            "motion" | "flash" | "progress" => value == "on" || value == "off",
             "aesthetic" => value == "on" || value == "off",
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),

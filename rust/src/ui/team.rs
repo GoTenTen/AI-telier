@@ -4,6 +4,7 @@
 use egui::epaint::CubicBezierShape;
 use egui::{FontId, Pos2, Rect, Stroke, pos2};
 
+use super::progress::progress_line;
 use super::roulette::{Face, Life, Open, living_state, logo};
 use super::*;
 
@@ -189,6 +190,8 @@ impl App {
                 member.spent = spent["read"].as_u64().map(|read| (read, count(&spent["written"]), count(&spent["again"])));
                 if view["working"] == true && view["asking"] != true {
                     let doing = spent["doing"].as_str().unwrap_or("");
+                    let on = member.face.steps.as_ref().map(|steps| steps.title.as_str()).filter(|title| !title.is_empty());
+                    let doing = on.unwrap_or(doing);
                     member.doing = if doing.is_empty() { "Travaille".to_owned() } else { doing.to_owned() };
                 }
                 // A question in its last words, or a menu, awaits the player as its program's own do.
@@ -407,8 +410,12 @@ impl App {
         }
         write(pos2(left + 28.0, top + 34.0), if face.model.is_empty() { "Modèle pas encore connu" } else { &face.model }, small(), theme::WEAK(), room);
         painter.extend(face.mark.shapes(pos2(left + 5.0, top + 54.0), 4.5, face.colour));
-        write(pos2(left + 17.0, top + 54.0), &member.doing, small(), if face.asking { wait_ink() } else { theme::TEXT() }, right - left - 17.0);
-        painter.hline(left..=right, top + 68.0, Stroke::new(1.0, theme::EDGE()));
+        let counted = face.steps.as_ref().map_or(0.0, |steps| self.steps_count(painter, pos2(right, top + 54.0), steps));
+        write(pos2(left + 17.0, top + 54.0), &member.doing, small(), if face.asking { wait_ink() } else { theme::TEXT() }, right - left - 17.0 - counted);
+        match &face.steps {
+            Some(steps) => progress_line(painter, egui::Rangef::new(left, right), top + 68.0, steps, face.working, self.progress_time(ui.ctx(), face.working)),
+            None => { painter.hline(left..=right, top + 68.0, Stroke::new(1.0, theme::EDGE())); }
+        }
         let tokens = if member.spent.is_some() { short_count(member.tokens()) } else { "–".to_owned() };
         let number = painter.text(pos2(left, top + 82.0), egui::Align2::LEFT_CENTER, tokens, theme::bold(13.0), theme::TEXT());
         painter.text(pos2(number.right() + 5.0, top + 82.5), egui::Align2::LEFT_CENTER, "tokens", small(), theme::WEAK());

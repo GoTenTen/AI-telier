@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::steps::Steps;
+
 /// A picture of the conversation, as it was sent; drawn by the window.
 #[derive(Clone)]
 pub struct Picture {
@@ -200,6 +202,7 @@ impl Family {
             "Bash" | "PowerShell" | "BashOutput" | "KillShell" | "Monitor" => Family::Run,
             "WebFetch" | "WebSearch" => Family::Web,
             "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode" | "EnterPlanMode" => Family::Plan,
+            "mcp__atelier__show_steps" => Family::Plan,
             "Task" | "Agent" => Family::Agent,
             name if name.starts_with("mcp__atelier__") => Family::Atelier,
             _ => Family::Other,
@@ -355,6 +358,8 @@ pub struct Conversation {
     pub items: Vec<Item>,
     /// The model that answered last, by its own id.
     pub model: String,
+    /// How far it is, when it keeps a list of its steps.
+    pub steps: Option<Steps>,
     /// What the answers before the last one spent, then the last one: Claude Code
     /// writes one answer over several lines, each with the tokens of the whole.
     spent: Tokens,
@@ -510,12 +515,17 @@ impl Conversation {
         if text.starts_with('<') && !text.starts_with("<pasted_content") {
             return;
         }
+        // Something new to do: a list all done is the last one's.
+        self.steps = self.steps.take().filter(|steps| !steps.finished());
         self.items.push(Item::Asked(text.to_owned()));
     }
 
     fn called(&mut self, block: &Value) {
         let name = block["name"].as_str().unwrap_or("").to_owned();
         let input = &block["input"];
+        if let Some(steps) = Steps::given(&name, input) {
+            self.steps = Some(steps);
+        }
         let (added, removed) = lines_changed(&name, input);
         let call = Call { id: block["id"].as_str().unwrap_or("").to_owned(), detail: detail_of(&name, input), name: name.clone(),
                           result: String::new(), failed: false, added, removed };

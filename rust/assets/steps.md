@@ -1,0 +1,1 @@
+Your progress shows on your card in the Ai-telier. For a task of three steps or more, call show_steps once with the whole list (3 to 7 steps, titles in French, 2 to 5 words), then again each time a step is done, together with your next tool call, never alone. Mark the last one done when you finish. Skip it for a question or a small change.
