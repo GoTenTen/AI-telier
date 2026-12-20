@@ -102,7 +102,7 @@ cargo build --release
   rien n'est poussé sans son accord.
 - Commits en anglais, à l'impératif, sans emoji, terminés par la ligne `Co-Authored-By`.
 - L'interface et les messages au joueur sont en français, simples.
-- `cargo test` doit passer (388 tests au 2026-12-20, plus 8 « vrais » essais
+- `cargo test` doit passer (391 tests au 2026-12-20, plus 8 « vrais » essais
   ignorés par défaut : `cargo test --test real -- --ignored --nocapture`).
 - Les tests ne lancent jamais le vrai Blender : leur config pointe vers
   `examples/fake_blender.rs`, ou vers un chemin qui n'existe pas. Après avoir
@@ -513,12 +513,6 @@ Paramètres.
    bouton dans chaque discussion d'un projet Roblox, pour lancer le serveur
    Rojo (`rojo serve`) sans quitter la discussion. `Atelier::start_rojo` et
    `rojo_running` existent déjà : il manque surtout le bouton.
-3. **Barre d'avancement de la tâche**, noté le 2026-12-20 : dans la vue Équipe,
-   la roulette et la grille. Maquette montrée dans le chat, à valider par le
-   joueur avant de coder. Piste : les étapes que l'agent coche lui-même
-   (`TodoWrite`, `TaskCreate`, `TaskUpdate`, et `update_steps` ou `manage_task`
-   pour Antigravity, déjà reconnus dans `chat.rs`). Sans liste d'étapes, pas de
-   barre : ne jamais inventer un pourcentage.
 
 ## Idées pour la suite (non commencées)
 
@@ -615,3 +609,26 @@ Paramètres.
 - `Terminal::last_words` est rempli par `read_spent`, toutes les 2 s. Les
   consignes (`chief.md`, `short.md`) demandent un dernier paragraphe qui se
   comprend seul. Sonde : `ATELIER_PROBE_FORWARD=0`.
+
+## Trait d'avancement (2026-12-20)
+
+Le joueur n'est pas sûr de l'aimer en vrai : il est fait pour se retirer.
+
+- **L'éteindre** : Paramètres > Apparence > « Trait d'avancement » (réglage
+  `progress`, allumé par défaut). Plus rien n'est dessiné, et les nouvelles
+  sessions ne reçoivent plus la consigne de tenir leurs étapes.
+- **Le retirer du code** : `git revert` du commit « Show how far each session is
+  on a thin line ». Il ne contient que ça. Le dessin est dans
+  `src/ui/progress.rs`, la lecture des étapes dans `src/steps.rs`.
+- Le trait se remplit avec les étapes que l'agent coche lui-même. Antigravity le
+  fait avec `update_steps`. Claude Code n'en tenait jamais (aucune sur 400
+  conversations) : il a l'outil `show_steps` de l'Atelier, qui ne fait rien
+  d'autre que laisser la liste dans la conversation, et `assets/steps.md`. Sans
+  liste, pas de trait : on n'invente pas de pourcentage.
+- Équipe et roulette : à la place du trait gris de la carte. Grille : une ligne
+  en plus entre les boutons et la discussion (choix du joueur).
+- Bleu : l'ombre va jusqu'au point, seulement quand la session travaille. Vert,
+  tout fini : elle parcourt tout le trait, plus lentement. Le trait reste fin,
+  seule l'ombre bouge (`theme::halo`). « Fond animé » éteint : rien ne bouge.
+- Une liste finie s'efface au message suivant.
+- Pas encore essayé avec un vrai Claude : s'il tient bien sa liste.
