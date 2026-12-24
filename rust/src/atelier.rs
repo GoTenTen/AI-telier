@@ -30,7 +30,7 @@ const AGENT_NOTES: &str = include_str!("../assets/agent.md");
 const LUAU_NOTES: &str = include_str!("../assets/luau.md");
 const CONDUCTOR: &str = include_str!("../assets/conductor.md");
 
-pub const CLAUDE_MODELS: [(&str, &str); 5] = [("", "par défaut"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5"), ("claude-fable-5-1", "Fable 5.1")];
+pub const CLAUDE_MODELS: [(&str, &str); 5] = [("", "par défaut"), ("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5"), ("claude-fable-5-1", "Fable 5.1")];
 pub const CLAUDE_EFFORTS: [(&str, &str); 6] = [("", "par défaut"), ("low", "bas"), ("medium", "moyen"), ("high", "haut"), ("xhigh", "très haut"), ("max", "max")];
 // A local agent's effort is how many minutes it may work before giving up.
 pub const AGENT_EFFORTS: [(&str, &str, u32); 3] = [("low", "bas", 10), ("medium", "moyen", 30), ("high", "haut", 60)];
