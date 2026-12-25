@@ -221,7 +221,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         let title = self.title(pane);
         ui.allocate_response(egui::Vec2::ZERO, Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
         if theme::is_glass() {
-            glass::pane(ui.painter(), ui.max_rect(), 8.0, theme::PANEL(), glass::SESSION);
+            ui.painter().rect_filled(ui.max_rect(), 8.0, theme::PANEL());
         }
         egui::Frame::new().inner_margin(4.0).show(ui, |ui| {
             match pane {
@@ -261,7 +261,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         let response = ui.interact(rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
         let response = if draggable { response.on_hover_cursor(self.tab_hover_cursor_icon()) } else { response };
         if ui.is_rect_visible(rect) && !state.is_being_dragged {
-            let fill = glass::sunk(self.tab_bg_color(ui.visuals(), tiles, tile_id, state));
+            let fill = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);
             let painter = ui.painter();
             if state.active {
                 let moving = self.app.moving();
@@ -3439,6 +3439,33 @@ impl App {
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        if !self.has_band(terminal) {
+            self.session_head(ui, terminal);
+            self.session_body(ui, terminal);
+            return;
+        }
+        // In glass the conversation goes on under the head, as tall as it was last time.
+        let whole = ui.available_rect_before_wrap();
+        let id = egui::Id::new(("band", &terminal.id));
+        let tall = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(34.0);
+        self.roulette.band = tall;
+        self.chat_view(ui, terminal, whole);
+        self.roulette.band = 0.0;
+        let place = whole.expand(3.0).with_max_y(whole.top() + tall);
+        ui.interact(place, id.with("over"), Sense::click_and_drag());
+        glass::band(ui.painter(), place, 8.0);
+        let used = ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(whole), |ui| {
+            self.session_head(ui, terminal);
+            ui.min_rect().height() + 4.0
+        }).inner;
+        if (used - tall).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, used));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// A session's state, model and buttons, over its terminal or its discussion.
+    fn session_head(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let view = terminal.view();
         let colour = session_colour(&view);
         let steps = self.steps_of(&view);
@@ -3486,15 +3513,7 @@ impl App {
                 self.session_actions(ui, terminal, task.as_ref());
                 return;
             }
-            if let Some(task) = &task {
-                self.tests_state(ui, task);
-            }
-            let menu = ui.menu_button("···", |ui| {
-                ui.set_min_width(170.0);
-                self.session_actions(ui, terminal, task.as_ref());
-            });
-            menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Actions de la session"));
-            menu.response.on_hover_text("Terminal, changements, tests, pause…");
+            self.session_menu(ui, terminal);
         }));
         if with_tools {
             self.tools(ui, terminal, tools_place);
@@ -3504,6 +3523,42 @@ impl App {
             let working = self.life_of(ui.ctx(), &terminal.id, &view) == roulette::Life::Working;
             self.steps_row(ui, steps, working);
         }
+    }
+
+    /// Its tests, and what can be done with it.
+    fn session_menu(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let task = terminal.spec.task.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
+        let tests = |app: &mut Self, ui: &mut egui::Ui| if let Some(task) = &task { app.tests_state(ui, task); };
+        // From the right, the menu stays at the end.
+        let turned = ui.layout().prefer_right_to_left();
+        if !turned {
+            tests(self, ui);
+        }
+        let menu = ui.menu_button("···", |ui| {
+            ui.set_min_width(170.0);
+            if turned && terminal.spec.kind == "claude" && self.bar_to.as_deref() != Some(&terminal.id) {
+                for (name, command, options) in [("Modèle", "/model", &CLAUDE_MODELS[1..]), ("Effort", "/effort", &CLAUDE_EFFORTS[1..])] {
+                    ui.menu_button(name, |ui| for (value, label) in options {
+                        if ui.button(*label).clicked() {
+                            terminal.write(format!("{command} {value}\r").into_bytes());
+                            self.focused = Some(terminal.id.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            }
+            self.session_actions(ui, terminal, task.as_ref());
+        });
+        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Actions de la session"));
+        menu.response.on_hover_text("Terminal, changements, tests, pause…");
+        if turned {
+            tests(self, ui);
+        }
+    }
+
+    /// Its terminal or its discussion, in the room left.
+    fn session_body(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
+        let view = terminal.view();
         // The keyboard goes to the program itself: its own input line, with all it
         // offers there (its commands as they are typed, its history, its menus).
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -3519,7 +3574,7 @@ impl App {
             self.focused = Some(terminal.id.clone());
             terminal.acknowledge();
         }
-        if with_tools {
+        if matches!(terminal.spec.kind.as_str(), "claude" | "antigravity" | "shell") && view["alive"] == true {
             self.voice_bubble(ui, terminal, rect);
         }
         if view["alive"] == false {
@@ -4696,14 +4751,19 @@ const NO_IMAGE: &str = "pas d'image dans le presse-papiers : fais ta capture (Wi
 
 impl eframe::App for App {
     /// A probe can put the pointer somewhere, to see what lights up under it:
-    /// ATELIER_PROBE_HOVER="x,y,s", from s seconds before the picture.
+    /// ATELIER_PROBE_HOVER="x,y,s", from s seconds before the picture; "x,y,s,up" turns the wheel there, by so many points.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let Some(probe) = &self.probe else { return };
         let Ok(place) = std::env::var("ATELIER_PROBE_HOVER") else { return };
         let numbers: Vec<f32> = place.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-        let [x, y, before] = numbers[..] else { return };
+        let ([x, y, before] | [x, y, before, _]) = numbers[..] else { return };
         if probe.until.saturating_duration_since(Instant::now()).as_secs_f32() <= before {
             raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            static TURNED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            // Once the pointer is known to be there.
+            if let Some(up) = numbers.get(3) && TURNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 3 {
+                raw_input.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, *up), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move });
+            }
         }
     }
 

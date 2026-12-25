@@ -29,7 +29,7 @@ fn shadow(time: f64, trip: f64) -> (f32, f32) {
 }
 
 /// The colour of the count, to be read on both themes.
-fn ink(steps: &Steps) -> Color32 {
+pub(super) fn ink(steps: &Steps) -> Color32 {
     let colour = if steps.finished() { OK } else { theme::ACCENT() };
     if theme::is_light() { theme::mix(colour, theme::TEXT(), 0.35) } else { colour }
 }
