@@ -340,8 +340,8 @@ impl App {
     /// Enter to go. True once it has gone somewhere.
     pub(super) fn search_dialog(&mut self, ui: &mut egui::Ui, text: &mut String, chosen: &mut usize) -> bool {
         ui.set_width(520.0);
-        let field = ui.add(egui::TextEdit::singleline(text).hint_text("Un projet, une discussion, un modèle, une page…")
-            .desired_width(f32::INFINITY).font(egui::FontId::proportional(16.0)));
+        let field = ui.add(theme::field(egui::TextEdit::singleline(text).hint_text("Un projet, une discussion, un modèle, une page…")
+            .desired_width(f32::INFINITY).font(egui::FontId::proportional(16.0))));
         field.request_focus();
         let found = self.found(text);
         let (down, up, enter) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -1010,7 +1010,7 @@ impl App {
                         if chip(ui, order, false).on_hover_text("Changer l'ordre").clicked() {
                             self.library.by_name = !self.library.by_name;
                         }
-                        ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text("Chercher un modèle").desired_width(180.0));
+                        ui.add(theme::field(egui::TextEdit::singleline(&mut self.library.search).hint_text("Chercher un modèle").desired_width(180.0)));
                     });
                 });
                 ui.add_space(10.0);

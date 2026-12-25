@@ -475,7 +475,7 @@ impl App {
         ground(ui, whole);
         // How far the middle card goes under the controls, sliding from one to the other.
         let over = glass && aside.is_none() && self.goes_under(&faces[self.roulette.index], open);
-        let under = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new("roulette-under"), over, 0.25, egui::emath::easing::cubic_out);
+        let under = theme::spring(ui.ctx(), egui::Id::new("roulette-under"), over, theme::lasts(0.25));
         let floor = whole.bottom();
         let whole = whole.with_max_y(floor - 12.0 * under);
         // With glass even one session has its icon, beside the button that puts it under or above.

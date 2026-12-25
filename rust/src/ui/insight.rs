@@ -689,7 +689,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.insights.search).hint_text("Chercher un commit").desired_width(200.0));
+                ui.add(theme::field(egui::TextEdit::singleline(&mut self.insights.search).hint_text("Chercher un commit").desired_width(200.0)));
             });
         });
         ui.add_space(8.0);
@@ -819,7 +819,7 @@ impl App {
         let page = egui::Rect::from_min_max(egui::pos2(list.right() + 14.0, area.top()), area.max);
         {
             let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(list).layout(Layout::top_down(Align::Min)));
-            ui.add(egui::TextEdit::singleline(&mut self.insights.search).hint_text("Chercher une note").desired_width(f32::INFINITY));
+            ui.add(theme::field(egui::TextEdit::singleline(&mut self.insights.search).hint_text("Chercher une note").desired_width(f32::INFINITY)));
             ui.add_space(6.0);
             let search = self.insights.search.trim().to_lowercase();
             egui::ScrollArea::vertical().id_salt("notes").auto_shrink([false, false]).show(ui, |ui| {
@@ -1020,7 +1020,7 @@ impl App {
                 if !self.insights.map.moved.is_empty() && tiny(ui, "Remettre les points").clicked() {
                     self.insights.map.moved.clear();
                 }
-                let field = ui.add(egui::TextEdit::singleline(&mut self.insights.map.search).hint_text("Chercher un script").desired_width(180.0));
+                let field = ui.add(theme::field(egui::TextEdit::singleline(&mut self.insights.map.search).hint_text("Chercher un script").desired_width(180.0)));
                 if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     let wanted = self.insights.map.search.trim().to_lowercase();
                     self.insights.map.chosen = nodes.iter().position(|n| n["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted));
@@ -1313,7 +1313,7 @@ impl App {
         let title = piece["title"].as_str().unwrap_or("").to_owned();
         let (rect, response) = ui.allocate_exact_size(vec2(size, size + 40.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, format!("Pièce : {title}")));
-        let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), response.hovered(), 0.12);
+        let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), response.hovered(), theme::lasts(0.12));
         let rect = rect.translate(vec2(0.0, -2.0 * rise));
         let edge = if lit { theme::ACCENT() } else { Color32::from(egui::lerp(egui::Rgba::from(theme::EDGE())..=egui::Rgba::from(theme::ACCENT()), rise * 0.7)) };
         glass::slab(ui.painter(), rect, 10.0, theme::CARD(), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge));

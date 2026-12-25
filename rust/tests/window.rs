@@ -4696,6 +4696,47 @@ fn the_text_grows_as_far_as_the_window_allows() {
     world.atelier.shutdown();
 }
 
+/// The pointer going over the buttons opens no hint on its way, even just after one showed.
+#[test]
+fn a_passing_pointer_flashes_no_hint() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let app = App::new(world.atelier.clone(), None);
+    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+    // The style alone: the fonts would be missing to the other tests' windows.
+    atelier::theme::set_light(&window.ctx, false);
+    frames(&mut window);
+    let hints = |w: &Harness<'_, App>| w.ctx.memory(|m| m.areas().visible_layer_ids().iter().filter(|l| l.order == egui::Order::Tooltip).count());
+    let (rest, next) = (window.get_by_label("Session libre").rect().center(), window.get_by_label("Autres façons de commencer").rect().center());
+    window.hover_at(rest);
+    for _ in 0..80 {
+        window.step();
+    }
+    assert_eq!(hints(&window), 1, "a pointer at rest has its hint");
+    for step in 0..10 {
+        window.hover_at(next + egui::vec2(step as f32, 0.0));
+        window.step();
+        // The first one takes a moment to go.
+        assert!(step < 3 || hints(&window) == 0, "a hint on the way, at {step}");
+    }
+    world.atelier.shutdown();
+}
+
+/// While the app builds itself, what it says stays in its panel, beside the others.
+#[test]
+fn the_update_keeps_to_its_panel() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    *world.atelier.app_update.lock().unwrap() = serde_json::json!({"step": "installing", "said": "", "commits": []});
+    settings(&mut window, "Mises à jour");
+    wait_for(&mut window, "the building", |w| w.query_by_label_contains("Téléchargement et compilation").is_some());
+    frames(&mut window);
+    let (says, beside) = (window.get_by_label_contains("Téléchargement et compilation").rect(), window.get_by_label("Mettre à jour Claude Code").rect());
+    assert!(says.right() < beside.left() || beside.top() > says.bottom(), "{says:?} {beside:?}");
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {

@@ -559,7 +559,8 @@ pub struct Atelier {
     agy_update: Mutex<Value>,
     claude_update: Mutex<Value>,
     /// The app's own update, from GitHub: see `update::state`.
-    app_update: Mutex<Value>,
+    /// How the app's own update goes, as `update::state` says it.
+    pub app_update: Mutex<Value>,
     /// Each project's GitHub as last read, and when: {project: (at, reading)}.
     github: Mutex<HashMap<String, (f64, Value)>>,
     pub blender_port: u16,

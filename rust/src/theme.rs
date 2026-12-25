@@ -64,6 +64,38 @@ pub fn lasts(seconds: f32) -> f32 {
     if is_plain() { 0.0 } else { seconds }
 }
 
+/// From 0 to 1 and back, like something held by a spring that does not bounce: turned round on
+/// the way, it goes back from where it is, slowing down first. There in about `seconds`.
+pub fn spring(ctx: &egui::Context, id: egui::Id, on: bool, seconds: f32) -> f32 {
+    let goal = if on { 1.0 } else { 0.0 };
+    let (at, speed) = ctx.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or((goal, 0.0));
+    let (at, speed) = if seconds <= 0.0 { (goal, 0.0) } else { sprung(at, speed, goal, 7.0 / seconds, ctx.input(|i| i.stable_dt).min(0.05)) };
+    if at != goal {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (at, speed)));
+    at.clamp(0.0, 1.0)
+}
+
+/// Where a spring is `step` seconds later, and how fast it goes.
+fn sprung(at: f32, speed: f32, goal: f32, stiff: f32, step: f32) -> (f32, f32) {
+    let (off, fade) = (at - goal, (-stiff * step).exp());
+    let push = speed + stiff * off;
+    let (off, speed) = ((off + push * step) * fade, (speed - stiff * push * step) * fade);
+    if off.abs() < 0.002 && speed.abs() < 0.05 { (goal, 0.0) } else { (goal + off, speed) }
+}
+
+/// A field on one line: its words away from the round ends, and in the middle of its height
+/// (Segoe's letters are raised, see `raise`).
+pub fn field(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
+    edit.margin(Margin { left: 10, right: 10, top: 4, bottom: 2 })
+}
+
+/// A field on several lines.
+pub fn text_area(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
+    edit.margin(Margin { left: 11, right: 11, top: 9, bottom: 8 })
+}
+
 /// How round a button is: as it always was, or a pill in the other finishes.
 pub fn pill(rect: egui::Rect, usual: f32) -> f32 {
     if finish() == Finish::Usual { usual } else { rect.height() / 2.0 }
@@ -323,6 +355,10 @@ fn style(style: &mut egui::Style) {
     spacing.interact_size.y = 24.0;
     spacing.menu_margin = Margin::same(6);
     spacing.window_margin = Margin::same(14);
+
+    // Right after one hint, egui shows the next at once: the pointer passing over the buttons
+    // made small windows flash. Each now waits for the pointer to rest.
+    style.interaction.tooltip_grace_time = 0.0;
 
     let visuals = &mut style.visuals;
     *visuals = if is_light() { egui::Visuals::light() } else { egui::Visuals::dark() };
@@ -752,6 +788,18 @@ pub fn set_accent(ctx: &egui::Context, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spring_turned_round_does_not_jump() {
+        let (mut at, mut speed, mut top) = (0.0, 0.0, 0.0f32);
+        for frame in 0..200 {
+            let goal = if frame < 8 { 1.0 } else { 0.0 };
+            let (next, fast) = sprung(at, speed, goal, 7.0 / 0.25, 1.0 / 120.0);
+            assert!((next - at).abs() < 0.12, "frame {frame}: {at} then {next}");
+            (at, speed, top) = (next, fast, top.max(next));
+        }
+        assert!(at == 0.0 && top > 0.3 && top < 1.0, "{at} {top}");
+    }
 
     #[test]
     fn every_main_colour_has_its_own_id_and_reads_on_its_neon_box() {

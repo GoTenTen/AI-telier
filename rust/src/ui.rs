@@ -1542,6 +1542,9 @@ impl App {
         // A probe can show one tab of the project's page.
         let mut insights = insight::Insights::default();
         insights.shown = probe.as_ref().and_then(|_| std::env::var("ATELIER_PROBE_INSIGHT").ok()).and_then(|n| insight::Shown::named(&n)).unwrap_or_default();
+        if probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("updating") {
+            *atelier.app_update.lock().unwrap() = serde_json::json!({"step": "installing", "said": "", "commits": []});
+        }
         let blending = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("blender")).then(Instant::now);
         // The first task's changes, read at once: the picture is taken later.
         let dialog = match &state["tasks"][0] {
@@ -2766,7 +2769,7 @@ impl App {
         let source = self.atelier.app_source();
         let state = self.atelier.app_update_state();
         title(ui, "Mise à jour de l'Ai-telier", "");
-        if source.is_none() {
+        if source.is_none() && state["step"] != "installing" {
             ui.weak("Cet Ai-telier n'a pas été compilé sur ce PC : il ne peut pas se mettre à jour lui-même.");
             return;
         }
@@ -2778,7 +2781,7 @@ impl App {
             "installing" => {
                 ui.horizontal(|ui| {
                     busy(ui);
-                    ui.label("Téléchargement et compilation… (une à quelques minutes)");
+                    ui.add(egui::Label::new("Téléchargement et compilation… (une à quelques minutes)").wrap());
                 });
                 ui.weak("Tu peux continuer à utiliser l'Ai-telier pendant ce temps.");
             }
@@ -3815,8 +3818,8 @@ impl App {
                     if let Some(value) = pick(ui, "agent-project", project, &projects) {
                         *project = value;
                     }
-                    ui.add(egui::TextEdit::singleline(title).char_limit(60).hint_text("Titre (facultatif) : ce qu'on verra sur sa colonne").desired_width(f32::INFINITY));
-                    ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"));
+                    ui.add(theme::field(egui::TextEdit::singleline(title).char_limit(60).hint_text("Titre (facultatif) : ce qu'on verra sur sa colonne").desired_width(f32::INFINITY)));
+                    ui.add(theme::text_area(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…")));
                     let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
                         if push(ui, "Annuler").clicked() {
@@ -3842,7 +3845,7 @@ impl App {
                             *account = value;
                         }
                     });
-                    ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce qu'il faut faire. L'IA te posera ses questions dans son panneau."));
+                    ui.add(theme::text_area(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce qu'il faut faire. L'IA te posera ses questions dans son panneau.")));
                     let dictating = self.text_microphone(ui);
                     ui.label("Images (facultatif) : glisse-les dans la fenêtre, ou :");
                     ui.horizontal(|ui| {
@@ -3905,7 +3908,7 @@ impl App {
                         }
                     });
                     ui.weak("Il ne verra que cette branche, et ne pourra pas en changer.");
-                    ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("Sa tâche : le but, les fichiers, ce qu'il ne faut pas toucher."));
+                    ui.add(theme::text_area(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("Sa tâche : le but, les fichiers, ce qu'il ne faut pas toucher.")));
                     let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
                         if push(ui, "Annuler").clicked() {
@@ -3925,7 +3928,7 @@ impl App {
                     ui.heading("Ajouter un dossier");
                     ui.weak("N'importe quel dossier de travail : un jeu, un site, des scripts…");
                     labelled(ui, "Dossier", |ui| {
-                        let edited = ui.add(egui::TextEdit::singleline(path).hint_text(r"C:\Dev\MonProjet").desired_width(440.0)).changed();
+                        let edited = ui.add(theme::field(egui::TextEdit::singleline(path).hint_text(r"C:\Dev\MonProjet").desired_width(440.0))).changed();
                         let mut picked = false;
                         if push(ui, "Choisir…").clicked()
                             && let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -3937,12 +3940,12 @@ impl App {
                         }
                     });
                     labelled(ui, "Nom", |ui| {
-                        if ui.add(egui::TextEdit::singleline(name).char_limit(40)).changed() {
+                        if ui.add(theme::field(egui::TextEdit::singleline(name).char_limit(40))).changed() {
                             *named = !name.is_empty();
                         }
                     });
                     labelled(ui, "Commande de test (facultatif)", |ui| {
-                        ui.add(egui::TextEdit::singleline(test).hint_text("bash ./tools/test.sh"));
+                        ui.add(theme::field(egui::TextEdit::singleline(test).hint_text("bash ./tools/test.sh")));
                     });
                     tick(ui, roblox, "Projet Roblox (Rojo et Studio)");
                     let mut next = None;
@@ -3984,7 +3987,7 @@ impl App {
                     let row = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, pick: Option<(&str, &[&str])>| {
                         labelled(ui, label, |ui| {
                             let room = ui.available_width() - if pick.is_some() { 90.0 } else { 0.0 };
-                            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(room));
+                            ui.add(theme::field(egui::TextEdit::singleline(value).hint_text(hint).desired_width(room)));
                             if let Some((kind, extensions)) = pick
                                 && push(ui, "Choisir…").clicked()
                                 && let Some(chosen) = rfd::FileDialog::new().add_filter(kind, extensions).pick_file() {
@@ -4044,7 +4047,7 @@ impl App {
                     let task = matches!(renaming, Dialog::RenameTask { .. });
                     let (Dialog::RenameSession { ident, name } | Dialog::RenameTask { ident, name }) = renaming else { unreachable!() };
                     ui.heading("Renommer la session");
-                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                    let field = ui.add(theme::field(egui::TextEdit::singleline(name).desired_width(280.0)));
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Nom de la session"));
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
@@ -4097,7 +4100,7 @@ impl App {
                 Dialog::NewCategory { project, name } => {
                     ui.heading("Nouvelle catégorie");
                     ui.weak(format!("Pour ranger « {project} » et les projets du même genre : Jeux, Sites, Outils, Musique…"));
-                    let field = ui.add(egui::TextEdit::singleline(name).char_limit(40).hint_text("Nom de la catégorie").desired_width(f32::INFINITY));
+                    let field = ui.add(theme::field(egui::TextEdit::singleline(name).char_limit(40).hint_text("Nom de la catégorie").desired_width(f32::INFINITY)));
                     if name.is_empty() {
                         field.request_focus();
                     }
@@ -4336,7 +4339,7 @@ impl App {
                     }
                     ui.add_space(8.0);
                     ui.label("Ajouter une commande (facultatif), par exemple « python tools/check.py » :");
-                    let field = ui.add(egui::TextEdit::multiline(rule).desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+                    let field = ui.add(theme::text_area(egui::TextEdit::multiline(rule).desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace)));
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Commande à toujours autoriser"));
                     ui.horizontal(|ui| {
                         if push(ui, "Fermer").clicked() {
@@ -4959,7 +4962,7 @@ impl App {
             // As soft at both ends, whichever way it goes.
             ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SHRINK, |t| t * t * (3.0 - 2.0 * t))
         } else {
-            ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, theme::lasts(SLIDE), egui::emath::easing::cubic_out)
+            theme::spring(&ctx, egui::Id::new("side-spring"), open, theme::lasts(SLIDE))
         };
         if glass {
             // One background under it all: the side bar floats over it.
