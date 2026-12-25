@@ -169,6 +169,21 @@ pub fn keep_updaters_quiet() {
     unsafe { std::env::set_var(AGY_NO_UPDATE, "true") };
 }
 
+/// Without its title bar, a maximized window covers the whole screen, and Windows would take it
+/// for a game: a taskbar that hides itself would no longer come up over it. This says it is not one.
+/// For the windows of this thread, before they show.
+pub fn keep_taskbar_reachable() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, SetPropW};
+    unsafe extern "system" fn mark(window: HWND, _: LPARAM) -> i32 {
+        let name: Vec<u16> = "NonRudeHWND\0".encode_utf16().collect();
+        unsafe { SetPropW(window, name.as_ptr(), 1 as _) };
+        1
+    }
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(mark), 0) };
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

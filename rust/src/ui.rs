@@ -21,6 +21,7 @@ use crate::view;
 
 mod chat;
 mod forward;
+mod home;
 mod insight;
 mod opening;
 mod pages;
@@ -29,6 +30,7 @@ mod progress;
 mod roulette;
 mod settings;
 mod team;
+mod window_bar;
 use pages::Library;
 use settings::tick;
 
@@ -423,47 +425,6 @@ const STARTS: [(char, &str, &str); 4] = [
     (icon::ROBOT, "Nouvel agent local", "Un petit modèle gratuit, sur ta carte graphique, pour une petite tâche."),
 ];
 
-/// A session open now, as the home page lists it.
-struct Opened {
-    pane: Pane,
-    name: String,
-    words: String,
-    colour: Color32,
-}
-
-/// A line of the home page: what a click does is written at its right.
-struct HomeRow<'a> {
-    label: String,
-    name: &'a str,
-    words: &'a str,
-    does: &'a str,
-    when: String,
-}
-
-fn home_row(ui: &mut egui::Ui, rect: egui::Rect, id: (&str, usize), row: &HomeRow, mark: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
-    let response = ui.interact(rect, egui::Id::new(("home row", id)), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &row.label));
-    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
-    let painter = ui.painter();
-    theme::button_box(painter, rect, theme::round(10.0), lit, response.is_pointer_button_down_on());
-    let (above, below) = (rect.top() + 20.0, rect.top() + 40.0);
-    mark(painter, egui::pos2(rect.left() + 22.0, above));
-    let (text, font) = (rect.left() + 42.0, egui::FontId::proportional(12.0));
-    // On glass, a colour of the background can be near the quiet grey: brighter there.
-    let quiet = if theme::is_glass() { theme::mix(theme::WEAK(), theme::TEXT(), 0.6) } else { theme::WEAK() };
-    let ink = if theme::is_glass() { theme::mix(theme::TEXT(), theme::STRONG(), lit) } else { theme::mix(quiet, theme::ACCENT(), 0.35 + 0.65 * lit) };
-    let end = painter.text(egui::pos2(rect.right() - 16.0, if row.when.is_empty() { rect.center().y } else { above }), egui::Align2::RIGHT_CENTER, row.does, egui::FontId::proportional(13.0), ink);
-    let then = painter.text(egui::pos2(rect.right() - 16.0, below), egui::Align2::RIGHT_CENTER, &row.when, font.clone(), quiet);
-    let (shown, _) = elide(ui, row.name, &theme::bold(14.0), end.left() - text - 12.0);
-    painter.text(egui::pos2(text, above), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
-    if let Some(font) = theme::icon_font(12.0) {
-        painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, quiet);
-    }
-    let (shown, _) = elide(ui, row.words, &font, then.left().min(end.left()) - text - 32.0);
-    painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, quiet);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// The big card shown while a game is being linked to Roblox Studio.
 struct Linking {
     project: String,
@@ -580,6 +541,7 @@ pub struct App {
     blender_view: BlenderView,
     waiting: Vec<String>,
     probe: Option<Probe>,
+    window_bar: window_bar::WindowBar,
     /// Frames drawn since the start: a probe writes how many beside its picture.
     frames: u64,
     /// What asked for those frames, and how often: a probe writes it too.
@@ -1613,7 +1575,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
+               probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -3185,12 +3147,13 @@ impl App {
     }
 
     /// The discussions to take up again, the last used first: tasks and free sessions, not those filed away.
-    fn lately(&self) -> Vec<(bool, Value)> {
+    fn lately(&self) -> (Vec<(bool, Value)>, usize) {
         let kept = |key: &str| self.state[key].as_array().cloned().unwrap_or_default().into_iter().filter(|x| x["finished"].is_null() && x["running"] != true);
         let mut found: Vec<(bool, Value)> = kept("tasks").map(|t| (true, t)).chain(kept("free_sessions").map(|s| (false, s))).collect();
         found.sort_by(|a, b| b.1["used"].as_f64().unwrap_or(0.0).total_cmp(&a.1["used"].as_f64().unwrap_or(0.0)));
+        let all = found.len();
         found.truncate(LATELY);
-        found
+        (found, all)
     }
 
     /// The folder a discussion works on, in words: the project's, or the Ai-telier's own for a free session.
@@ -3207,9 +3170,10 @@ impl App {
     /// The home page, also shown in place of the sessions with nothing open: the logo, the ways
     /// to start, what is open and the last discussions to take up again.
     fn welcome(&mut self, ui: &mut egui::Ui) {
-        let (open, lately) = (self.opened(), self.lately());
-        if !open.is_empty() || !lately.is_empty() {
-            return self.home(ui, open, lately);
+        let (lately, paused) = self.lately();
+        let open = self.atelier.terminals().iter().any(|t| t.spec.kind != "login") || !self.atelier.agents().is_empty();
+        if open || !lately.is_empty() {
+            return self.home(ui, lately, paused);
         }
         let room = ui.max_rect();
         let (size, gap) = (vec2(250.0, 118.0), 14.0);
@@ -3284,91 +3248,6 @@ impl App {
             2 => self.new_mission(ctx),
             _ => self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() },
         }
-    }
-
-    /// The sessions and local agents open now, for the home page.
-    fn opened(&self) -> Vec<Opened> {
-        let (terminals, agents) = (self.atelier.terminals(), self.atelier.agents());
-        let views = self.state["terminals"].as_array();
-        let sessions = terminals.iter().filter(|t| t.spec.kind != "login").map(|t| {
-            let view = views.and_then(|all| all.iter().find(|v| v["id"] == t.id.as_str())).unwrap_or(&Value::Null);
-            let project = t.spec.task.as_deref().and_then(|id| self.state["tasks"].as_array()?.iter().find(|x| x["id"] == id)?["project"].as_str());
-            let says = if view["asking"] == true || view["waiting"] == true { "t'attend" } else if view["alive"] == false { "finie" } else { "ouverte" };
-            let place = match (project, t.spec.kind.as_str()) { (Some(project), _) => project, (None, "shell") => "Terminal", _ => "Tous les projets" };
-            Opened { pane: Pane::Terminal(t.id.clone()), name: self.pane_name(&Pane::Terminal(t.id.clone()), &terminals, &agents), words: format!("{place} · {says}"), colour: session_colour(view) }
-        });
-        let local = agents.iter().map(|a| {
-            let pane = Pane::Agent(a.setup.ident.clone());
-            Opened { name: self.pane_name(&pane, &terminals, &agents), pane, words: format!("{} · agent local, {}", a.setup.project, status_label(&a.status()).to_lowercase()), colour: status_colour(&a.status()) }
-        });
-        sessions.chain(local).collect()
-    }
-
-    fn home(&mut self, ui: &mut egui::Ui, open: Vec<Opened>, lately: Vec<(bool, Value)>) {
-        let room = ui.max_rect();
-        let wide = (room.width() - 24.0).min(760.0);
-        let gap = 10.0;
-        let columns = if wide >= 740.0 { 4 } else { 2 };
-        let starts = STARTS.len().div_ceil(columns) as f32 * (34.0 + gap);
-        let row = 58.0;
-        let below = 66.0 + starts + 8.0 + (open.len() + lately.len()) as f32 * (row + 8.0);
-        // The logo only where there is room for it.
-        let logo = if room.height() >= below + 150.0 { 132.0 } else { 0.0 };
-        egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
-            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), (below + logo + 12.0).max(room.height() - 4.0)), Sense::hover());
-            let middle = area.center().x;
-            let mut y = area.top() + ((area.height() - below - logo) / 2.0).max(6.0);
-            if logo > 0.0 {
-                self.floating_logo(ui, egui::pos2(middle, y + 50.0));
-                y += logo;
-            }
-            ui.painter().text(egui::pos2(middle, y), egui::Align2::CENTER_TOP, "On reprend où ?", theme::bold(24.0), theme::TEXT());
-            let words = match open.len() {
-                0 => "Tes dernières discussions, dans leur dossier de travail.".to_owned(),
-                1 => "1 session ouverte, elle continue pendant que tu es ici.".to_owned(),
-                n => format!("{n} sessions ouvertes, elles continuent pendant que tu es ici."),
-            };
-            ui.put(egui::Rect::from_center_size(egui::pos2(middle, y + 44.0), vec2(wide, 20.0)), egui::Label::new(RichText::new(words).color(theme::WEAK())));
-            y += 66.0;
-            let left = middle - wide / 2.0;
-            let width = (wide - gap * (columns as f32 - 1.0)) / columns as f32;
-            for (at, (glyph, name, hint)) in STARTS.iter().enumerate() {
-                let place = egui::Rect::from_min_size(egui::pos2(left + (at % columns) as f32 * (width + gap), y + (at / columns) as f32 * (34.0 + gap)), vec2(width, 34.0));
-                let look = if at == 0 { Look::Main } else { Look::Plain };
-                let button = ui.scope_builder(egui::UiBuilder::new().id_salt(("start", at)).max_rect(place), |ui| sized_button(ui, Some(*glyph), name, look, Some(width), 34.0)).inner;
-                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
-                if button.on_hover_text(*hint).clicked() {
-                    self.start(ui.ctx(), at);
-                }
-            }
-            y += starts + 8.0;
-            let place = |at: usize| egui::Rect::from_min_size(egui::pos2(left, y + at as f32 * (row + 8.0)), vec2(wide, row));
-            for (at, session) in open.iter().enumerate() {
-                let line = HomeRow { label: format!("Y aller : {}", session.name), name: &session.name, words: &session.words, does: "Y aller", when: String::new() };
-                let response = home_row(ui, place(at), ("open", at), &line, |painter, at| { painter.circle_filled(at, 4.5, session.colour); });
-                if response.clicked() {
-                    match &session.pane {
-                        Pane::Terminal(id) => self.reveal_terminal(id),
-                        Pane::Agent(id) => {
-                            self.go(Tab::Work, None);
-                            self.reveal = Some(format!("a-{id}"));
-                        }
-                        Pane::Blender => {}
-                    }
-                }
-            }
-            for (at, (task, entry)) in lately.iter().enumerate() {
-                let name = entry[if *task { "title" } else { "name" }].as_str().unwrap_or("");
-                let (folder, more) = self.works_in(*task, entry);
-                let when = pages::day_of(entry["used"].as_f64().unwrap_or(0.0));
-                let line = HomeRow { label: format!("Reprendre : {name}, dans {folder}"), name, words: &folder, does: "Reprendre", when };
-                let mark = if *task { Mark::of(entry) } else { Mark::Dot };
-                let response = home_row(ui, place(open.len() + at), ("lately", at), &line, |painter, at| { painter.extend(mark.shapes(at, 5.0, if *task { theme::ACCENT() } else { OFF })); });
-                if response.on_hover_text(more).clicked() {
-                    if *task { self.open_task(entry) } else { self.resume_free(entry["id"].as_str().unwrap_or("")) }
-                }
-            }
-        });
     }
 
     /// The account the next sessions use.
@@ -5030,6 +4909,7 @@ impl App {
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.window_bar(&ctx);
         self.bar_to = None;
         self.answer_after_menu(&ctx);
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a

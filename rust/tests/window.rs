@@ -4594,6 +4594,64 @@ fn the_band_over_a_chat_keeps_its_menu() {
     world.atelier.shutdown();
 }
 
+/// At home, a session that asks the player comes before the others with its question, and goes there.
+#[test]
+fn the_home_page_puts_what_asks_first() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let first = world.atelier.open_free_session("claude").unwrap();
+    let asks = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "both ready", || first.prompt_box().is_some() && asks.prompt_box().is_some());
+    click(&mut window, "Accueil");
+    *asks.last_words.lock().unwrap() = atelier::terminal::LastWords { text: "C'est fait. Je continue ?".to_owned(), question: true, for_chief: false };
+    let answer = format!("Répondre : {}", asks.spec.title);
+    wait_for(&mut window, "the question", |w| w.query_by_label(&answer).is_some());
+    let (card, other) = (window.get_by_label(&answer).rect(), window.get_by_label(&format!("Y aller : {}", first.spec.title)).rect());
+    assert!(card.bottom() <= other.top() && card.width() > other.width() * 1.5, "over the others, the whole width: {card:?} {other:?}");
+    click(&mut window, &answer);
+    frames(&mut window);
+    assert_eq!(world.atelier.config()["settings"]["page"], "work");
+    world.atelier.shutdown();
+}
+
+/// Maximized, Windows' title bar goes; the pointer kept against the top edge brings the app's own.
+#[test]
+fn maximized_the_title_bar_goes_and_comes_back_at_the_edge() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let sent = |window: &Harness<'_, App>| window.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>();
+    let point = |window: &mut Harness<'_, App>, y: f32| window.event(egui::Event::PointerMoved(egui::pos2(500.0, y)));
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(true);
+    window.step();
+    assert!(sent(&window).contains(&egui::ViewportCommand::Decorations(false)), "{:?}", sent(&window));
+    point(&mut window, 20.0);
+    frames(&mut window);
+    assert!(window.query_by_label("Fermer la fenêtre").is_none(), "only against the edge");
+    point(&mut window, 0.0);
+    wait_for(&mut window, "the bar", |w| w.query_by_label("Fermer la fenêtre").is_some());
+    wait_for(&mut window, "the bar in place", |w| w.get_by_label("Fermer la fenêtre").rect().top() == 0.0);
+    point(&mut window, 300.0);
+    wait_for(&mut window, "the bar gone", |w| w.query_by_label("Fermer la fenêtre").is_none());
+    point(&mut window, 0.0);
+    wait_for(&mut window, "the bar again", |w| w.query_by_label("Restaurer la fenêtre").is_some_and(|b| b.rect().top() == 0.0));
+    let place = window.get_by_label("Restaurer la fenêtre").rect().center();
+    let mut asked = Vec::new();
+    for pressed in [true, false] {
+        window.event(egui::Event::PointerMoved(place));
+        window.event(egui::Event::PointerButton { pos: place, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        window.step();
+        asked.extend(sent(&window));
+    }
+    assert!(asked.contains(&egui::ViewportCommand::Maximized(false)), "{asked:?}");
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(false);
+    window.step();
+    assert!(sent(&window).contains(&egui::ViewportCommand::Decorations(true)), "{:?}", sent(&window));
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {

@@ -162,7 +162,7 @@ type Light = (Pos2, Color32, f32);
 
 impl App {
     /// What is open, each with its place in the team.
-    fn members(&mut self, ctx: &egui::Context, open: &Open) -> Vec<Member> {
+    pub(super) fn members(&mut self, ctx: &egui::Context, open: &Open) -> Vec<Member> {
         let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
         let chief = self.atelier.chief().map(|t| Pane::Terminal(t.id.clone()));
         let faces = self.faces(ctx, open);

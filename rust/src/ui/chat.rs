@@ -1068,7 +1068,7 @@ pub(super) fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) -> bo
 }
 
 /// Claude Code asks in English: its usual questions, in French.
-fn french_question(question: &str) -> String {
+pub(super) fn french_question(question: &str) -> String {
     match question {
         "Do you want to proceed?" => "Claude peut continuer ?".to_owned(),
         _ if question.starts_with("Do you want to make this edit to ") => format!("Claude peut modifier {} ?", question.trim_start_matches("Do you want to make this edit to ").trim_end_matches('?')),

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ai-telier : espaces et hiérarchie</title>
+<style>
+body{margin:0;padding:16px;background:#1b1b1f;color:#eee;font-family:"Segoe UI",system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+.pick{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:12px}.pick div{display:flex;gap:4px;background:#26262c;border-radius:20px;padding:4px}
+.pick button{border:0;background:none;padding:6px 16px;border-radius:16px;font-size:14px}.pick button[aria-pressed=true]{background:#40549f}
+.pick button:focus-visible{outline:2px solid #7f99ff}
+#box{position:relative;overflow:hidden;border-radius:12px}
+#st{width:1400px;height:860px;position:relative;overflow:hidden;background:#0e0e12;color:#f1f0f4;font-size:14px;line-height:20px;transform-origin:0 0}
+#st *{box-sizing:border-box}
+.au{position:absolute;border-radius:50%;filter:blur(90px)}
+.side{position:absolute;inset:0;background-size:1400px 860px;clip-path:inset(9px 1093px 9px 8px round 22px)}
+.old{position:absolute;inset:0;background-size:1400px 860px}
+.pg{position:absolute;left:332px;right:24px;top:0;bottom:0}
+.gl{background:rgba(30,30,42,.46);backdrop-filter:blur(14px) saturate(1.5);border:1px solid rgba(255,255,255,.13);box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 8px 24px rgba(0,0,0,.26)}
+.c{border-radius:16px}.r{display:flex;align-items:center}.s{flex:1;min-width:0}.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.w{color:#b0aebc;font-size:12px;line-height:16px}.n{font-weight:600}.blue{color:#9db0ff}.gr{color:#72d08e}.or{color:#f0b95a}
+.h{font-size:16px;font-weight:600;line-height:24px}.h span{color:#b0aebc;font-weight:400;font-size:14px;margin-left:8px}
+.bt{height:36px;border-radius:18px;padding:0 16px;display:flex;align-items:center;gap:8px;white-space:nowrap}.pr{background:linear-gradient(90deg,#4f6ad8,#7a55c4);border:1px solid rgba(255,255,255,.25)}
+.sm{height:28px;padding:0 12px;border-radius:14px;background:rgba(255,255,255,.1);display:flex;align-items:center}
+.d{width:8px;height:8px;border-radius:50%;flex:none}
+.ln{height:2px;border-radius:1px;background:rgba(255,255,255,.12)}.ln i{display:block;height:2px;border-radius:1px;background:#7f99ff}.ln.v i{background:#5fc27d}
+.row{height:48px;padding:0 16px;display:flex;align-items:center;gap:12px;border-top:1px solid rgba(255,255,255,.07)}.row:first-child{border-top:0}.row:hover{background:rgba(255,255,255,.06)}.row .ac{opacity:0}.row:hover .ac,.row.on .ac{opacity:1}
+.ac{display:flex;gap:12px;color:#c9c7d4}
+.tg{width:36px;height:20px;border-radius:10px;background:linear-gradient(90deg,#6f8bff,#9a78ff);position:relative;flex:none}.tg:after{content:"";position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+.k{background:#17171c;border:1px solid #34343f;border-radius:16px;position:relative;overflow:hidden}
+.bb{background:#222229;border-radius:14px;padding:8px 12px;margin-top:8px;max-width:88%}.me{background:#2f3f7c;margin-left:auto;width:max-content}.t{color:#a9a8b4;font-size:13px;padding:8px 4px 0}
+.sg{display:flex;border-radius:16px;background:rgba(255,255,255,.08);padding:2px}.sg span{padding:4px 12px;border-radius:14px}.sg .on{background:#40549f}
+.op{flex:1;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:8px;text-align:center}.op.on{border:2px solid #7f99ff;background:rgba(95,125,255,.16);padding:7px}.op i{display:block;height:56px;border-radius:8px;margin-bottom:8px}
+#no{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:16px;font-size:14px;line-height:20px;max-width:1400px}#no p{margin:0;color:#c5c3cf}#no b{display:block;color:#fff;margin-bottom:4px}
+</style></head><body>
+<div class="pick"><div id="v"><button data-v="0">Accueil</button><button data-v="1">Projet</button></div></div>
+<div id="box"><div id="st"></div></div><div id="no"></div>
+<script>
+const IM=["",""];
+const cl=(s=20)=>`<svg width="${s}" height="${s}" viewBox="0 0 20 20" stroke="#dd7a57" stroke-width="2" style="flex:none" aria-hidden="true"><path d="M10 1v18M1 10h18M3.6 3.6l12.8 12.8M16.4 3.6L3.6 16.4"/></svg>`;
+const ag=(s=20)=>`<svg width="${s}" height="${s}" viewBox="0 0 20 20" fill="none" stroke-width="3" style="flex:none" aria-hidden="true"><path d="M2 18C6 14 6 3 10 3" stroke="#4c8dff"/><path d="M10 3c4 0 4 11 8 15" stroke="#ef6a52"/></svg>`;
+const ic=(d,s=16)=>`<svg width="${s}" height="${s}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex:none" aria-hidden="true"><path d="${d}"/></svg>`;
+const I={t:"M3 5l1.5 1.5L7 4M3 11l1.5 1.5L7 10M10 5.5h7M10 11.5h7M10 16h7",ch:"M3 4h14v10H8l-4 3v-3H3z",f:"M5 17V3h10l-2 3.500 2 3.500H5",a:"M5 8h10v8H5zM10 8V4",ok:"M4 10l4 4 8-9",p:"M4 16l1-4 8-8 3 3-8 8zM11 6l3 3",x:"M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11",pl:"M6 4l10 6-10 6z",m:"M10 3a2.400 2.400 0 0 1 2.400 2.400v4a2.400 2.400 0 0 1-4.800 0v-4A2.400 2.400 0 0 1 10 3M5 9.500a5 5 0 0 0 10 0M10 14.500V17",u:"M10 16V4M5 9l5-5 5 5",ad:"M10 4v12M4 10h12",v:"M5 8l5 5 5-5"};
+const ln=(a,b)=>`<div class="ln ${a==b?"v":""}"><i style="width:${a/b*100}%"></i></div>`;
+const A=[["Optimisation des modèles","Vérifie Studio","24 min",5,7],["Rework LaMenace opening","Écrit les plans","26 min",4,6],["HUD v2 pour LaMenace","A fini","12 min",4,4,1],["Finish tutorial rework","A fini","7 min",5,5]];
+const ac=`<span class="ac">${ic(I.ok)}${ic(I.p)}${ic(I.x)}</span>`;
+const logo=`<svg width="88" height="96" viewBox="0 0 88 96" aria-hidden="true"><path d="M44 3l40 22v46L44 93 4 71V25z" fill="#f4f3f1" stroke="#f4f3f1" stroke-width="5" stroke-linejoin="round"/><g fill="#33285a"><path d="M22 27l17 6 2 11z"/><path d="M66 27l-17 6-2 11z" /><path d="M22 69l17-6 2-11z"/><path d="M66 69l-17-6-2-11z"/></g></svg>`;
+const V=[
+()=>`<div class="pg"><div style="width:760px;margin:0 auto;padding-top:40px"><div style="text-align:center">${logo}<div style="font-size:24px;line-height:32px;font-weight:600;margin-top:16px">On reprend où ?</div></div>
+<div class="r" style="gap:8px;justify-content:center;margin-top:24px"><span class="bt pr">${ic(I.t)}Nouvelle tâche</span><span class="bt gl">${ic(I.ch)}Session libre</span><span class="bt gl">${ic(I.f)}Nouveau super agent</span><span class="bt gl">${ic(I.a)}Nouvel agent local</span></div>
+<div class="h" style="margin-top:32px">En cours<span>5</span></div>
+<div class="gl c r" style="margin-top:8px;padding:16px;gap:16px;border-color:#b98c42;background:rgba(80,58,22,.42)">${cl(24)}<div class="s"><div class="n" style="font-size:16px">Cinématique et soldats</div><div class="or" style="font-size:13px">Te pose une question : « Je garde l'ancienne caméra ? »</div></div><span class="bt" style="background:#f0b95a;color:#241a08;font-weight:600">Répondre</span></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px">${A.map(a=>`<div class="gl c" style="padding:12px 16px 14px"><div class="r" style="gap:12px">${a[5]?ag():cl()}<div class="s"><div class="n e">${a[0]}</div><div class="w">${a[1]} · ${a[2]}</div></div><span class="${a[3]==a[4]?"gr":"blue"}">${a[3]} sur ${a[4]}</span></div><div style="margin-top:12px">${ln(a[3],a[4])}</div></div>`).join("")}</div>
+<div class="h" style="margin-top:32px">En pause<span>3</span></div>
+<div class="gl c" style="margin-top:8px;overflow:hidden">${[["Reprendre les armes du labo","il y a 13 j"],["Refonte complète de la map PVE","il y a 20 j"],["Session libre 1","à l'instant"]].map(a=>`<div class="row" style="height:40px"><span class="d" style="background:#77758a"></span><span class="s e">${a[0]}</span><span class="w">${a[1]}</span><span class="blue">Reprendre</span></div>`).join("")}</div></div></div>`,
+()=>{const row=(n,k,m,c,on)=>`<div class="row ${on?"on":""}" style="height:52px"><span class="d" style="background:${c}"></span><div class="s"><div class="n e">${n}</div><div class="w">${k}</div></div>${ac}<span class="w" style="width:112px;text-align:right">${m}</span></div>`;
+return `<div class="pg" style="padding-top:24px"><div class="r" style="gap:16px"><span class="sm gl">‹</span><span class="r" style="width:44px;height:44px;border-radius:12px;background:#2c5f55;justify-content:center;font-size:20px;font-weight:600">L</span><div class="s"><div style="font-size:24px;line-height:28px;font-weight:600">LaMenace</div><div class="w">Jeu Roblox · main · propre · 5 discussions</div></div><span class="bt gl">Dossier</span><span class="bt pr">${ic(I.t)}Nouvelle tâche ici</span></div>
+<div class="gl c r" style="margin-top:24px;height:56px;padding:0 16px;gap:12px"><span>Jeu Roblox</span><span class="tg"></span><span style="width:1px;height:24px;background:rgba(255,255,255,.14);margin:0 12px"></span><span class="d" style="background:#77758a"></span><span>Serveur Rojo</span><span class="w s e">arrêté</span><span class="sm" style="gap:8px;background:#40549f">${ic(I.pl,13)}Lancer Rojo</span></div>
+<div class="r" style="margin-top:32px;gap:4px">${["Discussions","Tests","Commits","Docs","Métriques","|","Carte du code","Miniatures","Animations","Écrans"].map((n,i)=>n=="|"?`<span style="width:1px;height:20px;background:rgba(255,255,255,.18);margin:0 8px"></span>`:`<span style="padding:6px 14px;border-radius:16px;${i?"color:#c5c3cf":"background:rgba(110,135,255,.3);font-weight:600"}">${n}</span>`).join("")}</div>
+<div class="h" style="margin-top:24px">En cours<span>3</span></div><div class="gl c" style="margin-top:8px;overflow:hidden">${row("Optimisation des modèles et cinématique","Super agent · 2 commits","24 min","#7f99ff",1)+row("Finish LaMenace tutorial rework","Sub agent · 1 commit","a fini · 7 min","#5fc27d")+row("HUD v2 pour LaMenace","Super agent · 4 commits","a fini · 12 min","#5fc27d")}</div>
+<div class="h" style="margin-top:24px">En pause<span>2</span></div><div class="gl c" style="margin-top:8px;overflow:hidden">${row("Reprendre les armes du labo","Super agent","il y a 13 j","#77758a")+row("Refonte complète de la map PVE","Tâche","il y a 20 j","#77758a")}</div>
+<div class="r w" style="margin-top:16px;padding:0 16px;gap:8px">${ic(I.v,14)}Archives · 3 discussions terminées</div>
+<div class="h" style="margin-top:32px">Modèles 3D</div><div class="w" style="margin-top:4px;font-size:14px">Aucun modèle : demande à Claude un objet en 3D pour ce projet.</div></div>`}];
+const N=[[["Le plus important d'abord","Une session qui t'attend passe en premier, en orange, avec sa question."],["Deux groupes","« En cours » en cartes avec l'avancement, « En pause » en lignes fines. Avant, huit cartes identiques."]],
+[["Moins de place pour les réglages","Type de projet et Rojo tiennent sur une seule ligne."],["Des groupes, pas des boîtes","Les discussions sont dans un seul panneau par groupe. Crayon et corbeille apparaissent au survol."]]];
+const st=document.getElementById("st"),box=document.getElementById("box");let v=0,a=1;
+function draw(){st.innerHTML=a?`<div class="au" style="width:700px;height:520px;left:430px;top:-160px;background:#5b3f9c;opacity:.55"></div><div class="au" style="width:640px;height:520px;right:-120px;bottom:-140px;background:#3d4f9c;opacity:.6"></div><div class="au" style="width:520px;height:420px;left:60px;bottom:-120px;background:#1f665f;opacity:.55"></div>${V[v]()}<div class="side" style="background-image:url(${IM[v]})"></div>`:`<div class="old" style="background-image:url(${IM[v]})"></div>`;
+document.getElementById("no").innerHTML=N[v].map(n=>`<p><b>${n[0]}</b>${n[1]}</p>`).join("");
+document.querySelectorAll("[data-v]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v==v));document.querySelectorAll("[data-a]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.a==a))}
+document.addEventListener("click",e=>{const x=e.target.closest("[data-v]"),y=e.target.closest("[data-a]");if(x)v=+x.dataset.v;if(y)a=+y.dataset.a;if(x||y)draw()});
+const fit=()=>{const s=box.clientWidth/1400;st.style.transform=`scale(${s})`;box.style.height=860*s+"px"};draw();fit();addEventListener("resize",fit);
+</script></body></html>
