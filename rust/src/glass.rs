@@ -17,9 +17,8 @@ use crate::theme;
 /// which is read over words.
 const CARD: f32 = 0.5;
 const OVER: f32 = 0.74;
-/// The card a session is in, and what is said in it: a clear veil that lifts it off the card.
-pub const SESSION: f32 = 0.42;
-const SAID: f32 = 0.10;
+/// The band at the top of a session, over its conversation.
+const BAND: f32 = 0.48;
 
 /// How far its shadow and what it bends go past it, in points.
 const AROUND: f32 = 24.0;
@@ -139,19 +138,19 @@ pub fn slab(painter: &Painter, rect: Rect, radius: f32, fill: Color32, stroke: S
     }
 }
 
+/// The band at the top of a session: what scrolls goes on under it. Its lower side is
+/// straight, so the glass goes on past it, out of sight.
+pub fn band(painter: &Painter, place: Rect, radius: f32) {
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(place));
+    pane(&painter, place.with_max_y(place.bottom() + 24.0), radius, theme::PANEL(), BAND);
+}
+
 /// A frame whose fill is glass when the window wears it.
 pub trait Glazed {
     fn glazed<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
-    /// The same in clear glass, for what lies on a card of glass; `tint` colours it, as much as it is opaque.
-    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
 }
 
-/// The light of clear glass.
-fn veil() -> Color32 {
-    if theme::is_light() { Color32::WHITE } else { theme::STRONG() }
-}
-
-/// What lies in a card of glass, darker than it: a block of code, a tool's answer.
+/// A field's dark ground, letting the glass under it through.
 pub fn sunk(fill: Color32) -> Color32 {
     if worn() { fill.gamma_multiply(0.45) } else { fill }
 }
@@ -177,14 +176,6 @@ impl Glazed for Frame {
         }
         let fill = self.fill;
         framed(self, ui, (fill, CARD), add)
-    }
-
-    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
-        if !worn() {
-            return self.show(ui, add);
-        }
-        let look = tint.map_or((veil(), if theme::is_light() { 0.38 } else { SAID }), |tint| (tint, 0.34));
-        framed(self, ui, look, add)
     }
 }
 

@@ -18,6 +18,8 @@ const DIM: [f32; 4] = [0.0, 0.35, 0.6, 1.0];
 /// The narrowest the middle gets, as long as there is room: a session needs its columns.
 const MIDDLE_MIN: f32 = 640.0;
 const HEAD: f32 = 40.0;
+/// The same as a band of glass: two lines.
+const BAND: f32 = 56.0;
 const MEDALS: f32 = 78.0;
 const MEDAL_STEP: f32 = 74.0;
 const BAR_WIDTH: f32 = 780.0;
@@ -32,6 +34,8 @@ const PREVIEW_EVERY: f32 = 2.0;
 /// Where the roulette is, kept between frames.
 #[derive(Default)]
 pub(super) struct Roulette {
+    /// The height of the glass a chat being drawn goes under, 0 without.
+    pub band: f32,
     /// The session in the middle, and its place in the row when last drawn.
     at: Option<Pane>,
     index: usize,
@@ -191,6 +195,7 @@ pub(super) struct Face {
     pub life: Life,
     /// How far it is, and whether it goes on now.
     pub steps: Option<crate::steps::Steps>,
+    pub worked: i64,
     pub working: bool,
 }
 
@@ -411,7 +416,7 @@ impl App {
             Face { name: name(&pane), pane, kind: terminal.spec.kind.clone(), model: view["live_model"].as_str().unwrap_or("").to_owned(),
                    mark: task.map(Mark::of).unwrap_or(Mark::Dot), colour: session_colour(&view), state, asking: view["asking"] == true,
                    led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true), life,
-                   steps: self.steps_of(&view), working: life == Life::Working }
+                   steps: self.steps_of(&view), worked, working: life == Life::Working }
         }).collect();
         for agent in open.agents {
             let view = agent.view();
@@ -419,11 +424,11 @@ impl App {
             let pane = Pane::Agent(agent.setup.ident.clone());
             faces.push(Face { name: name(&pane), pane, kind: "agent".to_owned(), model: "Modèle local".to_owned(), mark: Mark::Dot,
                               colour: status_colour(status), state: capitalised(status_label(status)), asking: false, led: true,
-                              life: if status == "running" { Life::Working } else { Life::Calm }, steps: None, working: false });
+                              life: if status == "running" { Life::Working } else { Life::Calm }, steps: None, worked: 0, working: false });
         }
         if open.blender {
             faces.push(Face { pane: Pane::Blender, name: "Blender".to_owned(), kind: "blender".to_owned(), model: String::new(), mark: Mark::Dot,
-                              colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm, steps: None, working: false });
+                              colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm, steps: None, worked: 0, working: false });
         }
         faces
     }
@@ -688,12 +693,7 @@ impl App {
         let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
         let mut painter = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage).intersect(middle));
         painter.multiply_opacity(seen);
-        let clear = glass::worn() && open.terminal(&face.pane).is_none_or(|terminal| self.shows_chat(terminal)) && face.pane != Pane::Blender;
-        if clear {
-            glass::pane(&painter, middle, theme::round(12.0), theme::PANEL(), glass::SESSION);
-        } else {
-            painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
-        }
+        painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(&painter, middle, face, far > 0.0, 0.0, time);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
@@ -717,8 +717,7 @@ impl App {
             logo(&inside, body.center(), 90.0, &face.kind);
         }
         let dim = between(&DIM, far.abs()) * if response.hovered() { 0.55 } else { 1.0 };
-        // Glass behind stays glass: less dark over it.
-        painter.rect_filled(middle, theme::round(12.0), theme::DEEP().gamma_multiply(if clear { 0.5 * dim } else { dim }));
+        painter.rect_filled(middle, theme::round(12.0), theme::DEEP().gamma_multiply(dim));
         let edge = if face.asking { WAIT } else if response.hovered() { theme::WEAK() } else { theme::HELD() };
         painter.rect_stroke(middle, theme::round(12.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         // Fainter the further it is; its glow goes past the card, not past the stage.
@@ -741,7 +740,8 @@ impl App {
         let tools = if others.is_empty() && aside.is_none() { 0.0 } else { HEAD };
         self.card(ui, face, open, middle, "middle", tools);
         if tools > 0.0 {
-            self.beside_menu(ui, face, middle, others, aside);
+            let tall = if open.terminal(&face.pane).is_some_and(|terminal| self.has_band(terminal)) { BAND } else { HEAD };
+            self.beside_menu(ui, face, middle.with_max_y(middle.top() + tall), others, aside);
         }
         if far != 0.0 {
             let carry = carried(middle, stage, far);
@@ -754,8 +754,8 @@ impl App {
     }
 
     /// The button at the right of the middle card's head: which session to keep beside it.
-    fn beside_menu(&mut self, ui: &mut egui::Ui, face: &Face, card: Rect, others: &[&Face], aside: Option<&Face>) {
-        let place = corner(card);
+    fn beside_menu(&mut self, ui: &mut egui::Ui, face: &Face, head: Rect, others: &[&Face], aside: Option<&Face>) {
+        let place = corner(head);
         let hovered = ui.rect_contains_pointer(place);
         if hovered {
             ui.painter().rect_filled(place, 6.0, theme::HOVER());
@@ -859,11 +859,10 @@ impl App {
     fn card(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, card: Rect, salt: &str, tools: f32) {
         // Nothing behind answers through it.
         ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
-        // A chat is on glass; a terminal keeps a plain ground for its colours.
-        if glass::worn() && open.terminal(&face.pane).is_none_or(|terminal| self.shows_chat(terminal)) && face.pane != Pane::Blender {
-            glass::pane(ui.painter(), card, theme::round(12.0), theme::PANEL(), glass::SESSION);
-        } else {
-            ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
+        ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
+        if let Some(terminal) = open.terminal(&face.pane).filter(|terminal| self.has_band(terminal)) {
+            self.banded(ui, face, terminal, card, tools);
+            return;
         }
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(ui.painter(), card, face, false, tools, time);
@@ -880,9 +879,60 @@ impl App {
                 self.blender_panel(ui);
             }
         });
+        self.card_edge(ui, face, card);
+    }
+
+    fn card_edge(&self, ui: &egui::Ui, face: &Face, card: Rect) {
         let edge = if face.asking { WAIT } else { theme::HELD() };
         ui.painter().rect_stroke(card, theme::round(12.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         living_state(ui.painter(), card, theme::round(12.0), face.life, self.drift(ui.ctx()));
+    }
+
+    /// Whether a session's head is a band of glass its conversation scrolls under.
+    pub(super) fn has_band(&self, terminal: &Terminal) -> bool {
+        glass::worn() && self.shows_chat(terminal)
+    }
+
+    /// A chat in glass: the conversation takes the whole card, then its head over it.
+    fn banded(&mut self, ui: &mut egui::Ui, face: &Face, terminal: &Arc<Terminal>, card: Rect, tools: f32) {
+        let body = Rect::from_min_max(pos2(card.left() + 8.0, card.top()), card.max - vec2(8.0, 8.0));
+        self.roulette.band = BAND;
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("card", format!("{:?}", face.pane))).max_rect(body), |ui| self.chat_view(ui, terminal, body));
+        self.roulette.band = 0.0;
+
+        let place = card.with_max_y(card.top() + BAND);
+        // What is under it does not answer through it.
+        ui.interact(place, egui::Id::new(("roulette-title", format!("{:?}", face.pane))), Sense::click_and_drag())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &face.name));
+        glass::band(ui.painter(), place, theme::round(12.0));
+        // On the right: how far it is or its state, its actions, and the button of the two cards.
+        let right = place.shrink2(vec2(10.0, 8.0)).with_max_x(place.right() - tools.max(10.0));
+        let left = ui.scope_builder(egui::UiBuilder::new().id_salt(("band", format!("{:?}", face.pane))).max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            self.session_menu(ui, terminal);
+            match face.steps.as_ref().filter(|_| !face.asking) {
+                Some(steps) => { ui.label(RichText::new(steps.count()).size(13.5).color(super::progress::ink(steps))).on_hover_text("Les étapes que l'agent coche lui-même"); }
+                None => { ui.label(RichText::new(face.state.split(" · ").next().unwrap_or("")).size(13.0).color(face.colour)); }
+            }
+            ui.min_rect().left()
+        }).inner;
+        let painter = ui.painter();
+        let (x, room) = (place.left() + 46.0, left - place.left() - 58.0);
+        logo(painter, pos2(place.left() + 26.0, place.center().y), 18.0, &face.kind);
+        let name = super::team::line(painter, &face.name, theme::bold(14.5), theme::STRONG(), room);
+        painter.galley(pos2(x, place.top() + 9.0), name, theme::STRONG());
+        // What it does, and for how long.
+        let doing = face.steps.as_ref().map(|steps| steps.title.as_str()).filter(|title| !title.is_empty()).unwrap_or(&face.model);
+        let words = [doing, &duration(face.worked)].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" · ");
+        let under = super::team::line(painter, &words, FontId::proportional(12.5), theme::WEAK(), room);
+        painter.galley(pos2(x, place.top() + 30.0), under, theme::WEAK());
+        match &face.steps {
+            Some(steps) => {
+                let time = self.progress_time(ui.ctx(), face.working);
+                progress_line(ui.painter(), card.x_range().shrink(1.0), place.bottom(), steps, face.working, time);
+            }
+            None => { ui.painter().hline(card.x_range(), place.bottom(), Stroke::new(1.0, theme::EDGE())); }
+        }
+        self.card_edge(ui, face, card);
     }
 
     /// The row of medallions: each session's logo and its state, the one in the
@@ -1012,8 +1062,8 @@ impl App {
 }
 
 /// The place of the button at the right of a card's head.
-fn corner(card: Rect) -> Rect {
-    Rect::from_center_size(pos2(card.right() - HEAD / 2.0 - 2.0, card.top() + HEAD / 2.0), vec2(26.0, 26.0))
+fn corner(head: Rect) -> Rect {
+    Rect::from_center_size(pos2(head.right() - HEAD / 2.0 - 2.0, head.center().y), vec2(26.0, 26.0))
 }
 
 /// A card's head: logo, name and model on one side, what it is doing on the
@@ -1073,7 +1123,7 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
         let width = galley.size().x + 28.0;
         let left = if mine { body.right() - width } else { body.left() };
         if boxed {
-            let fill = if mine { theme::ACCENT().gamma_multiply(0.28) } else if theme::is_glass() { theme::STRONG().gamma_multiply(0.10) } else { theme::CARD() };
+            let fill = if mine { theme::ACCENT().gamma_multiply(0.28) } else { theme::CARD() };
             painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(width, height)), 14.0, fill);
         }
         painter.galley(pos2(left + if boxed { 14.0 } else { 4.0 }, y + if boxed { 10.0 } else { 3.0 }), galley, ink);

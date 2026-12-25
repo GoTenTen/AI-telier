@@ -274,9 +274,7 @@ impl App {
         let elsewhere = alive && menu.is_none() && crate::terminal::asks_the_player(&screen);
         // In the roulette, the card is its frame.
         if !self.shows_roulette() {
-            if !crate::glass::worn() {
-                ui.painter().rect_filled(rect, 8.0, theme::PANEL());
-            }
+            ui.painter().rect_filled(rect, 8.0, theme::PANEL());
             ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         }
         let inner = rect.shrink2(vec2(14.0, 10.0));
@@ -287,7 +285,16 @@ impl App {
         let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(if self.bar_to.is_some() { 0.0 } else { 40.0 }, inner.height() * 0.7);
         let bottom = inner.with_min_y(inner.bottom() - reserve).with_max_y(inner.bottom() + 400.0);
         let mut above = inner.with_max_y(bottom.top() - 8.0);
+        // Under a band of glass, the conversation goes on to the card's top.
+        let mut band = self.roulette.band;
+        if band > 0.0 {
+            above.min.y = rect.top() + 1.0;
+        }
         if self.finds_here(ui, terminal) {
+            if band > 0.0 {
+                above.min.y += band + 8.0;
+                band = 0.0;
+            }
             let line = above.with_max_y(above.top() + 34.0);
             above.min.y = line.bottom() + 8.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| self.find_line(ui, terminal));
@@ -331,6 +338,9 @@ impl App {
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
             egui::ScrollArea::vertical().id_salt(("chat", &terminal.id)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                if band > 0.0 {
+                    ui.add_space(band + 6.0);
+                }
                 self.conversation(ui, terminal);
                 if covered > 0.0 {
                     if view["working"] == true {
@@ -369,7 +379,7 @@ impl App {
         let items = chat.said();
         let Some(find) = chat.find.as_mut() else { return };
         let mut close = false;
-        crate::glass::slab(ui.painter(), ui.max_rect(), 9.0, theme::CARD(), Stroke::NONE);
+        ui.painter().rect_filled(ui.max_rect(), 9.0, theme::CARD());
         ui.painter().rect_stroke(ui.max_rect(), 9.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(8.0, 4.0))), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -770,7 +780,7 @@ fn asked_words(text: &str) -> String {
 /// Claude's message, on the left. Where it was drawn.
 fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32) -> egui::Rect {
     let most = (width * BUBBLE_SHARE).max(160.0);
-    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).clear(ui, None, |ui| {
+    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_max_width(most);
         markdown(ui, text, ink);
     }).response.rect
@@ -806,7 +816,7 @@ fn fitted(ui: &egui::Ui, text: &str, font: FontId, most: f32) -> f32 {
 fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> (bool, egui::Rect) {
     let most = (width * BUBBLE_SHARE).max(160.0);
     let mut toggled = false;
-    let drawn = egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).clear(ui, Some(theme::ACCENT()), |ui| {
+    let drawn = egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         // Laid from the right, the bubble would take all the room it may: its width is measured first.
         let pieces = crate::chat::pieces(text);
         let (body, small) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));
@@ -920,7 +930,7 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
             return;
         }
         let format = if code {
-            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: if theme::is_glass() { theme::STRONG().gamma_multiply(0.12) } else { theme::IDLE() }, ..Default::default() }
+            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: theme::IDLE(), ..Default::default() }
         } else if bold {
             TextFormat::simple(theme::bold(body.size), ink)
         } else {
@@ -948,7 +958,7 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
 fn code_block(ui: &mut egui::Ui, code: &str) {
     // Room on the right for its button.
     let margin = egui::Margin { left: 10, right: 34, top: 8, bottom: 8 };
-    let drawn = egui::Frame::new().fill(crate::glass::sunk(theme::DEEP())).corner_radius(6.0).inner_margin(margin).show(ui, |ui| {
+    let drawn = egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(margin).show(ui, |ui| {
         ui.add(egui::Label::new(RichText::new(code).monospace().size(12.5).color(theme::TEXT())).wrap());
     }).response.rect;
     let place = egui::Rect::from_center_size(egui::pos2(drawn.right() - 17.0, drawn.top() + 17.0), vec2(24.0, 24.0));
@@ -974,17 +984,18 @@ fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool 
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let edge = if tools.failed() { BAD.gamma_multiply(0.6) } else if response.hovered() { theme::HOVER() } else { theme::EDGE() };
-    if crate::glass::worn() {
-        // A light veil: many of these follow each other, and the card under them is glass already.
-        let clear = if theme::is_light() { Color32::WHITE.gamma_multiply(0.35) } else { theme::STRONG().gamma_multiply(if response.hovered() { 0.13 } else { 0.07 }) };
-        let edge = if tools.failed() { edge } else { theme::STRONG().gamma_multiply(if response.hovered() { 0.30 } else { 0.16 }) };
-        ui.painter().rect(rect, 10.0, clear, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    // In glass, only its words: a box under the pointer says that it opens.
+    let bare = theme::is_glass();
+    if bare {
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 10.0, theme::IDLE());
+        }
     } else {
         ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     }
-    let mut x = rect.left() + 10.0;
+    let mut x = rect.left() + if bare { 6.0 } else { 10.0 };
     let y = rect.center().y;
-    if let Some(font) = theme::icon_font(13.0) {
+    if let Some(font) = theme::icon_font(13.0).filter(|_| !bare) {
         ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, family_icon(tools.family), font, theme::WEAK());
         x += 22.0;
     }
@@ -998,7 +1009,7 @@ fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool 
         ui.painter().text(egui::pos2(added.right() + 6.0, y), egui::Align2::LEFT_CENTER, format!("−{}", tools.removed()), font.clone(), BAD);
     }
     let state = if tools.running() { "en cours" } else if tools.failed() { "échec" } else { "" };
-    let arrow = if open { "▾" } else { "▸" };
+    let arrow = if open { "▾" } else if bare && !response.hovered() { "" } else { "▸" };
     ui.painter().text(egui::pos2(rect.right() - 10.0, y), egui::Align2::RIGHT_CENTER, format!("{state}  {arrow}"), font,
                       if tools.failed() { BAD } else { theme::WEAK() });
     let label = format!("Outil : {}", tools.summary());
@@ -1008,7 +1019,7 @@ fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool 
 
 /// What each tool was asked and what it answered.
 fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
-    egui::Frame::new().fill(crate::glass::sunk(theme::DEEP())).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+    egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         for call in &tools.calls {
             if !call.detail.is_empty() {

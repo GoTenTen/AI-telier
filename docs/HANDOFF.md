@@ -727,9 +727,11 @@ partout ». Branche `claude/glass-everywhere`.
 - `theme::button_box`, `full_box`, `neon_box`, `living_box` sont en verre d'eux-mêmes.
 - Fenêtres, menus et listes : `glass::glaze_overlays`, en fin d'image, remplace
   les cadres peints avec la couleur `theme::CARD()` au-dessus de la page.
-- Une discussion est sur du verre (`glass::SESSION`), ses bulles sur du verre
-  clair (`Frame::…clear`), les cartes de derrière aussi ; un terminal garde son
-  fond uni dans la roulette, pour ses couleurs.
+- **Dans une session, pas de verre pour le fond ni les bulles** (corrigé par le
+  joueur, qui a renvoyé la maquette) : carte et bulles unies, lignes d'outils en
+  simple texte. Le verre est ce qui flotte dessus : le bandeau du haut
+  (`glass::band`, `App::banded`, et `terminal_panel` en grille), la barre, les
+  icônes. La conversation défile dessous. Les fiches de l'Équipe sont unies aussi.
 - `App::home_button` : Accueil dans la bulle du menu replié, et sous la flèche
   dans les autres styles.
 - `glass::ground` : une seule copie du fond, partagée par les cartes posées

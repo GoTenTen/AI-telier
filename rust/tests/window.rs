@@ -4567,6 +4567,33 @@ fn the_home_page_lists_what_is_open_and_goes_there() {
     world.atelier.shutdown();
 }
 
+/// In glass, a chat's head is a band over its conversation: its menu answers there, and a terminal keeps the plain head.
+#[test]
+fn the_band_over_a_chat_keeps_its_menu() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("finish", "glass")] {
+        world.atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let session = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    for layout in ["roulette", "grid"] {
+        world.atelier.change_setting("layout", layout).unwrap();
+        wait_for(&mut window, "its menu", |w| w.query_by_label("Actions de la session").is_some());
+        turned(&mut window);
+        click(&mut window, "Actions de la session");
+        frames(&mut window);
+        click(&mut window, "Voir le terminal");
+        wait_for(&mut window, "its terminal", |w| w.query_by_label("La conversation apparaîtra ici dès le premier message.").is_none());
+        click(&mut window, "Actions de la session");
+        frames(&mut window);
+        click(&mut window, "Voir le chat");
+        wait_for(&mut window, "its chat again", |w| w.query_by_label("La conversation apparaîtra ici dès le premier message.").is_some());
+    }
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {
