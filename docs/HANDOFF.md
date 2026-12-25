@@ -845,3 +845,14 @@ qu'on traverse au lancement).
 - L'icône Windows (`assets/Ai-telier.ico`) reste bleue. Elle est dessinée par
   `python tools/icon.py [apercu.png]`, avec des mesures à part de 16 à 40 points
   pour tomber juste sur les points de l'écran. Changer le logo : les deux fichiers.
+
+## Readme, guide et licence (2026-12-25)
+
+- `README.md` présente l'app, `docs/GUIDE.md` dit comment elle marche. Les images
+  (`docs/images`, WebP) viennent de `tools/probe.py` avec un projet au nom inventé et
+  `FAKE_CLI_TITLES=1` pour de vrais titres. Jamais la page d'un projet : elle montre un
+  chemin du PC.
+- Licence voulue par le joueur (`LICENSE.md`) : tout est permis, y compris vendre ce qu'on
+  crée avec l'app, sauf vendre l'app ou un clone. C'est la licence MIT avec la « Commons
+  Clause » (textes officiels, ne pas les changer), plus une troisième partie écrite par nous :
+  clones, contributions, et une licence changée vaut pour tout le monde. Pas relue par un juriste.
