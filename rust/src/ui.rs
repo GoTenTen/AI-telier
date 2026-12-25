@@ -10,6 +10,8 @@ use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, vec2};
 use serde_json::Value;
 
+use crate::glass;
+use crate::theme::Finish;
 use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, Changes, FileChange, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
 use crate::opencode::Agent;
 use crate::sounds::{self, Sound};
@@ -210,6 +212,9 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         // The tab paints its title without naming it for screen readers.
         let title = self.title(pane);
         ui.allocate_response(egui::Vec2::ZERO, Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
+        if theme::is_glass() {
+            ui.painter().rect_filled(ui.max_rect(), 8.0, theme::PANEL());
+        }
         egui::Frame::new().inner_margin(4.0).show(ui, |ui| {
             match pane {
                 Pane::Terminal(id) => {
@@ -251,7 +256,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
             let fill = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);
             let painter = ui.painter();
             if state.active {
-                let moving = self.app.state["settings"]["motion"] != "off";
+                let moving = self.app.moving();
                 let clock = Clock::of(ui.ctx());
                 let time = if moving { clock.time } else { 0.0 };
                 let strength = if theme::is_light() { 0.75 } else { 0.6 };
@@ -711,7 +716,28 @@ fn meter_title(ui: &mut egui::Ui, kind: &str, title: &str, words: &str) {
 
 /// One block of the side bar: what goes together, in a dark box of its own.
 fn block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::mix(theme::SIDE(), theme::CARD(), 0.75)).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(11).inner_margin(5).show(ui, |ui| {
+    let framed = theme::finish() == Finish::Usual;
+    boxed(ui, framed, add);
+}
+
+/// The group at the foot of the side bar, in a box of its own whatever the window wears.
+fn hub(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if theme::is_glass() {
+        let fill = theme::STRONG().gamma_multiply(0.06);
+        egui::Frame::new().fill(fill).corner_radius(16).inner_margin(6).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui);
+        });
+        ui.add_space(2.0);
+    } else {
+        boxed(ui, true, add);
+    }
+}
+
+fn boxed(ui: &mut egui::Ui, framed: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let (fill, edge) = if framed { (theme::mix(theme::SIDE(), theme::CARD(), 0.75), theme::EDGE()) } else { (Color32::TRANSPARENT, Color32::TRANSPARENT) };
+    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0, edge)).corner_radius(theme::round(11.0)).inner_margin(5).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         add(ui);
@@ -721,7 +747,7 @@ fn block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// How far what folds under `id` is unfolded, from 0 to 1, and how tall that makes it.
 fn slid(ctx: &egui::Context, id: egui::Id, open: bool) -> (f32, f32) {
-    let shown = ctx.animate_bool_with_time_and_easing(id.with("slide"), open, UNFOLD, egui::emath::easing::cubic_in_out);
+    let shown = ctx.animate_bool_with_time_and_easing(id.with("slide"), open, theme::lasts(UNFOLD), egui::emath::easing::cubic_in_out);
     let tall: f32 = ctx.data(|d| d.get_temp(id.with("tall"))).unwrap_or(0.0);
     (shown, (tall * shown).round())
 }
@@ -748,6 +774,17 @@ fn slide(ui: &mut egui::Ui, id: egui::Id, open: bool, add: impl FnOnce(&mut egui
     if known.is_none_or(|known| (known - whole).abs() > 0.5) {
         ui.data_mut(|d| d.insert_temp(id.with("tall"), whole));
         ui.ctx().request_repaint();
+    }
+}
+
+/// Something goes on: a wheel that turns, or a still dot without effects, as a
+/// wheel has the whole window drawn again at each turn.
+fn busy(ui: &mut egui::Ui) {
+    if theme::is_plain() {
+        let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        ui.painter().circle_filled(place.center(), 4.0, RUN);
+    } else {
+        ui.spinner();
     }
 }
 
@@ -832,6 +869,18 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, a
     if !hover.is_empty() {
         response.on_hover_text(hover);
     }
+}
+
+/// One figure in one line: a name, a thin bar, how much.
+fn gauge(ui: &mut egui::Ui, name: &str, percent: f64) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    let (painter, y, font) = (ui.painter(), row.center().y, egui::FontId::proportional(12.0));
+    painter.text(egui::pos2(row.left() + 8.0, y), egui::Align2::LEFT_CENTER, name, font.clone(), theme::WEAK());
+    painter.text(egui::pos2(row.right() - 8.0, y), egui::Align2::RIGHT_CENTER, format!("{percent:.0} %"), font, theme::TEXT());
+    let track = egui::Rect::from_min_max(egui::pos2(row.left() + 84.0, y - 1.5), egui::pos2(row.right() - 48.0, y + 1.5));
+    painter.rect_filled(track, 1.5, theme::HELD());
+    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { theme::ACCENT() };
+    painter.rect_filled(track.with_max_x(track.left() + track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32), 1.5, colour);
 }
 
 /// The top of a link's card: its icon in a circle, its name and what it says, and a dot of the same colour.
@@ -1066,6 +1115,9 @@ const SPIN: f64 = 0.9;
 /// slowing to a stop, when the pointer comes onto it and again at each press;
 /// still after that.
 fn spin(ui: &egui::Ui, id: egui::Id, hovered: bool, held: bool) -> f32 {
+    if theme::is_plain() {
+        return 0.0;
+    }
     let key = id.with("spin");
     let now = ui.input(|i| i.time);
     let pressed = held && ui.input(|i| i.pointer.any_pressed());
@@ -1114,15 +1166,15 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         let ink = if matches!(look, Look::Main | Look::Living(_)) && enabled { theme::NEON_INK() } else { ink };
         if let (Look::Living(time), true) = (look, enabled) {
             let spin = spin(ui, response.id, hovered, held);
-            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15), time, spin);
+            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15)), time, spin);
         } else if look == Look::Main && enabled {
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
             let turn = spin(ui, response.id, hovered, held);
             theme::neon_box(painter, rect, 7.0, if held { 1.0 } else { lit * 0.8 }, lit, turn);
         } else {
             match look {
                 Look::Plain if enabled => {
-                    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, 0.15);
+                    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
                     theme::button_box(painter, rect, 7.0, lit, held);
                 }
                 _ => { painter.rect_filled(rect, 7.0, fill); }
@@ -1518,7 +1570,9 @@ impl App {
             // Nothing in it may widen the panel: what is too long is cut.
             ui.set_max_width(width);
             block(ui, |ui| self.start_area(ui));
-            block(ui, |ui| self.nav(ui));
+            // Dressed otherwise, what is set once waits at the foot with the figures.
+            let places = if self.finish() == Finish::Usual { 0..6 } else { 0..3 };
+            block(ui, |ui| self.nav(ui, places));
             self.running(ui);
         });
     }
@@ -1542,7 +1596,7 @@ impl App {
             }
             let (rect, more) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
-            let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), 0.15);
+            let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), theme::lasts(0.15));
             theme::button_box(ui.painter(), rect, 7.0, lit, more.is_pointer_button_down_on());
             // Drawn, not written: a letter sits too low in its line.
             let (middle, arm) = (egui::emath::GuiRounding::round_to_pixels(rect.center(), ui.ctx().pixels_per_point()), 5.5);
@@ -1716,7 +1770,9 @@ impl App {
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         ui.painter().text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "En cours", theme::bold(12.5), theme::WEAK());
-        self.layout_switch(ui, rect);
+        if self.finish() == Finish::Usual {
+            self.layout_switch(ui, rect, 12.0);
+        }
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
@@ -1782,7 +1838,7 @@ impl App {
             let (rect, link) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{words} ›")));
             let painter = ui.painter();
-            theme::button_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(link.id.with("lit"), link.hovered(), 0.15), link.is_pointer_button_down_on());
+            theme::button_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(link.id.with("lit"), link.hovered(), theme::lasts(0.15)), link.is_pointer_button_down_on());
             // Two bars: paused.
             for side in [-2.5, 2.5] {
                 painter.rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0 + side, rect.center().y), vec2(2.5, 10.0)), 1.0, theme::WEAK());
@@ -2638,7 +2694,7 @@ impl App {
                 "checking" => { ui.weak("Recherche des nouveautés sur GitHub…"); }
                 "installing" => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        busy(ui);
                         ui.label("Téléchargement et compilation… (une à quelques minutes)");
                     });
                     ui.weak("Tu peux continuer à utiliser l'Ai-telier pendant ce temps.");
@@ -2684,6 +2740,42 @@ impl App {
         });
     }
 
+    /// How the window is dressed; with glass, how the roulette's controls sit.
+    fn finish_choice(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Style").small().color(theme::WEAK()));
+        ui.horizontal(|ui| {
+            for (id, label, finish) in theme::FINISHES {
+                let chosen = self.finish() == finish;
+                let hint = match finish {
+                    Finish::Usual => "Comme l'Ai-telier a toujours été",
+                    Finish::Glass => "Les commandes sont en verre : ce qui passe derrière se voit à travers, flou",
+                    Finish::Plain => "Ni lueur, ni ombre, ni animation : l'app travaille le moins possible",
+                };
+                if pages::chip(ui, label, chosen).on_hover_text(hint).clicked() && !chosen {
+                    self.setting("finish", id);
+                }
+            }
+        });
+        if self.finish() != Finish::Glass {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Icônes de la roulette").small().color(theme::WEAK()));
+        ui.horizontal(|ui| {
+            for (id, label) in [("free", "Comme avant"), ("bar", "Dans une barre")] {
+                let chosen = self.medals_in_bar() == (id == "bar");
+                if pages::chip(ui, label, chosen).clicked() && !chosen {
+                    self.setting("medals", id);
+                }
+            }
+            let mut over = self.wants_overlap();
+            if ui.checkbox(&mut over, "Discussion derrière les commandes").on_hover_text("Le petit bouton rond à droite des icônes fait la même chose").changed() {
+                self.setting("overlap", if over { "on" } else { "off" });
+            }
+        });
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         // While the tab is open, a login finished in a panel shows by itself.
         if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 15) {
@@ -2701,6 +2793,7 @@ impl App {
                     }
                 }
             });
+            self.finish_choice(ui);
             ui.add_space(4.0);
             ui.label(RichText::new("Couleur principale").small().color(theme::WEAK()));
             ui.horizontal_wrapped(|ui| {
@@ -2738,7 +2831,7 @@ impl App {
                     self.setting("layout", &value);
                 }
                 let mut moving = self.state["settings"]["motion"] != "off";
-                if ui.checkbox(&mut moving, "Fond animé").on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
+                if ui.add_enabled(self.finish() != Finish::Plain, egui::Checkbox::new(&mut moving, "Fond animé")).on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
                     self.setting("motion", if moving { "on" } else { "off" });
                 }
             });
@@ -2906,7 +2999,7 @@ impl App {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        block(ui, |ui| self.footer_block(ui));
+        hub(ui, |ui| self.footer_block(ui));
     }
 
     fn consumption_open(&self, ctx: &egui::Context) -> bool {
@@ -2932,7 +3025,8 @@ impl App {
             None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "▾" } else { "▴" }, egui::FontId::proportional(12.0), theme::WEAK()),
         };
         // Folded, the plan's highest figure says enough.
-        if let Some(most) = most.filter(|_| !open) {
+        let gauges = self.finish() != Finish::Usual;
+        if let Some(most) = most.filter(|_| !open && !gauges) {
             let colour = if most >= 90.0 { BAD } else if most >= 70.0 { WAIT } else { OK };
             let said = painter.text(egui::pos2(rect.right() - 28.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("Claude {most:.0} %"), egui::FontId::proportional(12.0), theme::TEXT());
             painter.circle_filled(egui::pos2(said.left() - 9.0, rect.center().y), 3.0, colour);
@@ -2949,7 +3043,18 @@ impl App {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
         }
+        if gauges {
+            let agy = self.state["agy_usage"].as_array().into_iter().flatten().filter_map(|l| l["used"].as_f64()).reduce(f64::max);
+            for (name, percent) in [("Claude", most), ("Antigravity", agy)] {
+                if let Some(percent) = percent {
+                    gauge(ui, name, percent);
+                }
+            }
+        }
         slide(ui, id, open, |ui| self.meters(ui));
+        if gauges {
+            self.nav(ui, 3..6);
+        }
         block_rule(ui);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -3042,6 +3147,11 @@ impl App {
             self.welcome(ui);
             return;
         }
+        if self.finish() != Finish::Usual {
+            // The way to look at the sessions, over them, at the right.
+            let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            self.layout_switch(ui, strip.with_max_x(strip.right() - 6.0).shrink2(vec2(0.0, 2.0)), 13.5);
+        }
         // A session asked for is shown where it can be worked in.
         self.team &= self.reveal.is_none();
         if self.team {
@@ -3114,7 +3224,7 @@ impl App {
             // It turns, slowly, and floats a little. Its straight edges show every
             // step: it is drawn far more often than the lights.
             let time = self.drift(ui.ctx());
-            if self.state["settings"]["motion"] != "off" {
+            if self.moving() {
                 Clock::of(ui.ctx()).again(ui.ctx(), LOGO_FRAME);
             }
             let wave = |every: f64| (time / every * std::f64::consts::TAU).sin() as f32;
@@ -3134,7 +3244,7 @@ impl App {
             let (folder, more) = self.works_in(*task, entry);
             let response = ui.interact(rect, egui::Id::new(("lately", at)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Reprendre : {name}, dans {folder}")));
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
             let painter = ui.painter();
             theme::button_box(painter, rect, 10.0, lit, response.is_pointer_button_down_on());
             painter.extend(if *task { Mark::of(entry) } else { Mark::Dot }.shapes(egui::pos2(rect.left() + 20.0, rect.top() + 18.0), 5.0, theme::ACCENT()));
@@ -3167,7 +3277,7 @@ impl App {
             let rect = egui::Rect::from_min_size(corner + vec2(column * (size.x + gap), line * (size.y + gap)), size);
             let response = ui.interact(rect, egui::Id::new(("welcome", at)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
             let painter = ui.painter();
             if small {
                 theme::button_box(painter, rect, 9.0, lit, response.is_pointer_button_down_on());
@@ -3321,49 +3431,19 @@ impl App {
             if let Some(steps) = steps.as_ref().filter(|_| self.shows_roulette()) {
                 self.steps_words(ui, steps);
             }
-            self.chat_switch(ui, terminal);
-            if let Some(task) = &task {
-                let ident = task["id"].as_str().unwrap_or("").to_owned();
-                ui.small(task["branch"].as_str().unwrap_or(""));
-                if ui.small_button("Changements").clicked() {
-                    self.open_changes(ui.ctx(), &ident, Whose::Task, task["title"].as_str().unwrap_or(""));
-                }
-                let tests = &task["tests"];
-                let state = tests["state"].as_str().unwrap_or("");
-                if ui.add_enabled(state != "running", egui::Button::new("Tester").small()).clicked() {
-                    if let Err(problem) = self.atelier.run_task_tests(&ident) {
-                        self.notice = problem.to_string();
-                    }
-                    self.read_state();
-                }
-                if !state.is_empty() {
-                    let summary = tests["summary"].as_str().unwrap_or("");
-                    let (text, colour) = match state {
-                        "running" => ("tests en cours…", RUN),
-                        "passed" => (if summary.is_empty() { "tests ok" } else { summary }, OK),
-                        _ => (if summary.is_empty() { "tests en échec" } else { summary }, BAD),
-                    };
-                    if ui.add(egui::Label::new(RichText::new(text).small().color(colour)).sense(Sense::click())).clicked() {
-                        let text = self.atelier.task_tests_output(&ident).unwrap_or_default();
-                        self.dialog = Dialog::Text { title: "Tests de la tâche".to_owned(), text };
-                    }
-                }
-                if ui.small_button("Pause").clicked() {
-                    self.atelier.close_terminal(&terminal.id);
-                    self.read_state();
-                    return;
-                }
-                if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
-                    let target = ident.clone();
-                    self.dialog = Dialog::Confirm {
-                        text: "Supprimer cette tâche, sa copie et sa branche ? Son travail est perdu s'il n'a pas été fusionné.".to_owned(),
-                        yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
-                    };
-                }
-            } else if ui.small_button("Fermer").clicked() {
-                self.atelier.close_terminal(&terminal.id);
-                self.read_state();
+            if self.finish() == Finish::Usual {
+                self.session_actions(ui, terminal, task.as_ref());
+                return;
             }
+            if let Some(task) = &task {
+                self.tests_state(ui, task);
+            }
+            let menu = ui.menu_button("···", |ui| {
+                ui.set_min_width(170.0);
+                self.session_actions(ui, terminal, task.as_ref());
+            });
+            menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Actions de la session"));
+            menu.response.on_hover_text("Terminal, changements, tests, pause…");
         }));
         if with_tools {
             self.tools(ui, terminal, tools_place);
@@ -3394,6 +3474,62 @@ impl App {
         if view["alive"] == false {
             ui.painter().text(rect.right_bottom() - vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "[terminal fermé]",
                               egui::FontId::proportional(12.0), Color32::GRAY);
+        }
+    }
+
+    /// What can be done with a session: one after the other in its top bar, or in its menu.
+    fn session_actions(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, task: Option<&Value>) {
+        self.chat_switch(ui, terminal);
+        if let Some(task) = task {
+            let ident = task["id"].as_str().unwrap_or("").to_owned();
+            ui.small(task["branch"].as_str().unwrap_or(""));
+            if ui.small_button("Changements").clicked() {
+                self.open_changes(ui.ctx(), &ident, Whose::Task, task["title"].as_str().unwrap_or(""));
+            }
+            let state = task["tests"]["state"].as_str().unwrap_or("");
+            if ui.add_enabled(state != "running", egui::Button::new("Tester").small()).clicked() {
+                if let Err(problem) = self.atelier.run_task_tests(&ident) {
+                    self.notice = problem.to_string();
+                }
+                self.read_state();
+            }
+            if self.finish() == Finish::Usual {
+                self.tests_state(ui, task);
+            }
+            if ui.small_button("Pause").clicked() {
+                self.atelier.close_terminal(&terminal.id);
+                self.read_state();
+                return;
+            }
+            if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
+                let target = ident.clone();
+                self.dialog = Dialog::Confirm {
+                    text: "Supprimer cette tâche, sa copie et sa branche ? Son travail est perdu s'il n'a pas été fusionné.".to_owned(),
+                    yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
+                };
+            }
+        } else if ui.small_button("Fermer").clicked() {
+            self.atelier.close_terminal(&terminal.id);
+            self.read_state();
+        }
+    }
+
+    /// How a task's tests went; a click shows what they said.
+    fn tests_state(&mut self, ui: &mut egui::Ui, task: &Value) {
+        let tests = &task["tests"];
+        let state = tests["state"].as_str().unwrap_or("");
+        if state.is_empty() {
+            return;
+        }
+        let summary = tests["summary"].as_str().unwrap_or("");
+        let (text, colour) = match state {
+            "running" => ("tests en cours…", RUN),
+            "passed" => (if summary.is_empty() { "tests ok" } else { summary }, OK),
+            _ => (if summary.is_empty() { "tests en échec" } else { summary }, BAD),
+        };
+        if ui.add(egui::Label::new(RichText::new(text).small().color(colour)).sense(Sense::click())).clicked() {
+            let text = self.atelier.task_tests_output(task["id"].as_str().unwrap_or("")).unwrap_or_default();
+            self.dialog = Dialog::Text { title: "Tests de la tâche".to_owned(), text };
         }
     }
 
@@ -3773,7 +3909,7 @@ impl App {
                     }
                     labelled(ui, "Partir de la branche", |ui| {
                         if reading.is_some() {
-                            ui.spinner();
+                            busy(ui);
                             ui.label(RichText::new("Lecture des branches…").color(theme::WEAK()));
                         } else if let Some(value) = pick(ui, "mission-branch", from, branches) {
                             *from = value;
@@ -4265,7 +4401,7 @@ impl App {
                         None => {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
-                                ui.spinner();
+                                busy(ui);
                                 ui.label(RichText::new("Lecture des changements…").color(theme::WEAK()));
                             });
                             ui.add_space(12.0);
@@ -4559,6 +4695,9 @@ impl App {
         if accent != theme::accent_id() {
             theme::set_accent(ctx, accent);
         }
+        if self.finish() != theme::finish() {
+            theme::set_finish(ctx, self.finish());
+        }
         self.keep_drafts(false);
         self.take_picture(ctx);
         self.paste_image();
@@ -4611,7 +4750,8 @@ impl App {
 
     /// The side panel folded away: a button to bring it back, and how many sessions wait.
     fn rail(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
+        let under = ui.painter().add(egui::Shape::Noop);
+        let drawn = ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             if fold_button(ui, false).clicked() {
                 self.setting("side", "open");
@@ -4621,8 +4761,16 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new(waiting.to_string()).font(theme::bold(14.0)).color(WAIT))
                     .on_hover_text(format!("{waiting} session(s) t'attendent"));
+            } else if self.finish() != Finish::Usual {
+                let open = self.atelier.terminals().len() + self.atelier.agents().len();
+                if open > 0 {
+                    ui.label(RichText::new(open.to_string()).color(theme::WEAK())).on_hover_text(format!("{open} session(s) ouverte(s)"));
+                }
             }
-        });
+        }).response.rect;
+        if theme::is_glass() {
+            ui.painter().set(under, glass::shape(drawn.expand2(vec2(2.0, 4.0)), 18.0, theme::SIDE(), 0.5, 1.0));
+        }
     }
 
     /// What went wrong, in a bubble at the bottom right until it is closed.
@@ -4635,7 +4783,7 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, BAD.gamma_multiply(0.6))).corner_radius(10)
                     .inner_margin(egui::Margin { left: 12, right: 8, top: 10, bottom: 10 })
-                    .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) })
+                    .shadow(theme::shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) }))
                     .show(ui, |ui| {
                         ui.set_max_width(380.0);
                         ui.horizontal(|ui| {
@@ -4651,10 +4799,20 @@ impl App {
             });
     }
 
+    /// Whether anything moves by itself: not with the moving background off, nor without effects.
+    fn moving(&self) -> bool {
+        self.state["settings"]["motion"] != "off" && self.finish() != Finish::Plain
+    }
+
+    /// How the player wants the window dressed.
+    fn finish(&self) -> Finish {
+        theme::finish_named(self.state["settings"]["finish"].as_str().unwrap_or(""))
+    }
+
     /// The time the lights that drift go by, asking for their next frame. It stands
     /// still with the moving background turned off; behind other windows they wait.
     fn drift(&self, ctx: &egui::Context) -> f64 {
-        if self.state["settings"]["motion"] == "off" {
+        if !self.moving() {
             return 0.0;
         }
         let clock = Clock::of(ctx);
@@ -4666,7 +4824,7 @@ impl App {
     pub fn with_opening(mut self) -> Self {
         // A probe shows one moment of it, standing still: ATELIER_PROBE_OPENING=1.4.
         let moment = std::env::var("ATELIER_PROBE_OPENING").ok().and_then(|at| at.parse().ok());
-        self.opening = if self.probe.is_some() { moment } else { (self.state["settings"]["motion"] != "off").then_some(0.0) };
+        self.opening = if self.probe.is_some() { moment } else { (self.moving()).then_some(0.0) };
         self
     }
 
@@ -4702,14 +4860,33 @@ impl App {
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.
         let open = self.state["settings"]["side"] != "closed";
-        let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SLIDE, egui::emath::easing::cubic_out);
-        let margin = (6.0 + 6.0 * shown).round() as i8;
-        let frame = egui::Frame::new().fill(theme::SIDE()).inner_margin(margin);
-        egui::Panel::left("side").exact_size(RAIL + (SIDE - RAIL) * shown).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+        let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, theme::lasts(SLIDE), egui::emath::easing::cubic_out);
+        let glass = theme::is_glass();
+        if glass {
+            // One background under it all: the side bar floats over it.
+            let window = ctx.content_rect();
+            ui.painter().rect_filled(window, 0.0, theme::DEEP());
+            theme::aurora(ui.painter(), window, self.drift(&ctx));
+        }
+        // Glass keeps a little room around it.
+        let off = if glass { 8.0 } else { 0.0 };
+        let margin = (6.0 + (6.0 + off) * shown).round() as i8;
+        let frame = egui::Frame::new().fill(if glass { Color32::TRANSPARENT } else { theme::SIDE() }).inner_margin(margin);
+        egui::Panel::left("side").exact_size(RAIL + (SIDE + off - RAIL) * shown).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
             // Dark, with a thin line of light moving down its right side.
             let place = ui.max_rect().expand(margin as f32);
-            let time = self.drift(&ctx);
-            theme::light_line(&ui.painter().with_clip_rect(place), place.with_min_x(place.right() - 1.5), time);
+            if glass {
+                if shown > 0.0 {
+                    let place = egui::Rect::from_min_max(place.min + vec2(off, off), place.max - vec2(0.0, off));
+                    // Its shadow goes on past the side bar.
+                    let mut painter = ui.painter().clone();
+                    painter.set_clip_rect(ctx.content_rect());
+                    glass::pane(&painter, place, 22.0, theme::SIDE(), 0.76);
+                }
+            } else {
+                let time = self.drift(&ctx);
+                theme::light_line(&ui.painter().with_clip_rect(place), place.with_min_x(place.right() - 1.5), time);
+            }
             if shown >= 1.0 {
                 self.side(ui);
             } else if shown <= 0.0 {
@@ -4719,18 +4896,18 @@ impl App {
         self.keys(&ctx);
         // A page scrolls down to the window's edge: its fade, where more is below, ends there too.
         let margin = if self.tab == Tab::Work { egui::Margin::same(8) } else { egui::Margin { left: 8, right: 8, top: 8, bottom: 0 } };
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(margin)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(if glass { Color32::TRANSPARENT } else { theme::PANEL() }).inner_margin(margin)).show(ui, |ui| {
             let sessions = !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty() || self.atelier.blender_pane();
-            if (self.tab != Tab::Work || !sessions) && self.state["settings"]["motion"] != "off" {
+            if !glass && (self.tab != Tab::Work || !sessions) && self.moving() {
                 let place = ui.max_rect().expand(8.0);
                 theme::aurora(ui.painter(), place, self.drift(&ctx));
             }
-            let shown = (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0);
+            let shown = if theme::is_plain() { 1.0 } else { (self.page_since.elapsed().as_secs_f32() / PAGE_FADE).min(1.0) };
             let eased = egui::emath::easing::cubic_out(shown);
             let mut rise = 0.0;
             if shown < 1.0 {
                 ui.set_opacity(0.1 + 0.9 * eased);
-                if self.state["settings"]["motion"] != "off" {
+                if self.moving() {
                     rise = PAGE_RISE * (1.0 - eased);
                 }
                 ctx.request_repaint();

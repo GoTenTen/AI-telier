@@ -15,6 +15,59 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
+/// How the window is dressed: as always, with glass under its controls, or with
+/// nothing that is only there to be pretty.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Finish {
+    Usual,
+    Glass,
+    Plain,
+}
+
+/// Their names in the settings, and for the player.
+pub const FINISHES: [(&str, &str, Finish); 3] = [("usual", "Actuel", Finish::Usual), ("glass", "Verre", Finish::Glass), ("performance", "Performance", Finish::Plain)];
+
+thread_local! {
+    /// Of the window drawn by this thread: more than colours depends on it.
+    static FINISH: std::cell::Cell<Finish> = const { std::cell::Cell::new(Finish::Usual) };
+}
+
+/// The finish a setting names; an unknown one is the usual one.
+pub fn finish_named(id: &str) -> Finish {
+    FINISHES.iter().find(|f| f.0 == id).map_or(Finish::Usual, |f| f.2)
+}
+
+pub fn finish() -> Finish {
+    FINISH.get()
+}
+
+pub fn is_plain() -> bool {
+    finish() == Finish::Plain
+}
+
+pub fn is_glass() -> bool {
+    finish() == Finish::Glass
+}
+
+/// How round a card is, from its usual radius.
+pub fn round(usual: f32) -> f32 {
+    match finish() {
+        Finish::Usual => usual,
+        Finish::Glass => usual * 1.6,
+        Finish::Plain => usual.min(8.0),
+    }
+}
+
+/// How long something takes to move, in seconds: no time at all without effects.
+pub fn lasts(seconds: f32) -> f32 {
+    if is_plain() { 0.0 } else { seconds }
+}
+
+/// A shadow, or none without effects.
+pub fn shadow(shadow: egui::Shadow) -> egui::Shadow {
+    if is_plain() { egui::Shadow::NONE } else { shadow }
+}
+
 /// `amount` of the way from a colour to another, as the eye sees them (sRGB):
 /// a little of a bright one stays a little.
 pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
@@ -299,6 +352,15 @@ fn style(style: &mut egui::Style) {
         visuals.window_shadow.color = Color32::from_black_alpha(40);
         visuals.popup_shadow.color = Color32::from_black_alpha(30);
     }
+    if is_glass() {
+        visuals.window_corner_radius = CornerRadius::same(20);
+        visuals.menu_corner_radius = CornerRadius::same(14);
+    }
+    style.animation_time = lasts(egui::Style::default().animation_time);
+    if is_plain() {
+        style.visuals.window_shadow = egui::Shadow::NONE;
+        style.visuals.popup_shadow = egui::Shadow::NONE;
+    }
 }
 
 /// A rounded box filled from `left` to `right`, the way the main buttons are.
@@ -323,6 +385,10 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
         let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         Color32::from(egui::lerp(egui::Rgba::from(left)..=egui::Rgba::from(right), t))
     };
+    if is_plain() {
+        painter.rect_filled(rect, radius, colour_at(rect.center().x));
+        return;
+    }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.center(), colour_at(rect.center().x));
     for point in &outline {
@@ -338,6 +404,10 @@ pub fn gradient_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, left
 /// A thin line of light down the side of a place: the main colour's three lights
 /// going slowly down it.
 pub fn light_line(painter: &egui::Painter, rect: egui::Rect, time: f64) {
+    if is_plain() {
+        painter.rect_filled(rect, 0.0, EDGE());
+        return;
+    }
     let turn = (time / ROUND).rem_euclid(1.0) as f32;
     let pieces = (rect.height() / 12.0).ceil().max(1.0) as u32;
     let mut mesh = egui::Mesh::default();
@@ -360,6 +430,10 @@ pub fn light_line(painter: &egui::Painter, rect: egui::Rect, time: f64) {
 /// the pointer; `spin` adds to where the lights stand (1 is once round).
 pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, time: f64, spin: f32) {
     let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if is_plain() {
+        flat_neon(painter, rect, radius, lit);
+        return;
+    }
     let strength = if is_light() { 0.24 + 0.14 * lit } else { 0.48 + 0.22 * lit };
     let glow = egui::Shadow { offset: [0, 0], blur: (9.0 + 9.0 * lit) as u8, spread: 0, color: drifting(time, 4.0).gamma_multiply(strength) };
     painter.add(glow.as_shape(rect, radius));
@@ -368,6 +442,12 @@ pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f
     gradient_box(painter, rect, radius, mix(base, drifting(time, 0.0), amount), mix(base, drifting(time, 9.0), amount));
     let turn = (time / BUTTON_ROUND).rem_euclid(1.0) as f32 + spin;
     ring(painter, rect, radius, 1.5 + 0.3 * lit, |at| lights_at(way_round(rect, at) - turn));
+}
+
+/// A main button without effects: one colour and a line round it.
+fn flat_neon(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32) {
+    let base = if is_light() { CARD() } else { DEEP() };
+    painter.rect(rect, radius, mix(base, ACCENT(), 0.22 + 0.10 * lit), Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
 }
 
 /// The three lights around a ring: where `turn` (0 to 1) of the way round falls between them.
@@ -444,6 +524,10 @@ const BUTTON_ROUND: f64 = 7.0;
 /// The edge of a box to write in: the main colour's three lights going slowly round it,
 /// or a soft rainbow when what is written goes to an agent.
 pub fn living_edge(painter: &egui::Painter, rect: egui::Rect, radius: f32, time: f64, agent: bool) {
+    if is_plain() {
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, if agent { ACCENT2() } else { HELD() }), egui::StrokeKind::Inside);
+        return;
+    }
     let turn = (time / ROUND).rem_euclid(1.0) as f32;
     ring(painter, rect, radius, 1.4, |at| {
         let share = way_round(rect, at) - turn;
@@ -467,6 +551,11 @@ pub fn rainbow(share: f32) -> Color32 {
 /// thin edge. `lit` from 0 at rest to 1 under the pointer wakes its edge and a glow.
 pub fn button_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, held: bool) {
     let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if is_plain() {
+        let base = if held { HELD() } else { mix(IDLE(), HOVER(), lit) };
+        painter.rect(rect, radius, base, Stroke::new(1.0, mix(base, ACCENT(), 0.20 + 0.40 * lit)), egui::StrokeKind::Inside);
+        return;
+    }
     if lit > 0.0 {
         let glow = egui::Shadow { offset: [0, 0], blur: (10.0 * lit) as u8, spread: 0, color: ACCENT().gamma_multiply(lit * if is_light() { 0.16 } else { 0.22 }) };
         painter.add(glow.as_shape(rect, radius));
@@ -484,6 +573,10 @@ pub fn button_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f
 pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32, edge: f32, turn: f32) {
     // On whole screen pixels: the edge falls the same on every side.
     let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    if is_plain() {
+        flat_neon(painter, rect, radius, lit);
+        return;
+    }
     if lit > 0.0 {
         let glow = egui::Shadow { offset: [0, 0], blur: (8.0 + 12.0 * lit) as u8, spread: 0,
                                   color: ACCENT().gamma_multiply(lit * if is_light() { 0.25 } else { 0.38 }) };
@@ -517,6 +610,9 @@ pub fn glow(painter: &egui::Painter, middle: egui::Pos2, radius: f32, colour: Co
 
 /// The same, wider than high: `half` is how far it goes each way.
 pub fn halo(painter: &egui::Painter, middle: egui::Pos2, half: egui::Vec2, colour: Color32, strength: f32) {
+    if is_plain() {
+        return;
+    }
     let rings = [(0.0, 1.0), (0.35, 0.62), (0.65, 0.26), (1.0, 0.0)];
     let segments = 48;
     let mut mesh = egui::Mesh::default();
@@ -543,7 +639,8 @@ pub fn halo(painter: &egui::Painter, middle: egui::Pos2, half: egui::Vec2, colou
 pub fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f64) {
     let t = time as f32;
     let size = rect.width().max(rect.height());
-    let strength = if is_light() { 0.16 } else { 0.15 };
+    // Glass needs something to show through it.
+    let strength = if is_light() { 0.16 } else { 0.15 } * if is_glass() { 2.4 } else { 1.0 };
     let lights = [
         (ACCENT(), 0.110, 0.081, 0.0, 0.62),
         (ACCENT2(), 0.068, 0.099, 2.1, 0.55),
@@ -578,6 +675,12 @@ pub fn apply(ctx: &egui::Context) {
 pub fn set_light(ctx: &egui::Context, light: bool) {
     LIGHT.store(light, Ordering::Relaxed);
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
+    ctx.all_styles_mut(style);
+}
+
+/// Takes another finish, by its name in the settings.
+pub fn set_finish(ctx: &egui::Context, finish: Finish) {
+    FINISH.set(finish);
     ctx.all_styles_mut(style);
 }
 

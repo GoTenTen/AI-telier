@@ -500,7 +500,7 @@ Paramètres.
 
 ## À faire, demandé par le joueur (pas encore commencé)
 
-- **En pause** : modes Verre et Performance, voir la section du même nom plus bas.
+- **À fusionner** : modes Verre et Performance (`claude/glass`), voir la section du même nom plus bas.
 
 1. **Ajouter Codex** (l'IA de code d'OpenAI), noté le 2026-12-17 : un
    troisième programme à côté de Claude Code et d'Antigravity. À prévoir :
@@ -635,65 +635,50 @@ Le joueur n'est pas sûr de l'aimer en vrai : il est fait pour se retirer.
 - Une liste finie s'efface au message suivant.
 - Pas encore essayé avec un vrai Claude : s'il tient bien sa liste.
 
-## Modes Verre et Performance (en pause depuis le 2026-12-24)
+## Modes Verre et Performance (2026-12-25)
 
 Demandé par le joueur : une interface « un peu Apple », un mode Liquid Glass,
-et un mode Performance qui retire tout le superflu. En pause à sa demande :
-attendre qu'il dise de reprendre.
+et un mode Performance qui retire tout le superflu. Maquette validée par lui :
+`docs/maquettes/verre.html`. Codé et testé sur la branche `claude/glass`, à
+fusionner quand il dit « merge ».
 
-**Où on en est.** Maquette faite et corrigée avec lui : `docs/maquettes/verre.html`
-(à ouvrir dans un navigateur, tous les boutons du haut marchent). Il a donné
-son accord pour coder, avec un réglage pour changer de version des icônes. Le code de l'app a
-été lu ; **aucune ligne de ces modes n'est écrite**. Branche `claude/glass`,
-partie de `claude/opus-5-6` ; elle contient cette note et la maquette.
+**Réglages** (Paramètres, Apparence) : `finish` = `usual`, `glass`, `performance` ;
+avec le verre, `medals` = `free` (icônes comme avant) ou `bar` (dans une barre),
+et `overlap` = `on`/`off` (la discussion passe derrière les commandes ; tant
+qu'il n'a rien choisi : oui avec la barre, non sinon). Le style actuel est celui
+de départ et ne change pas.
 
-**Ce qu'il a demandé.**
-- Verre sur les commandes seulement (menu, choix de la vue, ligne d'écriture,
-  icônes), pas sur les discussions : c'est la règle d'Apple.
-- Icônes des discussions, deux versions au choix dans les réglages :
-  1. comme avant, sous la carte, en arc, chacune dans une bulle de verre ;
-  2. dans une barre de verre, la discussion passant derrière.
-- Roulette : un petit bouton rond près des icônes, pour que la carte s'arrête
-  au-dessus des commandes ou passe derrière. Le choix est gardé.
-- Performance : icônes sous la carte, à l'ancienne, rien ne se chevauche, donc
-  pas ce bouton.
-- Garder le bouton qui replie le menu de gauche.
-- En bas à gauche, un bloc qui regroupe plus que la consommation (capture de
-  Noctyr) : jauges, Connexions, Modèle local, Paramètres, Terminal, Arrêter.
+**Verre** (`glass.rs`). Un `PaintCallback` copie ce qui est déjà dessiné dessous,
+puis un shader le floute, tord les bords et ajoute reflet et ombre. Si la carte
+graphique ne peut pas, `FAILED` donne un fond uni. Verre sur les commandes
+seulement : menu, choix de la vue, icônes, flèches, ligne d'écriture. Le fond
+animé est peint une fois sous toute la fenêtre (`App::draw`).
+- La carte passe derrière les commandes (`goes_under`) seulement pour un chat ;
+  jamais pour un terminal ni pendant une question, qui serait cachée.
+- Les tests n'exécutent pas les `PaintCallback` : le verre se vérifie en photo.
 
-**Dit au joueur, à tenir.** Le style actuel reste disponible. Le choix du projet,
-« Session libre » et le bouton du thème restent, même si la maquette ne les
-montre pas. Le coût du verre pour la carte graphique sera mesuré. Terminal,
-Changements, Tester, Pause et Supprimer passent dans un bouton « ··· ». Thème
-clair ensuite.
+**Performance**. Tout passe par `theme::is_plain()`, `theme::lasts()`,
+`theme::shadow()` et `App::moving()` : une animation nouvelle doit s'en servir,
+et `busy(ui)` remplace `ui.spinner()`, qui redemande une image sans arrêt.
 
-**Reste à faire.**
-1. Réglages dans `change_setting` et la carte Apparence : style (Actuel, Verre,
-   Performance), version des icônes, chevauchement.
-2. Performance : ni lueur, ni ombre, ni dégradé, ni animation ; l'app ne se
-   redessine que si quelque chose change.
-3. Verre, icônes et petit bouton, menu de gauche, choix de la vue en haut à droite.
-4. Tests, photos avec `tools/probe.py`, mesure du coût, puis cette note à jour.
+**Les deux** : Équipe/Roulette/Grille en haut à droite, Connexions, Modèle local
+et Paramètres en bas avec les jauges, actions d'une session dans « ··· ».
 
-**Pistes trouvées en lisant le code** (rien n'est essayé).
-- Vrai flou : `egui::PaintCallback` avec `eframe::egui_glow::CallbackFn`. Copier
-  ce qui est déjà dessiné sous le verre (`copy_tex_sub_image_2d`), puis un shader
-  floute, déforme les bords et ajoute le reflet. Prévoir un fond uni si le
-  shader ne se compile pas.
-- Le fond animé doit passer sous le menu : `theme::aurora` sur toute la fenêtre,
-  et ne plus peindre `DEEP`/`PANEL` par-dessus (roulette, équipe, `CentralPanel`).
-- Chevauchement seulement quand la carte montre un chat. Pas pour un terminal,
-  ni quand une question attend une réponse : elle serait cachée.
-- Dans ce cas, la molette sur les icônes ferait aussi défiler le chat : vider
-  `smooth_scroll_delta`.
-- `ui.spinner()` (« travaille… ») redemande une image sans arrêt : le remplacer
-  par un point fixe en mode Performance.
-- Mettre toutes les lectures de `settings["motion"]` derrière une seule fonction.
+**Coût mesuré** (version de test, cinq sessions, 60 images par seconde environ) :
+actuel 39 % d'un cœur et 1,7 % de la carte graphique ; verre 43 % et 4,5 % ;
+performance 5 % et 0,1 %, avec 75 images dessinées en 14 s au lieu de 800.
+
+**Pas fait** : les fenêtres et menus qui s'ouvrent ne sont pas en verre ; en
+grille, la ligne d'écriture reste comme avant ; la discussion ne passe pas sous
+le haut de sa carte.
+
+`tools/probe.py` a de quoi photographier tout cela : `FI`, `MED`, `OV`, `SIDE`, `LONG`.
 
 ## Opus 5.6 (2026-12-24)
 
 Claude Code mis à jour sur ce PC, de 2.1.353 à 2.1.358. Vérifié avec une vraie
 question : `opus` répond avec `claude-opus-5-6`, `sonnet` avec `claude-sonnet-5-6`.
 `CLAUDE_MODELS` (`atelier.rs`) affiche ces noms, sur la branche
-`claude/opus-5-6` : un commit, tests pas encore lancés, pas fusionné.
+`claude/opus-5-6` : un commit, repris dans `claude/glass`,
+où tous les tests passent. Pas fusionné.
 Fable 5.2 existe aussi ; la liste en est à `claude-fable-5-1`, pas changé.

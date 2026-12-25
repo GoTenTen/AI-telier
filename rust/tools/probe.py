@@ -6,6 +6,8 @@
 KINDS  the sessions: claude:x, mission:title (super agent), subagent:title, under:title
        (sub agent of the last super agent), antigravity; the first one is the chief
 TH     dark or light      ACC  accent colour     LAY  roulette or grid     MO  on or off
+FI     usual, glass or performance                MED  free or bar           OV  on or off
+SIDE   open or closed    LONG  the first conversation is long
 SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
@@ -21,7 +23,7 @@ fake = str(target/'examples/fake_cli.exe')
 out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
 (top/'app').mkdir()
 (top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':{'path':str(repo),'test':None}},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
-  'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3'}}))
+  'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {})}}))
 log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
 N=time.time(); D=86400
 (top/'app/free_sessions.json').write_text(json.dumps([dict({'id':f'f{i}','name':f'Session libre {i}','account':'claude','provider':'claude','created':N,'terminal':None,'worked':6+i,'conversation':'x'},**({'finished':N} if i==4 else {})) for i in range(1,5)]))
@@ -41,6 +43,7 @@ talks = [
  u("Vérifie que le lobby marche encore avec le vaisseau au centre.")+s(1,'Lancer les tests','Déplacer le départ','Vérifier')+a({'type':'tool_use','id':'r2','name':'Bash','input':{'command':'tools/test.sh'}})+a(t("214 tests réussis. Le point d'arrivée des joueurs tombe dans le vaisseau, je le déplace devant.")),
  u("Joue un son grave quand un joueur est à moins de 20 pas.")+s(3,'Trouver le son','Distance','Tester')+a(t("C'est fini. Le son monte doucement en approchant et s'arrête en s'éloignant.")),
 ]
+if 'LONG' in os.environ: talks[0] += (u('Et la suite ?')+a(t("Le **vaisseau** est posé. Chaque aile s'allume quand un joueur approche, puis le son monte doucement jusqu'au départ.\n\nJe relis les sons avant de fusionner.")))*6
 def good(log):
     for l in log.read_text(encoding='utf-8',errors='replace').splitlines():
         try: yield json.loads(l)

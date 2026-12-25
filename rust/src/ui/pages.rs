@@ -135,7 +135,7 @@ pub(super) fn chip_with(ui: &mut egui::Ui, icon: Option<char>, label: &str, chos
     let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size().x + 22.0 + lead;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
-    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.15);
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
     if chosen {
         theme::neon_box(ui.painter(), rect, 13.0, lit * 0.6, 0.85, 0.0);
     } else {
@@ -443,14 +443,14 @@ impl App {
         }
     }
 
-    /// The places of the side bar, one under the other.
-    pub(super) fn nav(&mut self, ui: &mut egui::Ui) {
+    /// Those places of the side bar, one under the other.
+    pub(super) fn nav(&mut self, ui: &mut egui::Ui, places: std::ops::Range<usize>) {
         let waiting = self.waiting.len();
         let sessions = self.state["terminals"].as_array().map_or(0, |t| t.iter().filter(|t| t["kind"] != "login").count())
             + self.state["agents"].as_array().map_or(0, |a| a.iter().filter(|a| a["status"] == "running" || a["status"] == "queued").count());
         let current = self.current_project();
         let models = self.library.models().iter().filter(|m| m["project"] == current.as_str()).count();
-        for (tab, label, glyph, heading) in PLACES {
+        for (tab, label, glyph, heading) in PLACES[places].iter().copied() {
             if heading.is_some() {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
                 ui.painter().hline(rect.x_range().shrink(10.0), rect.center().y, egui::Stroke::new(1.0, theme::EDGE()));
@@ -459,7 +459,7 @@ impl App {
             let chosen = self.tab == tab;
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
             let painter = ui.painter();
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, 0.18);
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, theme::lasts(0.18));
             if lit > 0.0 {
                 theme::gradient_box(painter, rect, 7.0, theme::ACCENT().gamma_multiply(0.30 * lit), theme::ACCENT().gamma_multiply(0.06 * lit));
                 let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 16.0 * lit));
@@ -630,9 +630,9 @@ impl App {
         let place = egui::Id::new(("project-card-place", &name));
         let was = ui.data(|d| d.get_temp::<egui::Rect>(place));
         let pointed = was.is_some_and(|rect| ui.rect_contains_pointer(rect));
-        let lit = ui.ctx().animate_bool_with_time(egui::Id::new(("project-card-lit", &name)), pointed, 0.12);
+        let lit = ui.ctx().animate_bool_with_time(egui::Id::new(("project-card-lit", &name)), pointed, theme::lasts(0.12));
         if let Some(rect) = was.filter(|_| lit > 0.0) {
-            let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * lit) as u8) };
+            let shadow = theme::shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * lit) as u8) });
             ui.painter().add(shadow.as_shape(rect.translate(vec2(0.0, -2.0 * lit)), 10.0));
         }
         // The whole card opens the project's page; its buttons keep their own click.
@@ -1018,11 +1018,11 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, format!("Modèle : {title}")));
         let picture = self.library.picture(ui.ctx(), model);
         let hovered = response.hovered();
-        let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), hovered, 0.12);
+        let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), hovered, theme::lasts(0.12));
         let rect = rect.translate(vec2(0.0, -2.0 * rise));
         let painter = ui.painter();
         if rise > 0.0 {
-            let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * rise) as u8) };
+            let shadow = theme::shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((if theme::is_light() { 45.0 } else { 110.0 } * rise) as u8) });
             painter.add(shadow.as_shape(rect, 10.0));
         }
         let fill = egui::lerp(egui::Rgba::from(theme::CARD())..=egui::Rgba::from(theme::HOVER()), rise * 0.45);
