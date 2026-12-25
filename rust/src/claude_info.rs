@@ -203,7 +203,8 @@ pub fn parse_usage(text: &str) -> Vec<Value> {
             let (name, rest) = rest.split_once(": ")?;
             let (percent, rest) = rest.split_once("% used")?;
             let percent: u32 = percent.parse().ok()?;
-            let resets = rest.trim().strip_prefix("· resets ").unwrap_or("").trim();
+            // Since 2.1.358 it also says how far the time went: "· 2h 53m of 5h · resets …".
+            let resets = rest.split(" · ").find_map(|part| part.trim_start_matches(['·', ' ']).strip_prefix("resets ")).unwrap_or("").trim();
             Some(json!({"name": limit_name(name), "percent": percent, "resets": reset_time(resets)}))
         })
         .collect()
@@ -297,6 +298,9 @@ mod tests {
                     Current week (Opus): 3% used\nnoise\nCurrent x: y% used\n";
         let limits = parse_usage(text);
         assert_eq!(limits.len(), 3);
+        let newer = parse_usage("Current session: 33% used · 2h 53m of 5h · resets Dec 25, 6:10pm (Europe/Paris)\nCurrent week (all models): 17% used · day 2 of 7 · resets Dec 30, 8pm (Europe/Paris)");
+        assert_eq!(newer[0], json!({"name": "Session", "percent": 33, "resets": "25 déc. 18:10"}));
+        assert_eq!(newer[1], json!({"name": "Semaine", "percent": 17, "resets": "30 déc. 20:00"}));
         assert_eq!(limits[0], json!({"name": "Session", "percent": 12, "resets": "31 oct. 22:30"}));
         assert_eq!(limits[1], json!({"name": "Semaine", "percent": 24, "resets": "4 nov. 20:00"}));
         assert_eq!(limits[2], json!({"name": "Semaine · Opus", "percent": 3, "resets": ""}));
