@@ -500,8 +500,6 @@ Paramètres.
 
 ## À faire, demandé par le joueur (pas encore commencé)
 
-- **À fusionner** : modes Verre et Performance (`claude/glass`), voir la section du même nom plus bas.
-
 1. **Ajouter Codex** (l'IA de code d'OpenAI), noté le 2026-12-17 : un
    troisième programme à côté de Claude Code et d'Antigravity. À prévoir :
    compte et connexion, sessions libres et tâches, outils de l'Atelier
@@ -639,8 +637,8 @@ Le joueur n'est pas sûr de l'aimer en vrai : il est fait pour se retirer.
 
 Demandé par le joueur : une interface « un peu Apple », un mode Liquid Glass,
 et un mode Performance qui retire tout le superflu. Maquette validée par lui :
-`docs/maquettes/verre.html`. Codé et testé sur la branche `claude/glass`, à
-fusionner quand il dit « merge ».
+`docs/maquettes/verre.html`. Fusionné le 2026-12-25
+(branche `claude/glass`).
 
 **Réglages** (Paramètres, Apparence) : `finish` = `usual`, `glass`, `performance` ;
 avec le verre, `medals` = `free` (icônes comme avant) ou `bar` (dans une barre),
@@ -678,8 +676,8 @@ le haut de sa carte.
 
 Paramètres, carte Claude Code, comme celui d'Antigravity : lance `claude update`
 et dit en français ce qui en sort (`claude_info::update`). Seulement au clic,
-jamais tout seul. Branche `claude/update-claude`, partie de `claude/glass`, pas
-fusionnée. Les nouveaux noms de modèles restent à écrire dans `CLAUDE_MODELS`.
+jamais tout seul. Fusionné le 2026-12-25 (branche
+`claude/update-claude`). Les nouveaux noms de modèles restent à écrire dans `CLAUDE_MODELS`.
 
 ## Opus 5.6 (2026-12-24)
 
@@ -687,5 +685,5 @@ Claude Code mis à jour sur ce PC, de 2.1.353 à 2.1.358. Vérifié avec une vra
 question : `opus` répond avec `claude-opus-5-6`, `sonnet` avec `claude-sonnet-5-6`.
 `CLAUDE_MODELS` (`atelier.rs`) affiche ces noms, sur la branche
 `claude/opus-5-6` : un commit, repris dans `claude/glass`,
-où tous les tests passent. Pas fusionné.
+fusionné le 2026-12-25.
 Fable 5.2 existe aussi ; la liste en est à `claude-fable-5-1`, pas changé.
