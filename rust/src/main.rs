@@ -97,6 +97,10 @@ fn main() -> eframe::Result {
     if probe.is_some() {
         // Tested while the player works on this PC: nothing on the screen or the taskbar.
         viewport = viewport.with_position([-6000.0, 100.0]).with_taskbar(false).with_active(false);
+        // Only on a desktop apart (tools/window_check.py): it would cover the player's screen.
+        if std::env::var_os("ATELIER_PROBE_MAXIMIZED").is_some() {
+            viewport = viewport.with_position([60.0, 60.0]).with_maximized(true);
+        }
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -110,6 +114,7 @@ fn main() -> eframe::Result {
         "Ai-telier",
         options,
         Box::new(move |creation| {
+            system::keep_taskbar_reachable();
             atelier::theme::apply(&creation.egui_ctx);
             let (ctx, me) = (creation.egui_ctx.clone(), Arc::downgrade(&atelier));
             // News from the sessions comes in bursts: one frame for the lot, a little later.

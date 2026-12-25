@@ -4615,6 +4615,43 @@ fn the_home_page_puts_what_asks_first() {
     world.atelier.shutdown();
 }
 
+/// Maximized, Windows' title bar goes; the pointer kept against the top edge brings the app's own.
+#[test]
+fn maximized_the_title_bar_goes_and_comes_back_at_the_edge() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    let sent = |window: &Harness<'_, App>| window.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>();
+    let point = |window: &mut Harness<'_, App>, y: f32| window.event(egui::Event::PointerMoved(egui::pos2(500.0, y)));
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(true);
+    window.step();
+    assert!(sent(&window).contains(&egui::ViewportCommand::Decorations(false)), "{:?}", sent(&window));
+    point(&mut window, 20.0);
+    frames(&mut window);
+    assert!(window.query_by_label("Fermer la fenêtre").is_none(), "only against the edge");
+    point(&mut window, 0.0);
+    wait_for(&mut window, "the bar", |w| w.query_by_label("Fermer la fenêtre").is_some());
+    wait_for(&mut window, "the bar in place", |w| w.get_by_label("Fermer la fenêtre").rect().top() == 0.0);
+    point(&mut window, 300.0);
+    wait_for(&mut window, "the bar gone", |w| w.query_by_label("Fermer la fenêtre").is_none());
+    point(&mut window, 0.0);
+    wait_for(&mut window, "the bar again", |w| w.query_by_label("Restaurer la fenêtre").is_some_and(|b| b.rect().top() == 0.0));
+    let place = window.get_by_label("Restaurer la fenêtre").rect().center();
+    let mut asked = Vec::new();
+    for pressed in [true, false] {
+        window.event(egui::Event::PointerMoved(place));
+        window.event(egui::Event::PointerButton { pos: place, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        window.step();
+        asked.extend(sent(&window));
+    }
+    assert!(asked.contains(&egui::ViewportCommand::Maximized(false)), "{asked:?}");
+    window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(false);
+    window.step();
+    assert!(sent(&window).contains(&egui::ViewportCommand::Decorations(true)), "{:?}", sent(&window));
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {

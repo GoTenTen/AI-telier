@@ -760,3 +760,18 @@ temps, sont écartées. **Le menu de gauche ne change pas.**
   (`row_tool_if`) mais gardent leur nom pour un lecteur d'écran. Le chemin du
   dossier se lit en survolant le nom, la branche dans les archives.
 - `ui/settings.rs` : `project_panels` est une seule ligne (Jeu Roblox, Rojo).
+
+## Agrandie, la fenêtre n'a plus de barre de titre (2026-12-25)
+
+`ui/window_bar.rs`. Agrandie, la barre de Windows part (`Decorations(false)`) ; le
+pointeur gardé tout en haut fait descendre celle de l'app (réduire, restaurer,
+fermer, double-clic ou glisser pour restaurer). En fenêtre normale, celle de Windows revient.
+
+- La barre des tâches du joueur se cache toute seule : `system::keep_taskbar_reachable`
+  pose `NonRudeHWND` sur la fenêtre, sinon Windows la prend pour un jeu en plein écran
+  et la barre des tâches ne remonte plus.
+- `main.rs` n'ouvre jamais la fenêtre sans décorations : la taille retenue rétrécirait
+  à chaque démarrage.
+- `python tools/window_check.py out.png` ouvre la vraie fenêtre agrandie sur un bureau
+  Windows à part, invisible pour le joueur ; `RESTORE=4` la restaure ensuite.
+  `ATELIER_PROBE_BAR=1` montre la barre sur la photo.

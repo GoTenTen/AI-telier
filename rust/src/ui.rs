@@ -30,6 +30,7 @@ mod progress;
 mod roulette;
 mod settings;
 mod team;
+mod window_bar;
 use pages::Library;
 use settings::tick;
 
@@ -540,6 +541,7 @@ pub struct App {
     blender_view: BlenderView,
     waiting: Vec<String>,
     probe: Option<Probe>,
+    window_bar: window_bar::WindowBar,
     /// Frames drawn since the start: a probe writes how many beside its picture.
     frames: u64,
     /// What asked for those frames, and how often: a probe writes it too.
@@ -1573,7 +1575,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
                project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
+               probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.
@@ -4907,6 +4909,7 @@ impl App {
     /// One frame of the window.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.window_bar(&ctx);
         self.bar_to = None;
         self.answer_after_menu(&ctx);
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
