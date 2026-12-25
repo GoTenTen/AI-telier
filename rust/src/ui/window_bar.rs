@@ -99,7 +99,7 @@ impl App {
             let painter = ui.painter().clone();
             painter.rect_filled(rect, 0.0, theme::PANEL());
             painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::EDGE()));
-            opening::logo(&painter, pos2(rect.left() + 18.0, rect.center().y), 14.0, 0.0, theme::TEXT());
+            opening::logo(&painter, pos2(rect.left() + 18.0, rect.center().y), 16.0, 0.0, theme::TEXT());
             painter.text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, "Ai-telier", FontId::proportional(12.5), theme::TEXT());
             if drag.double_clicked() {
                 command = Some(egui::ViewportCommand::Maximized(false));

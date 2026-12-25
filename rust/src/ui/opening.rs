@@ -56,30 +56,48 @@ impl View {
     }
 }
 
-/// The hexagon's edge, its corners rounded, all the way round.
-fn hexagon() -> Vec<Vec2> {
-    let corner = |n: i32| REACH * Vec2::angled(std::f32::consts::FRAC_PI_3 * n as f32);
+/// The outline all around a convex shape, `by` away from it: its corners become round.
+fn around(shape: &[Vec2], by: f32) -> Vec<Vec2> {
+    let turning = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
     let mut edge = Vec::new();
-    for n in 0..6 {
-        let (before, here, after) = (corner(n - 1), corner(n), corner(n + 1));
-        let (from, to) = (here + (before - here).normalized() * 0.3, here + (after - here).normalized() * 0.3);
-        for step in 0..=8 {
-            let t = step as f32 / 8.0;
-            edge.push((1.0 - t) * (1.0 - t) * from + 2.0 * t * (1.0 - t) * here + t * t * to);
+    for (at, here) in shape.iter().enumerate() {
+        let (before, after) = (shape[(at + shape.len() - 1) % shape.len()], shape[(at + 1) % shape.len()]);
+        let (come, go) = ((*here - before).normalized(), (after - *here).normalized());
+        let turn = turning(come, go).atan2(come.dot(go));
+        let steps = (turn.abs() / 0.1).ceil().max(1.0) as i32;
+        let out = if turn > 0.0 { -1.0 } else { 1.0 } * std::f32::consts::FRAC_PI_2;
+        for step in 0..=steps {
+            edge.push(*here + by * Vec2::angled(come.angle() + out + turn * step as f32 / steps as f32));
         }
     }
     edge
 }
 
+/// How round the hexagon's corners are, then those of its openings.
+const SOFT: f32 = 0.75;
+const SOFT_HOLE: f32 = 0.15;
+
+/// The hexagon's edge, all the way round.
+fn hexagon() -> Vec<Vec2> {
+    // The corners of the one inside, its sides `SOFT` nearer to the middle.
+    let reach = REACH - SOFT / (std::f32::consts::PI / 6.0).cos();
+    let inside: Vec<Vec2> = (0..6).map(|n| reach * Vec2::angled(std::f32::consts::FRAC_PI_3 * n as f32)).collect();
+    around(&inside, SOFT)
+}
+
+/// Which opening is the door: the one on the right, lit, gone through at the start.
+const DOOR: usize = 1;
+
 /// The four openings: each a bar two long, one of its corners rounded whole.
+/// They come near each other at the middle without touching.
 fn openings() -> [Vec<Vec2>; 4] {
-    let arc = |middle: Vec2, from: f32| {
-        (0..=48).map(move |step| middle + Vec2::angled((from + step as f32 / 48.0) * std::f32::consts::FRAC_PI_2))
-    };
-    let mut up = vec![vec2(-0.5, -2.5), vec2(0.5, -2.5)];
-    up.extend(arc(vec2(0.5, -1.5), 1.0));
-    let mut right = vec![vec2(0.5, -0.5), vec2(2.5, -0.5), vec2(2.5, 0.5)];
-    right.extend(arc(vec2(1.5, -0.5), 1.0));
+    let (side, end, bend) = (0.5 - SOFT_HOLE, 2.5 - SOFT_HOLE, 1.0 - SOFT_HOLE);
+    let mut inside = vec![vec2(-side, -end), vec2(side, -end)];
+    let last = std::f32::consts::PI;
+    let first = (side - 0.5).atan2((bend * bend - (side - 0.5) * (side - 0.5)).sqrt()).abs() + std::f32::consts::FRAC_PI_2;
+    inside.extend((0..=40).map(|step| vec2(0.5, -1.5) + bend * Vec2::angled(first + (last - first) * step as f32 / 40.0)));
+    let up = around(&inside, SOFT_HOLE);
+    let right = up.iter().map(|p| vec2(-p.y, -p.x)).collect::<Vec<_>>();
     // The other two face them across the middle.
     let across = |shape: &[Vec2]| shape.iter().map(|p| -*p).collect::<Vec<_>>();
     let (down, left) = (across(&up), across(&right));
@@ -157,8 +175,10 @@ pub fn draw(painter: &egui::Painter, window: Rect, seconds: f32) {
     let dark = NIGHT.gamma_multiply(1.0 - (through / 0.55).clamp(0.0, 1.0));
     let holes: Vec<Vec<Pos2>> = openings().iter().map(|hole| hole.iter().map(|p| view.place(*p)).collect()).collect();
     if dark.a() > 0 {
-        for hole in &holes {
-            painter.add(Shape::convex_polygon(hole.clone(), dark, Stroke::NONE));
+        for (at, hole) in holes.iter().enumerate() {
+            if at != DOOR {
+                painter.add(Shape::convex_polygon(hole.clone(), dark, Stroke::NONE));
+            }
         }
     }
     // The white goes into the shade as it comes near: never a flash.
@@ -166,12 +186,27 @@ pub fn draw(painter: &egui::Painter, window: Rect, seconds: f32) {
     let shade = theme::mix(Color32::from_rgb(250, 249, 247), theme::mix(NIGHT, theme::ACCENT(), 0.16), gone * gone * (3.0 - 2.0 * gone));
     let white = theme::mix(NIGHT, shade, seen);
     body(painter, &view, white);
+    // The door: it lights up while the logo backs away, then opens on the window.
+    if dark.a() > 0 {
+        let door = theme::mix(NIGHT, theme::ACCENT(), lit(seconds)).gamma_multiply(dark.a() as f32 / 255.0);
+        painter.add(Shape::convex_polygon(holes[DOOR].clone(), door, Stroke::NONE));
+    }
 }
 
-/// The logo by itself, standing at a place: its openings show what is behind it.
+/// How lit the door is, from 0 to 1: fully when the player goes to it.
+fn lit(seconds: f32) -> f32 {
+    let along = ((seconds - 0.3) / (AWAY - 0.35)).clamp(0.0, 1.0);
+    along * along * (3.0 - 2.0 * along)
+}
+
+/// The logo by itself, standing at a place: its door is lit in the player's colour, its other
+/// openings show what is behind it.
 pub fn logo(painter: &egui::Painter, centre: Pos2, size: f32, turn: f32, colour: Color32) {
     let scale = size / (2.0 * REACH);
-    body(painter, &View { centre, scale, turn, near: 0.0, start: scale }, colour);
+    let view = View { centre, scale, turn, near: 0.0, start: scale };
+    body(painter, &view, colour);
+    let door = openings()[DOOR].iter().map(|p| view.place(*p)).collect();
+    painter.add(Shape::convex_polygon(door, theme::ACCENT(), Stroke::NONE));
 }
 
 /// The hexagon without its openings, its edges smoothed.
@@ -189,7 +224,7 @@ fn body(painter: &egui::Painter, view: &View, white: Color32) {
     }
     painter.add(Shape::mesh(body));
     // A fine line on every edge smooths it.
-    let fine = (view.scale * 0.1).clamp(0.8, 1.6);
+    let fine = (view.scale * 0.1).clamp(0.5, 1.6);
     for line in std::iter::once(hexagon()).chain(openings()) {
         painter.add(Shape::closed_line(line.into_iter().map(|p| view.place(p)).collect(), Stroke::new(fine, white)));
     }
@@ -208,8 +243,8 @@ mod tests {
     fn the_white_is_the_hexagon_without_its_openings() {
         let white: f32 = slices().iter().map(|piece| area(piece)).sum();
         let holes: f32 = openings().iter().map(|hole| area(hole)).sum();
-        // A bar of two by one, less what its round corner leaves out, four times.
-        assert!((holes - 4.0 * (1.0 + std::f32::consts::FRAC_PI_4)).abs() < 0.01, "{holes}");
+        // A bar of two by one, less what its round corners leave out, four times.
+        assert!(holes < 4.0 * (1.0 + std::f32::consts::FRAC_PI_4) && holes > 6.8, "{holes}");
         assert!((white - (area(&hexagon()) - holes)).abs() < 0.02, "{white}");
     }
 
@@ -227,6 +262,23 @@ mod tests {
                 assert!(sides.iter().all(|side| *side == sides[0]), "{size:?}: {corner:?} still covered");
             }
         }
+    }
+
+    #[test]
+    fn its_openings_do_not_touch() {
+        let holes = openings();
+        for (at, one) in holes.iter().enumerate() {
+            for other in &holes[at + 1..] {
+                let gap = one.iter().flat_map(|a| other.iter().map(|b| (*a - *b).length())).fold(f32::MAX, f32::min);
+                assert!(gap > 0.05, "{gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_door_is_lit_before_it_is_gone_through() {
+        assert_eq!(lit(0.0), 0.0);
+        assert_eq!(lit(AWAY), 1.0);
     }
 
     #[test]

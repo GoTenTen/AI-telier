@@ -832,3 +832,16 @@ Maquette faite dans le chat et validée par le joueur.
   barre partait. `system::veil` la cache (DWM) jusqu'à ce qu'elle soit prête
   (`lift_veil`, 1,5 s au plus). `tools/window_check.py` dit chaque état et `veiled`.
 - Photo : `TABLE=1` avec `tools/probe.py`.
+
+## Logo à la porte bleue (2026-12-25)
+
+Trois pistes montrées dans le chat ; le joueur a choisi la C : même forme, coins
+plus doux, découpes qui ne se touchent plus, celle de droite en bleu (la porte
+qu'on traverse au lancement).
+
+- `ui/opening.rs` dessine le logo partout (page vide, barre du haut, lancement) :
+  la porte (`DOOR`) y prend la couleur choisie dans les réglages, et s'allume
+  quand le logo recule (`lit`).
+- L'icône Windows (`assets/Ai-telier.ico`) reste bleue. Elle est dessinée par
+  `python tools/icon.py [apercu.png]`, avec des mesures à part de 16 à 40 points
+  pour tomber juste sur les points de l'écran. Changer le logo : les deux fichiers.
