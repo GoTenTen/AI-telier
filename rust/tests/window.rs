@@ -4594,6 +4594,27 @@ fn the_band_over_a_chat_keeps_its_menu() {
     world.atelier.shutdown();
 }
 
+/// At home, a session that asks the player comes before the others with its question, and goes there.
+#[test]
+fn the_home_page_puts_what_asks_first() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let first = world.atelier.open_free_session("claude").unwrap();
+    let asks = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "both ready", || first.prompt_box().is_some() && asks.prompt_box().is_some());
+    click(&mut window, "Accueil");
+    *asks.last_words.lock().unwrap() = atelier::terminal::LastWords { text: "C'est fait. Je continue ?".to_owned(), question: true, for_chief: false };
+    let answer = format!("Répondre : {}", asks.spec.title);
+    wait_for(&mut window, "the question", |w| w.query_by_label(&answer).is_some());
+    let (card, other) = (window.get_by_label(&answer).rect(), window.get_by_label(&format!("Y aller : {}", first.spec.title)).rect());
+    assert!(card.bottom() <= other.top() && card.width() > other.width() * 1.5, "over the others, the whole width: {card:?} {other:?}");
+    click(&mut window, &answer);
+    frames(&mut window);
+    assert_eq!(world.atelier.config()["settings"]["page"], "work");
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {

@@ -747,50 +747,47 @@ impl App {
         let agents: Vec<Value> = self.state["agents"].as_array().into_iter().flatten().filter(|a| a["project"] == name).cloned().collect();
         let models: Vec<Value> = self.library.models().into_iter().filter(|m| m["project"] == name).collect();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 10, bottom: 16 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 20, bottom: 16 }).show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    if chip(ui, "‹  Mes projets", false).on_hover_text("Retour (Échap, Alt+←)").clicked() {
-                        self.back();
+                    let discussions = format!("{} discussion{}", tasks.len(), if tasks.len() > 1 { "s" } else { "" });
+                    let kind = if project["roblox"] == true { "Jeu Roblox" } else { category.as_str() };
+                    let mut facts = vec![kind.to_owned()];
+                    if let Some(branch) = view["branch"].as_str() {
+                        let changes = view["changes"].as_i64().unwrap_or(0);
+                        facts.push(match (branch, changes) { ("", _) => "pas sous git".to_owned(), (b, 0) => format!("{b} · propre"), (b, n) => format!("{b} · {n} modif.") });
                     }
-                    ui.add_space(8.0);
+                    facts.push(discussions);
+                    facts.retain(|fact| !fact.is_empty());
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        if back_button(ui).clicked() {
+                            self.back();
+                        }
                         let (square, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                         badge(ui.painter(), square, name);
-                        ui.add_space(4.0);
-                        let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 330.0).max(160.0), 44.0), Sense::hover());
-                        let (shown, _) = elide(ui, name, &theme::bold(22.0), rect.width());
-                        ui.painter().text(rect.left_top(), egui::Align2::LEFT_TOP, shown, theme::bold(22.0), theme::TEXT());
-                        let under = format!("{category} · {path}");
-                        let (under, _) = elide(ui, &under, &egui::FontId::proportional(12.0), rect.width());
-                        ui.painter().text(rect.left_top() + vec2(0.0, 29.0), egui::Align2::LEFT_TOP, under, egui::FontId::proportional(12.0), theme::WEAK());
+                        let (rect, title) = ui.allocate_exact_size(vec2((ui.available_width() - if active { 290.0 } else { 410.0 }).max(120.0), 44.0), Sense::hover());
+                        title.on_hover_text(path.replace('/', "\\"));
+                        let (shown, _) = elide(ui, name, &theme::bold(24.0), rect.width());
+                        ui.painter().text(rect.left_top() - vec2(0.0, 3.0), egui::Align2::LEFT_TOP, shown, theme::bold(24.0), theme::TEXT());
+                        let (under, _) = elide(ui, &facts.join(" · "), &egui::FontId::proportional(12.0), rect.width());
+                        ui.painter().text(rect.left_bottom(), egui::Align2::LEFT_BOTTOM, under, egui::FontId::proportional(12.0), theme::WEAK());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if push(ui, "Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            if sized_button(ui, Some(icon::TASK), "Nouvelle tâche ici", Look::Main, None, 36.0).clicked() {
+                                self.dialog = Dialog::NewTask { project: name.to_owned(), account: self.chosen_account(), task: String::new(), images: Vec::new() };
+                            }
+                            if sized_button(ui, None, "Dossier", Look::Plain, None, 36.0).on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
                                 open_folder(&path);
                             }
-                            if active {
-                                push_if(ui, false, "Actif", Look::Plain);
-                            } else if push(ui, "Rendre actif").clicked() {
+                            if !active && sized_button(ui, None, "Rendre actif", Look::Plain, None, 36.0).clicked() {
                                 self.setting("project", name);
-                            }
-                            if icon_button(ui, Some(icon::TASK), "Nouvelle tâche ici", Look::Main, None).clicked() {
-                                self.dialog = Dialog::NewTask { project: name.to_owned(), account: self.chosen_account(), task: String::new(), images: Vec::new() };
                             }
                         });
                     });
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                        if let Some(branch) = view["branch"].as_str() {
-                            let changes = view["changes"].as_i64().unwrap_or(0);
-                            fact(ui, &match (branch, changes) { ("", _) => "pas sous git".to_owned(), (b, 0) => format!("{b} · propre"), (b, n) => format!("{b} · {n} modif.") });
-                        }
-                        fact(ui, &format!("{} discussion{}", tasks.len(), if tasks.len() > 1 { "s" } else { "" }));
-                        fact(ui, &match models.len() { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
-                    });
-                    ui.add_space(14.0);
+                    ui.add_space(18.0);
                     self.project_panels(ui, name, &path, project["roblox"] == true);
-                    ui.add_space(6.0);
+                    ui.add_space(18.0);
                     let game = category == "Jeux" || project["roblox"] == true;
                     let shown = self.insight_tabs(ui, game);
                     if shown != insight::Shown::Discussions {
@@ -798,13 +795,31 @@ impl App {
                         return;
                     }
 
-                    section(ui, "Discussions", "Chaque tâche, super agent ou sub agent de ce projet, dans sa copie et sa branche. Un clic l'ouvre, ou la reprend si elle était fermée.");
                     if tasks.is_empty() {
                         let words = if finished.is_empty() { "Aucune discussion pour l'instant : lance une tâche ici." } else { "Aucune discussion en cours." };
                         ui.label(RichText::new(words).color(theme::WEAK()));
                     }
-                    for task in &tasks {
-                        self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]), None);
+                    let (going, paused): (Vec<&Value>, Vec<&Value>) = tasks.iter().partition(|task| task["running"] == true);
+                    let mut above = false;
+                    for (name, group) in [("En cours", &going), ("En pause", &paused)] {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        if above {
+                            ui.add_space(18.0);
+                        }
+                        above = true;
+                        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                        home::heading(ui.painter(), egui::pos2(head.left(), head.top() + 12.0), name, &group.len().to_string());
+                        // One panel for them all, under its rows.
+                        let whole = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), group.len() as f32 * GROUPED));
+                        glass::slab(ui.painter(), whole, theme::round(10.0), theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()));
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (at, task) in group.iter().enumerate() {
+                                self.discussion_row(ui, task, terminals.iter().find(|t| t["id"] == task["terminal"]), Placed::Grouped(at == 0, at + 1 == group.len()));
+                            }
+                        });
                     }
                     if !finished.is_empty() {
                         let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("finished");
@@ -812,7 +827,7 @@ impl App {
                             // The tree's trunk starts a little under the bar, without touching it.
                             let mut trunk = ui.cursor().top();
                             for task in &finished {
-                                trunk = self.discussion_row(ui, task, None, Some(trunk));
+                                trunk = self.discussion_row(ui, task, None, Placed::Filed(trunk));
                             }
                         }
                     }
@@ -855,15 +870,16 @@ impl App {
         });
     }
 
-    /// One discussion of a project, on one line: what it is, where, how far.
+    /// One discussion of a project, on one line of its group's panel: what it is, how far.
     /// Put away, it is a little smaller and to the right, a branch of the tree
     /// whose trunk comes down from `trunk`; says where the next one goes on from.
-    fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, trunk: Option<f32>) -> f32 {
+    fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, placed: Placed) -> f32 {
         let (colour, state) = task_state(task, terminal);
         let title = task["title"].as_str().unwrap_or("").to_owned();
         let kind = if task["super"] == true { "Super agent" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
+        let trunk = if let Placed::Filed(trunk) = placed { Some(trunk) } else { None };
         let filed = trunk.is_some();
-        let (indent, height, name_font, small) = if filed { (36.0, 38.0, theme::bold(12.5), 10.5) } else { (0.0, 44.0, theme::bold(14.0), 11.5) };
+        let (indent, height, name_font, small) = if filed { (36.0, 38.0, theme::bold(12.5), 10.5) } else { (0.0, GROUPED, theme::bold(14.0), 12.0) };
         let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let rect = whole.with_min_x(whole.left() + indent);
         let response = ui.interact(rect, ui.id().with(("discussion", task["id"].as_str().unwrap_or(""))), Sense::click());
@@ -878,22 +894,43 @@ impl App {
             painter.add(bend);
             painter.line_segment([egui::pos2(x + BEND, y), egui::pos2(rect.left() - 4.0, y)], line);
         }
-        glass::slab(painter, rect, 8.0, if response.contains_pointer() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()));
-        // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
-        painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
-        let left = rect.left() + 30.0;
-        // On the right its three small buttons, and what it did before them.
-        let tools = 110.0;
-        let right_room = 236.0 + tools;
-        let (shown, cut) = elide(ui, &title, &name_font, (rect.width() - 30.0 - right_room).max(80.0));
-        let painter = ui.painter();
-        painter.text(egui::pos2(left, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, shown, name_font, theme::TEXT());
-        let when = task["created"].as_f64().map(day_of).unwrap_or_default();
-        let under = format!("{kind} · {} · {when}", task["branch"].as_str().unwrap_or(""));
-        painter.text(egui::pos2(left, rect.center().y + if filed { 8.0 } else { 9.0 }), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(small), theme::WEAK());
+        let pointed = response.contains_pointer();
+        match placed {
+            Placed::Grouped(first, last) => home::panel_row(painter, rect, theme::round(10.0), (first, last), if pointed { 1.0 } else { 0.0 }),
+            Placed::Filed(_) => glass::slab(painter, rect, 8.0, if pointed { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE())),
+        }
         let commits = task["commits"].as_i64().unwrap_or(0);
-        let facts = format!("{state} · {} · {} commit{}", duration(task["worked"].as_i64().unwrap_or(0)), commits, if commits > 1 { "s" } else { "" });
-        painter.text(egui::pos2(rect.right() - tools - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(small + 0.5), theme::WEAK());
+        let counted = format!("{commits} commit{}", if commits > 1 { "s" } else { "" });
+        let when = task["used"].as_f64().or(task["created"].as_f64()).map(day_of).unwrap_or_default();
+        let worked = duration(task["worked"].as_i64().unwrap_or(0));
+        // Put away, all of it is said; in its group, only what the group does not say.
+        let (under, facts) = if filed {
+            (format!("{kind} · {} · {when}", task["branch"].as_str().unwrap_or("")), format!("{state} · {worked} · {counted}"))
+        } else {
+            let under = if commits > 0 { format!("{kind} · {counted}") } else { kind.to_owned() };
+            (under, match terminal {
+                None => when,
+                Some(t) if t["working"] == true && t["asking"] != true => worked,
+                Some(t) if t["asking"] == true || t["waiting"] == true => format!("{state} · {worked}"),
+                Some(_) => format!("ouverte · {worked}"),
+            })
+        };
+        let left = if filed {
+            // Who led it, as in the list of sessions: a chief's ring, a mission's diamond.
+            painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
+            rect.left() + 30.0
+        } else {
+            painter.circle_filled(egui::pos2(rect.left() + 20.0, rect.center().y), 4.0, colour);
+            rect.left() + 36.0
+        };
+        // At the right end what it did, and its three small buttons before, under the pointer only.
+        let tools = 110.0;
+        let facts = painter.text(egui::pos2(rect.right() - 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, facts, egui::FontId::proportional(small), theme::WEAK());
+        let tools_at = rect.right() - 16.0 - facts.width().max(112.0) - 12.0;
+        let (shown, cut) = elide(ui, &title, &name_font, (tools_at - tools - left).max(80.0));
+        let painter = ui.painter();
+        painter.text(egui::pos2(left, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, shown, name_font, theme::TEXT());
+        painter.text(egui::pos2(left, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(small), theme::WEAK());
         if cut {
             whole_on_rest(&response, &title);
         }
@@ -901,20 +938,22 @@ impl App {
             self.open_task(task);
         }
         let ident = task["id"].as_str().unwrap_or("").to_owned();
-        let place = |from_right: f32| egui::Rect::from_center_size(egui::pos2(rect.right() - from_right, rect.center().y), vec2(30.0, 30.0));
+        let place = |from_right: f32| egui::Rect::from_center_size(egui::pos2(tools_at - from_right, rect.center().y), vec2(30.0, 30.0));
         let finished = !task["finished"].is_null();
         let (picture, plain, verb, hint) = if finished { (icon::UNDO, "↺", "Remettre en cours", "Remettre en cours") }
             else { (icon::CHECK, "✔", "Terminer", "Terminée : la ranger, sans rien effacer") };
-        if row_tool(ui, (&ident, picture), place(92.0), plain, &format!("{verb} : {title}"), OK).on_hover_text(hint).clicked() {
+        if row_tool_if(ui, pointed, (&ident, picture), place(83.0), plain, &format!("{verb} : {title}"), OK).on_hover_text(hint).clicked() {
             self.finish_task(task, !finished);
         }
-        if row_tool(ui, (&ident, icon::RENAME), place(58.0), "✏", &format!("Renommer : {title}"), theme::TEXT()).on_hover_text("Renommer").clicked() {
+        if row_tool_if(ui, pointed, (&ident, icon::RENAME), place(49.0), "✏", &format!("Renommer : {title}"), theme::TEXT()).on_hover_text("Renommer").clicked() {
             self.dialog = Dialog::RenameTask { ident: ident.clone(), name: title.clone() };
         }
-        if row_tool(ui, (&ident, icon::DELETE), place(24.0), "🗑", &format!("Supprimer : {title}"), BAD).on_hover_text("Supprimer").clicked() {
+        if row_tool_if(ui, pointed, (&ident, icon::DELETE), place(15.0), "🗑", &format!("Supprimer : {title}"), BAD).on_hover_text("Supprimer").clicked() {
             self.dialog = Dialog::DeleteTask { unsaved: self.atelier.unsaved_files(&ident), ident, title, commits, branch: false };
         }
-        ui.add_space(6.0);
+        if filed {
+            ui.add_space(6.0);
+        }
         rect.center().y - BEND
     }
 
@@ -1099,6 +1138,29 @@ impl App {
     }
 }
 
+/// How tall a discussion is in its group.
+const GROUPED: f32 = 52.0;
+
+/// Where a discussion is drawn: in its group's panel, first or last of it, or as a
+/// branch of the finished ones' tree, whose trunk comes down from there.
+#[derive(Clone, Copy)]
+enum Placed {
+    Grouped(bool, bool),
+    Filed(f32),
+}
+
+/// The round button that goes back to the projects.
+fn back_button(ui: &mut egui::Ui) -> egui::Response {
+    // As tall as the badge beside it, to stand in the middle of the line.
+    let (place, response) = ui.allocate_exact_size(vec2(28.0, 44.0), Sense::click());
+    let rect = egui::Rect::from_center_size(place.center(), vec2(28.0, 28.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "‹  Mes projets"));
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+    theme::button_box(ui.painter(), rect, theme::pill(rect, 8.0), lit, response.is_pointer_button_down_on());
+    ui.painter().text(rect.center() - vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, "‹", egui::FontId::proportional(16.0), theme::TEXT());
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mes projets (Échap, Alt+←)")
+}
+
 /// The bar of a project's finished discussions, as wide as theirs: a click
 /// anywhere on it unfolds or folds them. Says whether they show.
 fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) -> bool {
@@ -1113,14 +1175,12 @@ fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) 
     }
     let painter = ui.painter();
     let ink = if response.hovered() { theme::TEXT() } else { theme::WEAK() };
-    glass::slab(painter, rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::new(1.0, theme::EDGE()));
-    painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, "Archives", theme::bold(14.0), ink);
-    painter.text(egui::pos2(rect.right() - 46.0, rect.center().y), egui::Align2::RIGHT_CENTER, words, egui::FontId::proportional(12.0), ink);
-    let arrow = egui::pos2(rect.right() - 24.0, rect.center().y);
-    match theme::icon_font(12.0) {
+    let arrow = egui::pos2(rect.left() + 20.0, rect.center().y);
+    match theme::icon_font(10.0) {
         Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, font, ink),
-        None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "⏶" } else { "⏷" }, egui::FontId::proportional(14.0), ink),
+        None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "⏶" } else { "⏷" }, egui::FontId::proportional(13.0), ink),
     };
+    painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("Archives · {words}"), egui::FontId::proportional(12.0), ink);
     response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.add_space(6.0);
     open
@@ -1128,8 +1188,16 @@ fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) 
 
 /// A small picture to click at a set place of a row: grey, in its own colour under the pointer.
 pub(super) fn row_tool(ui: &mut egui::Ui, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
+    row_tool_if(ui, true, id, place, plain, label, lit)
+}
+
+/// The same, drawn only when `seen` or gone to with the keyboard.
+fn row_tool_if(ui: &mut egui::Ui, seen: bool, id: (&str, char), place: egui::Rect, plain: &str, label: &str, lit: egui::Color32) -> egui::Response {
     let response = ui.interact(place, ui.id().with(("row tool", id)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if !seen && !response.has_focus() {
+        return response;
+    }
     let painter = ui.painter();
     let ink = if response.hovered() { lit } else { theme::WEAK() };
     if response.hovered() {

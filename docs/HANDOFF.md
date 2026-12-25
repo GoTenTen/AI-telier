@@ -5,8 +5,7 @@ Claude Code). Mis à jour le 2026-12-20.
 
 ## À lire en premier (nouvelle discussion)
 
-**Où on en est.** Tout ce qui est fini est dans `main`. **Prochaine chose à
-faire : l'accueil et la page Projet** (section « À faire, demandé par le joueur »).
+**Où on en est.** Tout ce qui est fini est dans `main`, et rien n'est en cours.
 Derniers ajouts : vue Équipe, super agents qui lancent leurs sub agents, trois
 points jaunes et cartouche qui s'avance pour répondre (les trois dernières
 sections de ce fichier). À faire ensuite, quand le joueur le demande : Codex.
@@ -501,22 +500,6 @@ Paramètres.
 
 ## À faire, demandé par le joueur (pas encore commencé)
 
-**Accueil et page Projet, choisis sur maquette le 2026-12-25, à faire à la reprise.**
-Maquette : `docs/maquettes/accueil-projet.html`, à suivre à la lettre. Le joueur a
-gardé **seulement ces deux écrans** ; la Grille, Apparence et les tailles de texte
-communes, montrées en même temps, ne sont pas retenues. **Ne pas toucher au menu de
-gauche** : seule la partie droite change.
-1. *Accueil* : sous les quatre boutons, « En cours » et son nombre. La session qui
-   attend une réponse passe en premier, en orange, sur toute la largeur, avec sa
-   question et « Répondre ». Les autres : cartes sur deux colonnes (logo, titre,
-   étape et durée, « 5 sur 7 », trait d'avancement). Puis « En pause » : un seul
-   panneau, une ligne fine par session, « Reprendre » à droite.
-2. *Projet* : retour, icône, nom et détails sur une ligne, « Dossier » et « Nouvelle
-   tâche ici » à droite. Jeu Roblox et serveur Rojo sur une seule ligne. Onglets en
-   simple texte, celui choisi rempli. Discussions en deux panneaux, « En cours » et
-   « En pause » ; valider, renommer et supprimer n'apparaissent qu'au survol ;
-   « Archives » en petite ligne dessous.
-
 1. **Ajouter Codex** (l'IA de code d'OpenAI), noté le 2026-12-17 : un
    troisième programme à côté de Claude Code et d'Antigravity. À prévoir :
    compte et connexion, sessions libres et tâches, outils de l'Atelier
@@ -759,3 +742,21 @@ partout ». Branche `claude/glass-everywhere`.
 - **À trouver** : le joueur voit parfois le contour d'une fenêtre, un dixième de
   seconde. Les programmes que l'app lance n'ouvrent pas de fenêtre (vérifié dans
   le code) ; cause inconnue.
+
+## Accueil et page Projet regroupés (2026-12-25)
+
+Maquette `docs/maquettes/accueil-projet.html`. Le joueur n'a gardé que ces deux
+écrans : la Grille, Apparence et les tailles de texte communes, proposées en même
+temps, sont écartées. **Le menu de gauche ne change pas.**
+
+- `ui/home.rs` : ce qui attend une réponse d'abord (`asking_card`, avec la question
+  tirée du dernier message par `question_in`, ou du menu de Claude Code), puis « En
+  cours » en cartes avec le trait d'avancement, puis « En pause » en lignes fines
+  (les trois dernières, le nombre total est dit). L'état vient de `App::members`,
+  comme la vue Équipe : les deux disent toujours la même chose.
+- `ui/pages.rs` : `project_page` a sa tête sur une ligne ; les discussions sont en
+  deux panneaux (`Placed::Grouped`), les archives gardent leur arbre
+  (`Placed::Filed`). Terminer, renommer et supprimer ne se dessinent qu'au survol
+  (`row_tool_if`) mais gardent leur nom pour un lecteur d'écran. Le chemin du
+  dossier se lit en survolant le nom, la branche dans les archives.
+- `ui/settings.rs` : `project_panels` est une seule ligne (Jeu Roblox, Rojo).

@@ -659,49 +659,64 @@ impl App {
         }
     }
 
-    /// A project's kind, and its Rojo server when it is a Roblox game: on its page.
+    /// A project's kind, and its Rojo server when it is a Roblox game, on one line of its page.
     pub(super) fn project_panels(&mut self, ui: &mut egui::Ui, name: &str, path: &str, roblox: bool) {
-        in_columns(ui, 1 + roblox as usize, |ui, at| panel(ui, |ui| {
-            if at == 0 {
-                title(ui, "Type de projet", "");
-                let mut game = roblox;
-                if switch(ui, &mut game, "C'est un jeu Roblox", "Fait apparaître Rojo et Studio").changed() {
-                    if let Err(problem) = self.atelier.set_project_roblox(name, game) {
-                        self.notice = problem.to_string();
-                    }
-                    self.project_views_read = None;
-                    self.rojo_read = None;
-                    self.read_state();
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+        glass::slab(ui.painter(), rect, theme::round(10.0), theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(16.0, 0.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            // The whole of its words and its knob turn it.
+            let words = ui.painter().layout_no_wrap("Jeu Roblox".to_owned(), egui::FontId::proportional(14.0), theme::TEXT());
+            let (place, response) = ui.allocate_exact_size(vec2(words.size().x + 48.0, 32.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, roblox, "C'est un jeu Roblox"));
+            let along = ui.ctx().animate_bool_with_time(response.id.with("on"), roblox, theme::lasts(0.16));
+            ui.painter().galley(egui::pos2(place.left(), place.center().y - words.size().y / 2.0), words, theme::TEXT());
+            knob(ui.painter(), egui::Rect::from_center_size(egui::pos2(place.right() - 18.0, place.center().y), vec2(36.0, 20.0)), along, true);
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Fait apparaître Rojo et Studio").clicked() {
+                if let Err(problem) = self.atelier.set_project_roblox(name, !roblox) {
+                    self.notice = problem.to_string();
                 }
+                self.project_views_read = None;
+                self.rojo_read = None;
+                self.read_state();
+            }
+            if !roblox {
                 return;
             }
-            title(ui, "Serveur Rojo", "");
+            let (rule, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
+            ui.painter().vline(rule.center().x, rule.y_range(), egui::Stroke::new(1.0, theme::HELD()));
             let rojo = self.rojo_of(ui.ctx(), name);
+            rojo_light(ui, &rojo);
+            ui.label(RichText::new("Serveur Rojo").size(14.0).color(theme::TEXT()));
             let ready = std::path::Path::new(path).join("default.project.json").is_file();
-            let words = match &rojo {
-                Rojo::Off if !ready => "Il manque le fichier default.project.json dans le dossier : Rojo en a besoin pour démarrer.".to_owned(),
-                Rojo::Off => "Arrêté. Studio ne reçoit pas les fichiers du projet.".to_owned(),
-                Rojo::On => "En marche. Dans Studio : Plugins, Rojo, puis Connect.".to_owned(),
-                Rojo::Elsewhere(other) => elsewhere(other),
+            let (words, more) = match &rojo {
+                Rojo::Off if !ready => ("arrêté, il manque default.project.json".to_owned(), "Rojo a besoin du fichier default.project.json dans le dossier du projet pour démarrer.".to_owned()),
+                Rojo::Off => ("arrêté".to_owned(), "Studio ne reçoit pas les fichiers du projet.".to_owned()),
+                Rojo::On => ("en marche".to_owned(), "Dans Studio : Plugins, Rojo, puis Connect.".to_owned()),
+                Rojo::Elsewhere(other) => (elsewhere(other), String::new()),
             };
-            under(ui, &words);
-            ui.horizontal(|ui| {
-                rojo_light(ui, &rojo);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match rojo {
                     Rojo::Off => {
-                        if icon_button(ui, Some(icon::PLAY), "Lancer Rojo", Look::Main, None).clicked() {
+                        if sized_button(ui, Some(icon::PLAY), "Lancer Rojo", Look::Main, None, 30.0).clicked() {
                             self.turn_rojo(ui.ctx(), name, true);
                         }
                     }
                     Rojo::On => {
-                        if icon_button(ui, Some(icon::STOP), "Arrêter Rojo", Look::Danger, None).clicked() {
+                        if sized_button(ui, Some(icon::STOP), "Arrêter Rojo", Look::Danger, None, 30.0).clicked() {
                             self.turn_rojo(ui.ctx(), name, false);
                         }
                     }
-                    Rojo::Elsewhere(_) => { ui.weak("Déjà en marche"); }
+                    Rojo::Elsewhere(_) => {}
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let label = ui.add(egui::Label::new(RichText::new(words).size(12.5).color(theme::WEAK())).truncate());
+                    if !more.is_empty() {
+                        label.on_hover_text(more);
+                    }
+                });
             });
-        }));
+        });
     }
 
     /// Rojo under the project's name, in the side bar: one click starts or stops it.

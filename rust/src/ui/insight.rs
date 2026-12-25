@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::pages::{chip, chip_with, day_of, fact, open_folder, section};
+use super::pages::{chip, day_of, fact, open_folder, section};
 use super::*;
 use crate::insights::{ART_KINDS, local_date};
 
@@ -32,20 +32,6 @@ impl Shown {
             Shown::Metrics => "Métriques",
             Shown::Map => "Carte du code",
             Shown::Art(kind) => ART_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, l)| *l).unwrap_or(""),
-        }
-    }
-
-    fn icon(self) -> char {
-        match self {
-            Shown::Discussions => icon::CHAT,
-            Shown::Checks => icon::CHECK,
-            Shown::Commits => icon::HISTORY,
-            Shown::Docs => icon::DOCUMENT,
-            Shown::Metrics => icon::CHART,
-            Shown::Map => icon::NETWORK,
-            Shown::Art("animations") => icon::VIDEO,
-            Shown::Art("ecrans") => icon::SCREEN,
-            Shown::Art(_) => icon::PICTURE,
         }
     }
 
@@ -542,6 +528,24 @@ pub(super) fn markdown(ui: &mut egui::Ui, text: &str) {
     }
 }
 
+/// A tab: its word alone, on a soft light when it is the one shown.
+fn tab_word(ui: &mut egui::Ui, tab: Shown, chosen: bool) -> egui::Response {
+    let word = if tab == Shown::Checks { "Tests" } else { tab.label() };
+    let font = if chosen { theme::bold(14.0) } else { egui::FontId::proportional(14.0) };
+    let width = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), theme::TEXT()).size().x + 28.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, tab.label()));
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+    if chosen {
+        ui.painter().rect_filled(rect, theme::pill(rect, 8.0), theme::ACCENT().gamma_multiply(0.32));
+    } else if lit > 0.0 {
+        ui.painter().rect_filled(rect, theme::pill(rect, 8.0), theme::HOVER().gamma_multiply(0.6 * lit));
+    }
+    let ink = if chosen { theme::STRONG() } else { theme::mix(theme::mix(theme::WEAK(), theme::TEXT(), 0.6), theme::TEXT(), lit) };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, word, font, ink);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl App {
     /// The tabs' row of a project's page. The tab shown, kept if this project has it.
     pub(super) fn insight_tabs(&mut self, ui: &mut egui::Ui, game: bool) -> Shown {
@@ -550,14 +554,14 @@ impl App {
             self.insights.shown = Shown::Discussions;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for tab in &tabs {
                 // A thin line between what every project has and a game's own.
                 if game && *tab == Shown::Map {
-                    let (rule, _) = ui.allocate_exact_size(vec2(9.0, 26.0), Sense::hover());
-                    ui.painter().vline(rule.center().x, rule.y_range().shrink(4.0), egui::Stroke::new(1.0, theme::EDGE()));
+                    let (rule, _) = ui.allocate_exact_size(vec2(17.0, 32.0), Sense::hover());
+                    ui.painter().vline(rule.center().x, rule.y_range().shrink(6.0), egui::Stroke::new(1.0, theme::HELD()));
                 }
-                if chip_with(ui, Some(tab.icon()), tab.label(), self.insights.shown == *tab).clicked() {
+                if tab_word(ui, *tab, self.insights.shown == *tab).clicked() {
                     self.insights.shown = *tab;
                 }
             }
