@@ -27,15 +27,82 @@ const BREATH: f64 = 1.8;
 /// How small the tick is inside the ring.
 const INSIDE: f32 = 0.62;
 
-/// The sign shown at a place, and the one it comes from.
-#[derive(Clone, Copy)]
+/// The sign shown at a place, on its way from one to another. A change on the way does not
+/// wait: back to the one it left, the move goes backwards; to a third, it goes on from what
+/// is drawn just then (`held`).
+#[derive(Clone)]
 struct Shown {
     from: Sign,
     to: Sign,
+    held: Option<Arc<Drawn>>,
     since: f64,
+    /// Going back, from how far along the move, in seconds.
+    back: Option<f32>,
     /// Since when its ring turns, on the clock of what moves, and where it was when it stopped.
     turns: f64,
     turned: f32,
+}
+
+impl Shown {
+    fn at_rest(sign: Sign, now: f64) -> Self {
+        Self { from: sign, to: sign, held: None, since: now, back: None, turns: 0.0, turned: 0.0 }
+    }
+
+    /// The sign it goes to.
+    fn goal(&self) -> Sign {
+        if self.back.is_some() { self.from } else { self.to }
+    }
+
+    /// How far along its move, in seconds.
+    fn along(&self, now: f64) -> f32 {
+        let gone = (now - self.since) as f32;
+        self.back.map_or(gone, |from| from - gone)
+    }
+
+    fn moves(&self, now: f64) -> bool {
+        let along = self.along(now);
+        (self.from != self.to || self.held.is_some()) && along < theme::lasts(length(self.from, self.to)) && (self.back.is_none() || along > 0.0)
+    }
+
+    /// Where its ring is: it stands still while it becomes something else than a tick.
+    fn ring(&self, time: f64) -> f32 {
+        let stops = self.from == Sign::Works && self.to != Sign::Done && self.held.is_none();
+        if stops { self.turned } else { turned(time - self.turns) }
+    }
+
+    fn drawn(&self, now: f64, time: f64) -> Drawn {
+        Drawn::becoming(self.from, self.to, self.held.as_deref(), self.along(now), self.ring(time))
+    }
+
+    /// Goes to `sign` from now on; `time` is the clock of what turns.
+    fn go(self, sign: Sign, now: f64, time: f64) -> Self {
+        if !self.moves(now) {
+            let goal = self.goal();
+            let mut rest = Self { turns: self.turns, ..Self::at_rest(goal, now) };
+            if self.back.is_some() && goal == Sign::Works && self.to != Sign::Done {
+                // Its ring goes on from where it stopped.
+                rest.turns = time - self.turned as f64 * TURN;
+            }
+            if sign == goal {
+                return rest;
+            }
+            // A ring that is born starts from the top, a little later; one that stops, from where it is.
+            let turns = if sign == Sign::Works { time + 0.3 } else { rest.turns };
+            return Self { to: sign, turned: turned(time - rest.turns), turns, ..rest };
+        }
+        if sign == self.goal() {
+            return self;
+        }
+        let along = self.along(now);
+        if self.held.is_none() && sign == self.from {
+            return Self { back: Some(along), since: now, ..self };
+        }
+        if self.back.is_some() && sign == self.to {
+            return Self { back: None, since: now - along as f64, ..self };
+        }
+        let turns = if sign == Sign::Works { time + 0.3 } else { self.turns };
+        Self { held: Some(Arc::new(self.drawn(now, time))), from: self.goal(), to: sign, since: now, back: None, turns, turned: 0.0 }
+    }
 }
 
 /// `value` between two moments, from 0 to 1, soft at both ends.
@@ -117,21 +184,20 @@ const TRIANGLE: [Point; 4] = [(8.0, 1.8), (14.5, 13.8), (1.5, 13.8), (8.0, 1.8)]
 
 /// What a sign is made of, the same parts for all: its line in two halves, clockwise from the
 /// top, the bar of an error, and three dots with their radius.
+#[derive(Clone)]
 struct Parts {
     halves: [Vec<Point>; 2],
     /// Whether the two halves make one outline, closed.
     closed: bool,
     bar: [Point; 2],
+    /// How thick the bar is, of the usual.
+    barred: f32,
     dots: [(Point, f32); 3],
     width: f32,
 }
 
 impl Parts {
     fn of(sign: Sign, turned: f32) -> Self {
-        let halves = |line: &[Point]| {
-            let all = spread(line, 2 * HALF - 1);
-            [all[..HALF].to_vec(), all[HALF - 1..].to_vec()]
-        };
         let middle = (8.0, 8.0);
         // The bar waits, without length, where the dots are.
         let one = |place: Point, radius: f32| ([place; 2], [(place, radius); 3]);
@@ -144,12 +210,115 @@ impl Parts {
             Sign::Paused => {
                 let halves = [spread(&[(10.5, 4.0), (10.5, 12.0)], HALF), spread(&[(5.5, 12.0), (5.5, 4.0)], HALF)];
                 let (bar, dots) = one(middle, 0.0);
-                return Self { halves, closed: false, bar, dots, width: 1.0 };
+                return Self { halves, closed: false, bar, barred: 0.0, dots, width: 1.0 };
             }
             // Its outline is hidden under the edge of the dot.
             Sign::Ready => (arc(1.0, 0.0, 3.1), true, one(middle, 4.0), 1.0),
         };
-        Self { halves: halves(&line), closed, bar, dots, width }
+        Self { halves: halves(&line), closed, bar, barred: if sign == Sign::Failed { 1.0 } else { 0.0 }, dots, width }
+    }
+
+    /// A line and a dot in the middle: a ring, or a tick.
+    fn simple(line: &[Point], dot: f32, width: f32) -> Self {
+        Self { halves: halves(line), closed: false, bar: [(8.0, 8.0); 2], barred: 0.0, dots: [((8.0, 8.0), dot); 3], width }
+    }
+}
+
+fn halves(line: &[Point]) -> [Vec<Point>; 2] {
+    let all = spread(line, 2 * HALF - 1);
+    [all[..HALF].to_vec(), all[HALF - 1..].to_vec()]
+}
+
+/// The tick from a part of its length to another, `scale` its size around the middle; from its
+/// long end, as the other lines go.
+fn tick(start: f32, end: f32, scale: f32) -> Vec<Point> {
+    let (a, b, c) = ((2.5, 8.5), (6.2, 12.2), (13.5, 4.2));
+    // Where it bends, along its length.
+    const BEND: f32 = 0.326;
+    let on = |t: f32| if t < BEND { mixed(a, b, t / BEND) } else { mixed(b, c, (t - BEND) / (1.0 - BEND)) };
+    let mut points = vec![on(end)];
+    if start < BEND && end > BEND {
+        points.push(b);
+    }
+    points.push(on(start));
+    points.into_iter().map(|(x, y)| (8.0 + (x - 8.0) * scale, 8.0 + (y - 8.0) * scale)).collect()
+}
+
+/// One moment of a sign that becomes another: all that is drawn, so that it can go
+/// anywhere else from there.
+#[derive(Clone)]
+struct Drawn {
+    parts: Parts,
+    colour: Color32,
+    /// A ring besides, where it has turned to, its colour and how strong it is.
+    ring: Option<(f32, Color32, f32)>,
+    /// How far to the side.
+    shake: f32,
+}
+
+impl Drawn {
+    /// `now` seconds after `from`, or what was `held`, began to become `to`.
+    fn becoming(from: Sign, to: Sign, held: Option<&Drawn>, now: f32, turned: f32) -> Self {
+        let (old, new) = (held.map_or(from.ink(), |held| held.colour), to.ink());
+        match (from, to) {
+            (Sign::Works, Sign::Done) if held.is_none() => {
+                // The ring closes, turning green; the tick draws itself in it, then takes its place.
+                let closed = between(now, 0.0, 0.38);
+                let colour = theme::mix(old, new, closed);
+                let share = OPEN + (1.0 - OPEN) * closed;
+                if now < 0.4 {
+                    return Self { parts: Parts::simple(&arc(share, turned, 6.0), 2.0 * (1.0 - between(now, 0.0, 0.32)), 1.0), colour, ring: None, shake: 0.0 };
+                }
+                let grown = between(now, 0.76, 1.1);
+                let scale = INSIDE + (1.0 - INSIDE) * grown;
+                Self { parts: Parts::simple(&tick(0.0, between(now, 0.36, 0.76).max(0.02), scale), 0.0, scale), colour: new, ring: Some((turned, new, 1.0 - grown)), shake: 0.0 }
+            }
+            (Sign::Done, Sign::Works) if held.is_none() => {
+                // The tick goes back into its ring and slips away by its end; a dot is born
+                // there, and the ring opens, blue again, already turning.
+                let small = between(now, 0.0, 0.32);
+                let colour = theme::mix(old, new, between(now, 0.5, 0.9));
+                let dot = if now > 0.48 { 2.0 * springing(now, 0.48, 0.9) } else { 0.0 };
+                let gone = between(now, 0.28, 0.6);
+                if gone < 0.98 {
+                    let scale = 1.0 - (1.0 - INSIDE) * small;
+                    return Self { parts: Parts::simple(&tick(gone, 1.0, scale), dot, scale), colour, ring: Some((turned, colour, small)), shake: 0.0 };
+                }
+                Self { parts: Parts::simple(&arc(1.0 - (1.0 - OPEN) * between(now, 0.6, 1.15), turned, 6.0), dot, 1.0), colour, ring: None, shake: 0.0 }
+            }
+            _ => {
+                // A ring that stops goes back to the top on the way, by the shorter side.
+                let ended = if from == Sign::Works { turned + (turned.round() - turned) * between(now, 0.0, MORPH * 0.7) } else { turned };
+                let (a, b) = (held.map_or_else(|| Parts::of(from, ended), |held| held.parts.clone()), Parts::of(to, turned));
+                // A line that opens or closes goes one end first; an outline stays whole.
+                let late = if a.closed && b.closed { 0.0 } else { 0.16 };
+                let along = |at: usize| {
+                    let start = late * at as f32 / (2 * HALF) as f32;
+                    springing(now, start, start + MORPH - late)
+                };
+                let halves = [0, 1].map(|half| a.halves[half].iter().zip(&b.halves[half]).enumerate().map(|(at, (old, new))| mixed(*old, *new, along(half * (HALF - 1) + at))).collect());
+                let all = springing(now, 0.0, MORPH);
+                let (sooner, later) = (between(now, 0.0, 0.3), between(now, 0.05, 0.3));
+                let dots = [0, 1, 2].map(|at| {
+                    let (old, new) = (a.dots[at], b.dots[at]);
+                    // One that goes away does so first.
+                    let sized = if new.1 == 0.0 { between(now, 0.0, 0.22) } else { all };
+                    (mixed(old.0, new.0, all), old.1 + (new.1 - old.1) * sized)
+                });
+                let parts = Parts {
+                    halves, dots,
+                    closed: a.closed && b.closed,
+                    bar: [0, 1].map(|end| mixed(a.bar[end], b.bar[end], all)),
+                    barred: a.barred + (b.barred - a.barred) * if b.barred > 0.0 { sooner } else { later },
+                    width: a.width + (b.width - a.width) * between(now, 0.0, MORPH),
+                };
+                // An error says no.
+                let no = if to == Sign::Failed { let t = ((now - 0.45) / 0.4).clamp(0.0, 1.0); 0.9 * (1.0 - t) * (t * 3.0 * std::f32::consts::PI).sin() } else { 0.0 };
+                let left = 1.0 - between(now, 0.0, 0.25);
+                let ring = held.and_then(|held| held.ring).map(|(turned, colour, strength)| (turned, colour, strength * left)).filter(|ring| ring.2 > 0.01);
+                Self { parts, colour: theme::mix(old, new, between(now, 0.08, 0.42)), ring, shake: no + held.map_or(0.0, |held| held.shake * left) }
+            }
+        }
     }
 }
 
@@ -229,26 +398,6 @@ impl Pen<'_> {
         self.line(&arc(share, turned, 6.0), colour, 1.0);
     }
 
-    /// The tick, drawn from a part of its length to another.
-    fn tick(&self, start: f32, end: f32, scale: f32, colour: Color32) {
-        if end - start < 0.02 {
-            return;
-        }
-        let (a, b, c) = ((2.5, 8.5), (6.2, 12.2), (13.5, 4.2));
-        // Where it bends, along its length.
-        const BEND: f32 = 0.326;
-        let on = |t: f32| {
-            let mix = |p: (f32, f32), q: (f32, f32), t: f32| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
-            if t < BEND { mix(a, b, t / BEND) } else { mix(b, c, (t - BEND) / (1.0 - BEND)) }
-        };
-        let mut points = vec![on(start)];
-        if start < BEND && end > BEND {
-            points.push(b);
-        }
-        points.push(on(end));
-        self.placed(points.iter().map(|(x, y)| self.at(*x, *y, scale)).collect(), self.stroke(colour, scale));
-    }
-
     /// A sign at rest; `time` makes it breathe, 0 with nothing moving.
     fn sign(&self, sign: Sign, turned: f32, time: f64) {
         let scale = 1.0;
@@ -267,7 +416,7 @@ impl Pen<'_> {
                 self.ring(OPEN, turned, ink, 1.0);
                 self.dot(8.0, 8.0, 2.0 * scale, ink);
             }
-            Sign::Done => self.tick(0.0, 1.0, scale, ink),
+            Sign::Done => self.line(&tick(0.0, 1.0, 1.0), ink, 1.0),
             Sign::Failed => {
                 let points = TRIANGLE[..3].iter().map(|(x, y)| self.at(*x, *y, scale)).collect();
                 self.painter.add(Shape::closed_line(points, self.stroke(ink, 0.94 * scale)));
@@ -282,65 +431,20 @@ impl Pen<'_> {
         }
     }
 
-    /// `now` seconds after a sign began to become another.
-    fn becoming(&self, from: Sign, to: Sign, now: f32, turned: f32) {
-        let (old, new) = (from.ink(), to.ink());
-        match (from, to) {
-            (Sign::Works, Sign::Done) => {
-                // The ring closes, turning green; the tick draws itself in it, then takes its place.
-                let closed = between(now, 0.0, 0.38);
-                let colour = theme::mix(old, new, closed);
-                let grown = between(now, 0.72, 1.1);
-                self.ring(OPEN + (1.0 - OPEN) * closed, turned, colour, 1.0 - grown);
-                self.dot(8.0, 8.0, 2.0 * (1.0 - between(now, 0.0, 0.32)), colour);
-                self.tick(0.0, between(now, 0.34, 0.72), INSIDE + (1.0 - INSIDE) * grown, new);
-            }
-            (Sign::Done, Sign::Works) => {
-                // The tick goes back into its ring and slips away by its end; a dot is born
-                // there, and the ring opens, blue again, already turning.
-                let small = between(now, 0.0, 0.32);
-                let blue = between(now, 0.5, 0.9);
-                let colour = theme::mix(old, new, blue);
-                self.tick(between(now, 0.28, 0.6), 1.0, 1.0 - (1.0 - INSIDE) * small, old);
-                self.ring(1.0 - (1.0 - OPEN) * between(now, 0.6, 1.15), turned, colour, small);
-                if now > 0.48 {
-                    self.dot(8.0, 8.0, 2.0 * springing(now, 0.48, 0.9), colour);
-                }
-            }
-            _ => {
-                // A ring that stops goes back to the top on the way, by the shorter side.
-                let ended = if from == Sign::Works { turned + (turned.round() - turned) * between(now, 0.0, MORPH * 0.7) } else { turned };
-                let (a, b) = (Parts::of(from, ended), Parts::of(to, turned));
-                let colour = theme::mix(old, new, between(now, 0.08, 0.42));
-                let width = a.width + (b.width - a.width) * between(now, 0.0, MORPH);
-                // A line that opens or closes goes one end first; an outline stays whole.
-                let late = if a.closed && b.closed { 0.0 } else { 0.16 };
-                let along = |at: usize| {
-                    let start = late * at as f32 / (2 * HALF) as f32;
-                    springing(now, start, start + MORPH - late)
-                };
-                // An error says no.
-                let shake = if to == Sign::Failed { let t = ((now - 0.45) / 0.4).clamp(0.0, 1.0); 0.9 * (1.0 - t) * (t * 3.0 * std::f32::consts::TAU / 2.0).sin() } else { 0.0 };
-                let pen = Pen { centre: self.centre + vec2(shake * self.unit, 0.0), ..*self };
-                for (half, (old, new)) in a.halves.iter().zip(&b.halves).enumerate() {
-                    let points: Vec<Point> = old.iter().zip(new).enumerate().map(|(at, (old, new))| mixed(*old, *new, along(half * (HALF - 1) + at))).collect();
-                    pen.line(&points, colour, width);
-                }
-                let along = springing(now, 0.0, MORPH);
-                if a.bar[0] != a.bar[1] || b.bar[0] != b.bar[1] {
-                    let there = if b.bar[0] != b.bar[1] { between(now, 0.0, 0.3) } else { 1.0 - between(now, 0.05, 0.3) };
-                    let bar = [0, 1].map(|end| mixed(a.bar[end], b.bar[end], along));
-                    if there > 0.02 {
-                        pen.line(&bar, colour, there);
-                    }
-                }
-                for (old, new) in a.dots.iter().zip(&b.dots) {
-                    let (x, y) = mixed(old.0, new.0, along);
-                    // One that goes away does so first.
-                    let sized = if new.1 == 0.0 { between(now, 0.0, 0.22) } else { along };
-                    pen.dot(x, y, old.1 + (new.1 - old.1) * sized, colour);
-                }
-            }
+    fn moment(&self, drawn: &Drawn) {
+        let pen = Pen { centre: self.centre + vec2(drawn.shake * self.unit, 0.0), ..*self };
+        let parts = &drawn.parts;
+        if let Some((turned, colour, strength)) = drawn.ring {
+            pen.ring(1.0, turned, colour, strength);
+        }
+        for half in &parts.halves {
+            pen.line(half, drawn.colour, parts.width);
+        }
+        if parts.barred > 0.02 {
+            pen.line(&parts.bar, drawn.colour, parts.barred);
+        }
+        for ((x, y), radius) in parts.dots {
+            pen.dot(x, y, radius, drawn.colour);
         }
     }
 }
@@ -357,31 +461,22 @@ impl App {
         let time = self.progress_time(ctx, matches!(sign, Sign::Works | Sign::Asks));
         let now = ctx.input(|i| i.time);
         let id = who.with("sign");
-        let mut shown = ctx.data(|d| d.get_temp::<Shown>(id)).unwrap_or(Shown { from: sign, to: sign, since: now, turns: 0.0, turned: 0.0 });
-        let mut lasts = theme::lasts(length(shown.from, shown.to));
-        // One move after the other: a change on the way waits for its end.
-        if shown.to != sign && (shown.from == shown.to || (now - shown.since) as f32 >= lasts) {
-            // A ring that is born starts from the top, a little later; one that stops, from where it is.
-            shown = Shown { from: shown.to, to: sign, since: now, turns: if sign == Sign::Works { time + 0.3 } else { shown.turns }, turned: turned(time - shown.turns) };
-            lasts = theme::lasts(length(shown.from, shown.to));
-        }
-        let mut gone = (now - shown.since) as f32;
+        let mut shown = ctx.data(|d| d.get_temp::<Shown>(id)).unwrap_or_else(|| Shown::at_rest(sign, now)).go(sign, now, time);
         // A probe shows one moment of a change: ATELIER_PROBE_SIGN="done,works,0.4".
         if self.probe.is_some() && let Ok(told) = std::env::var("ATELIER_PROBE_SIGN") {
             let named = |name: &str| [Sign::Asks, Sign::Works, Sign::Done, Sign::Failed, Sign::Paused, Sign::Ready].into_iter().find(|s| format!("{s:?}").eq_ignore_ascii_case(name));
             if let [from, to, at] = told.split(',').collect::<Vec<_>>()[..] && let (Some(from), Some(to), Ok(at)) = (named(from), named(to), at.parse()) {
-                (shown.from, shown.to, gone, lasts) = (from, to, at, length(from, to));
+                let at: f64 = at;
+                shown = Shown { to, since: now - at, ..Shown::at_rest(from, now) };
             }
         }
         let pen = Pen { painter: ui.painter(), centre: pos2(centre.x, centre.y), unit: side / 16.0, alpha: 1.0 };
-        if shown.from != shown.to && gone < lasts {
-            // Into a tick it goes on turning while it closes.
-            let stops = shown.from == Sign::Works && shown.to != Sign::Done;
-            pen.becoming(shown.from, shown.to, gone, if stops { shown.turned } else { turned(time - shown.turns) });
+        if shown.moves(now) {
+            pen.moment(&shown.drawn(now, time));
             ctx.request_repaint();
         } else {
-            shown.from = shown.to;
-            pen.sign(shown.to, turned(time - shown.turns), time);
+            shown = shown.go(sign, now, time);
+            pen.sign(shown.goal(), shown.ring(time), time);
         }
         ctx.data_mut(|d| d.insert_temp(id, shown));
     }
@@ -405,7 +500,7 @@ impl App {
                 match moment {
                     0 => pen.sign(from, 0.3, 0.0),
                     7 => pen.sign(to, 0.1, 0.0),
-                    _ => pen.becoming(from, to, length(from, to) * moment as f32 / 7.0, if from == Sign::Works { 0.3 } else { 0.1 }),
+                    _ => pen.moment(&Drawn::becoming(from, to, None, length(from, to) * moment as f32 / 7.0, if from == Sign::Works { 0.3 } else { 0.1 })),
                 }
             }
         }
@@ -415,6 +510,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far the furthest point goes from one moment to another.
+    fn gap(a: &Drawn, b: &Drawn) -> f32 {
+        let far = |p: &Point, q: &Point| (p.0 - q.0).hypot(p.1 - q.1);
+        let lines = a.parts.halves.iter().flatten().zip(b.parts.halves.iter().flatten()).map(|(p, q)| far(p, q));
+        let dots = a.parts.dots.iter().zip(&b.parts.dots).map(|(p, q)| (p.1 - q.1).abs());
+        lines.chain(dots).fold((a.shake - b.shake).abs(), f32::max)
+    }
+
+    #[test]
+    fn a_change_on_the_way_goes_on_from_what_is_drawn() {
+        let all = [Sign::Asks, Sign::Works, Sign::Done, Sign::Failed, Sign::Paused, Sign::Ready];
+        for from in all {
+            for to in all.into_iter().filter(|to| *to != from) {
+                for then in all.into_iter().filter(|then| *then != to) {
+                    for at in [0.1, 0.25, 0.41, 0.55] {
+                        let start = Shown { turns: 0.0, ..Shown::at_rest(from, 10.0) }.go(to, 10.0, 10.0);
+                        let now = 10.0 + at;
+                        let turned = start.clone().go(then, now, now);
+                        assert_eq!(turned.goal(), then);
+                        let jump = gap(&start.drawn(now, now), &turned.drawn(now + 0.001, now + 0.001));
+                        assert!(jump < 0.2, "{from:?} to {to:?}, then {then:?} at {at}: {jump}");
+                        // And it gets there.
+                        let end = turned.go(then, now + 3.0, now + 3.0);
+                        assert!(!end.moves(now + 3.0) && end.goal() == then && end.held.is_none());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_change_starts_and_ends_on_the_signs_themselves() {

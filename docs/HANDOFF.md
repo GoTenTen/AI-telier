@@ -740,8 +740,8 @@ partout ». Branche `claude/glass-everywhere`.
   le logo qui flotte, pas le verre) ; carte graphique 12 à 14 % contre 8 %.
   Page d'un projet : 17 à 19 % d'un cœur, 3 % de carte graphique.
 - **À trouver** : le joueur voit parfois le contour d'une fenêtre, un dixième de
-  seconde. Les programmes que l'app lance n'ouvrent pas de fenêtre (vérifié dans
-  le code) ; cause inconnue.
+  seconde. Voir « Animations interruptibles » : une cause trouvée dans l'app, à
+  confirmer par lui.
 
 ## Accueil et page Projet regroupés (2026-12-25)
 
@@ -796,3 +796,21 @@ veut qu'on s'inspire d'Apple seulement**, pas des autres guides (Fluent, Carbon�
   `keep_text_size` agrandit toute l'app (`set_zoom_factor`), menu compris, et s'arrête où
   elle ne tiendrait plus (`SMALLEST`). La place de la fenêtre est retenue sans l'agrandissement.
   Dans une photo : `TEXT=140 python tools/probe.py out.png`.
+
+## Animations interruptibles, champs centrés, bulles éclair (2026-12-25)
+
+- `ui/sign.rs` : un signe qui change en route n'attend plus. Retour au signe
+  quitté : l'animation repart en arrière ; vers un troisième : elle part de ce qui
+  est dessiné (`Shown::held`, un `Drawn`). Test : toutes les suites de trois signes.
+- `theme::spring` : un ressort sans rebond, pour le menu replié et la carte sous la
+  barre. `animate_bool_with_time_and_easing` saute quand on change d'avis en route
+  si sa courbe n'est pas symétrique (`cubic_out`) : prendre `spring` à la place.
+- Toute zone de saisie passe par `theme::field` (une ligne) ou `theme::text_area`.
+- `in_columns` : un texte dans `ui.horizontal` doit être en `.wrap()`, sinon il
+  élargit son panneau sous le voisin (la mise à jour de l'app le faisait).
+- Bulles éclair : egui ouvre aussitôt la bulle du bouton suivant pendant 0,2 s après
+  une première (`tooltip_grace_time`), d'où de petites fenêtres qui clignotent
+  quand la souris passe. Mis à 0. Vérifié aussi, sur un bureau à part : `agy -p
+  /usage`, `agy update`, `claude auth status` et `nvidia-smi` n'ouvrent aucune
+  fenêtre. Pas vérifié : les sessions Claude avec ses MCP et ses hooks à lui.
+- Photo : `ATELIER_PROBE_OPEN=updating` montre la mise à jour en cours.
