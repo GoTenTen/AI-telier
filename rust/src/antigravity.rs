@@ -77,7 +77,12 @@ pub fn update(agy: &str) -> Result<String, String> {
     if !Path::new(agy).is_file() {
         return Err("Antigravity n'est pas installé.".to_owned());
     }
-    let done = quiet(agy).arg("update").stdin(Stdio::null()).output().map_err(|error| error.to_string())?;
+    run_update(agy)
+}
+
+/// Has a program bring itself up to date, without a window: the last thing it said.
+pub fn run_update(program: &str) -> Result<String, String> {
+    let done = quiet(program).arg("update").stdin(Stdio::null()).output().map_err(|error| error.to_string())?;
     let said = update_answer(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr));
     if done.status.success() { Ok(said) } else { Err(if said.is_empty() { format!("code {}", done.status.code().unwrap_or(-1)) } else { said }) }
 }

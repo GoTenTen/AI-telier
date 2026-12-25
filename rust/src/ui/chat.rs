@@ -23,6 +23,8 @@ const FOLD_CHARS: usize = 600;
 
 /// One session's chat, kept between frames.
 pub(super) struct Chat {
+    /// It waits for an answer of the player, seen the last time it was drawn.
+    pub(super) asks: bool,
     /// Read in the background: a long conversation takes a moment the first time.
     follower: Arc<Mutex<Follower>>,
     reading: Arc<AtomicBool>,
@@ -172,7 +174,7 @@ fn append_marked(job: &mut LayoutJob, text: &str, format: &TextFormat) {
 
 impl Default for Chat {
     fn default() -> Self {
-        Chat { follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
+        Chat { asks: false, follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
                shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false,
                lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None, find: None, known: None, arrived: HashMap::new() }
     }
@@ -222,6 +224,15 @@ impl Chat {
     }
 }
 
+/// It works on an answer.
+fn works(ui: &mut egui::Ui, terminal: &Terminal) {
+    ui.horizontal(|ui| {
+        busy(ui);
+        ui.weak(format!("{} travaille…", who(terminal)));
+    });
+    ui.add_space(4.0);
+}
+
 pub(super) type Chats = HashMap<String, Chat>;
 
 impl App {
@@ -267,6 +278,8 @@ impl App {
             ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         }
         let inner = rect.shrink2(vec2(14.0, 10.0));
+        // Under the roulette's controls, the conversation goes on to the card's end.
+        let covered = self.covered(&terminal.id);
         // The bottom part (menu, "working", the box to write in) as tall as it was
         // last time; the conversation takes the rest.
         let reserve = self.chats.get(&terminal.id).map_or(56.0, |chat| chat.bottom).clamp(if self.bar_to.is_some() { 0.0 } else { 40.0 }, inner.height() * 0.7);
@@ -278,12 +291,8 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| self.find_line(ui, terminal));
         }
         let used = ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
-            if view["working"] == true && menu.is_none() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.weak(format!("{} travaille…", who(terminal)));
-                });
-                ui.add_space(4.0);
+            if view["working"] == true && menu.is_none() && covered == 0.0 {
+                works(ui, terminal);
             }
             if let Some(menu) = &menu {
                 choices(ui, terminal, menu);
@@ -313,6 +322,7 @@ impl App {
             }
         }).response.rect.height();
         let chat = self.chats.entry(terminal.id.clone()).or_default();
+        chat.asks = menu.is_some() || elsewhere;
         if (chat.bottom - used).abs() > 0.5 {
             chat.bottom = used;
             ui.ctx().request_repaint();
@@ -320,9 +330,15 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
             egui::ScrollArea::vertical().id_salt(("chat", &terminal.id)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 self.conversation(ui, terminal);
+                if covered > 0.0 {
+                    if view["working"] == true {
+                        works(ui, terminal);
+                    }
+                    ui.add_space((covered - 10.0).max(0.0));
+                }
             });
         });
-        self.voice_bubble(ui, terminal, above);
+        self.voice_bubble(ui, terminal, above.with_max_y(above.bottom() - covered));
         if alive && view["working"] == true {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(READ_EVERY));
         }
@@ -429,6 +445,7 @@ impl App {
     }
 
     fn conversation(&mut self, ui: &mut egui::Ui, terminal: &Terminal) {
+        let moving = self.moving();
         let Some(chat) = self.chats.get_mut(&terminal.id) else { return };
         let items = chat.items.lock().unwrap().clone();
         if items.is_empty() {
@@ -439,7 +456,7 @@ impl App {
         let width = ui.available_width();
         let now = ui.input(|i| i.time);
         let before = chat.known.replace(items.len());
-        if let Some(before) = before && items.len() > before && items.len() - before <= COMES_MOST && Clock::of(ui.ctx()).front && self.state["settings"]["motion"] != "off" {
+        if let Some(before) = before && items.len() > before && items.len() - before <= COMES_MOST && Clock::of(ui.ctx()).front && moving {
             chat.arrived.extend((before..items.len()).map(|at| (at, now + (at - before) as f64 * COMES_APART)));
         } else if before.is_some_and(|before| items.len() < before) {
             chat.arrived.clear();

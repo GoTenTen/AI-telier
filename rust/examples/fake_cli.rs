@@ -43,6 +43,11 @@ fn main() {
                 let mut file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{log}.updates")).unwrap();
                 writeln!(file, "{}", std::env::var("AGY_CLI_DISABLE_AUTO_UPDATE").unwrap_or_default()).unwrap();
             }
+            // Asked as Claude Code: what a test wants it to say.
+            if let Some(said) = std::env::var("FAKE_CLI_LOG").ok().and_then(|log| std::fs::read_to_string(format!("{log}.claude-update")).ok()) {
+                println!("{said}");
+                return;
+            }
             println!("\u{27f3} Checking for updates... (current version 1.5.3)\n\x1b[32m\u{2713} You are already on the latest version.\x1b[0m");
             return;
         }

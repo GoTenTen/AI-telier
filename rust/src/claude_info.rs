@@ -227,9 +227,38 @@ pub fn usage(claude: &str, folder: &Path) -> Option<Vec<Value>> {
     (!limits.is_empty()).then_some(limits)
 }
 
+/// Brings Claude Code up to date, without a window: Ok with what came of it, or why not.
+pub fn update(claude: &str) -> Result<String, String> {
+    if !std::path::Path::new(claude).is_file() {
+        return Err("Claude Code n'est pas installé.".to_owned());
+    }
+    crate::antigravity::run_update(claude).map(|said| update_words(&said))
+}
+
+/// What `claude update` answers, for the player; as it is when it is not known.
+fn update_words(said: &str) -> String {
+    let version = said.split(|c: char| !c.is_ascii_digit() && c != '.').map(|word| word.trim_matches('.'))
+        .rfind(|word| word.split('.').count() == 3);
+    let lower = said.to_lowercase();
+    match version {
+        Some(version) if lower.contains("up to date") => format!("Claude Code est déjà à jour ({version})."),
+        Some(version) if lower.contains("updated") => format!("Claude Code est passé en {version}. Une session déjà ouverte garde l'ancienne version jusqu'à sa réouverture."),
+        _ => said.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_update_of_claude_code_says() {
+        assert_eq!(update_words("Claude Code is up to date (2.1.358)"), "Claude Code est déjà à jour (2.1.358).");
+        assert!(update_words("Successfully updated from 2.1.353 to version 2.1.358").starts_with("Claude Code est passé en 2.1.358."));
+        assert_eq!(update_words("Something else 2.1.358"), "Something else 2.1.358");
+        assert_eq!(update_words(""), "");
+        assert!(update("C:/nowhere/claude.exe").is_err());
+    }
 
     #[test]
     fn model_names() {

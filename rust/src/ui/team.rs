@@ -5,7 +5,7 @@ use egui::epaint::CubicBezierShape;
 use egui::{FontId, Pos2, Rect, Stroke, pos2};
 
 use super::progress::progress_line;
-use super::roulette::{Face, Life, Open, living_state, logo};
+use super::roulette::{Face, Life, Open, ground, living_state, logo};
 use super::*;
 
 const CARD: egui::Vec2 = vec2(212.0, 130.0);
@@ -231,7 +231,7 @@ impl App {
         let (team, apart): (Vec<(usize, Member)>, Vec<(usize, Member)>) = self.members(ui.ctx(), open).into_iter().enumerate().partition(|(_, m)| !m.role.is_empty());
         let leaders: Vec<Option<usize>> = team.iter().map(|(_, m)| m.leader.and_then(|leader| team.iter().position(|(at, _)| *at == leader))).collect();
         let whole = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(whole.expand(8.0), 0.0, theme::DEEP());
+        ground(ui, whole);
         let mut opened = None;
         self.forward_along(ui.ctx());
         // To see it in a probe's picture, by its place: ATELIER_PROBE_FORWARD=1.
@@ -342,7 +342,7 @@ impl App {
     /// for it, and back up once when one has finished.
     fn ties(&mut self, ui: &egui::Ui, team: &[(usize, Member)], leaders: &[Option<usize>], cards: &[Rect]) -> Vec<Light> {
         let time = self.drift(ui.ctx());
-        let moving = self.state["settings"]["motion"] != "off";
+        let moving = self.moving();
         let breath = if moving { 0.5 - 0.5 * (time / WAIT_BREATH * std::f64::consts::TAU).cos() as f32 } else { 0.6 };
         let mut lights: Vec<Light> = Vec::new();
         for (at, leader) in leaders.iter().enumerate() {
@@ -394,8 +394,8 @@ impl App {
             }
         }
         let edge = if face.asking { WAIT } else if member.finished { OK.gamma_multiply(0.55) } else { theme::HELD() };
-        painter.rect(card, 11.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge), egui::StrokeKind::Inside);
-        living_state(painter, card, 11.0, face.life, self.drift(ui.ctx()));
+        painter.rect(card, theme::round(11.0), if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge), egui::StrokeKind::Inside);
+        living_state(painter, card, theme::round(11.0), face.life, self.drift(ui.ctx()));
         let (left, right, top) = (card.left() + 13.0, card.right() - 13.0, card.top());
         let small = || FontId::proportional(11.5);
         let write = |at: Pos2, text: &str, font: FontId, colour: Color32, room: f32| {

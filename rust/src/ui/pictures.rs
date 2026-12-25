@@ -89,7 +89,7 @@ impl App {
         let Some(chat) = self.chats.get_mut(&terminal.id) else { return };
         if chat.sending.load(Ordering::SeqCst) {
             ui.horizontal(|ui| {
-                ui.spinner();
+                busy(ui);
                 ui.weak("Envoi de l'image…");
             });
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));

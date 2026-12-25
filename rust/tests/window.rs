@@ -794,6 +794,31 @@ fn antigravity_updates_from_its_account_card() {
 }
 
 #[test]
+fn claude_code_updates_from_its_account_card() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let (atelier, mut window) = listening_window(&world, Arc::new(Mutex::new(Vec::new())));
+    let answer = format!("{}.claude-update", world.cli_log.display());
+    fs::write(&answer, "Current version: 2.1.353\nChecking for updates to latest version…\nSuccessfully updated from 2.1.353 to version 2.1.358").unwrap();
+    frames(&mut window);
+    assert!(atelier.claude_update_state().is_null(), "never by itself");
+    click(&mut window, "Paramètres");
+    for (says, shows) in [("", "Claude Code est passé en 2.1.358."), ("Claude Code is up to date (2.1.358)", "Claude Code est déjà à jour (2.1.358).")] {
+        if !says.is_empty() {
+            fs::write(&answer, says).unwrap();
+        }
+        window.get_by_label("Mettre à jour Claude Code").scroll_to_me();
+        settle(&mut window, "Mettre à jour Claude Code");
+        click(&mut window, "Mettre à jour Claude Code");
+        wait_for(&mut window, shows, |w| w.query_by_label_contains(shows).is_some());
+    }
+    let updates = fs::read_to_string(format!("{}.updates", world.cli_log.display())).unwrap();
+    assert_eq!(updates.lines().count(), 2, "one update for one click");
+    assert!(atelier.agy_update_state().is_null(), "Antigravity's is another");
+    atelier.shutdown();
+}
+
+#[test]
 fn the_button_plays_the_sounds_in_order() {
     use atelier::sounds::{ORDER, Sound};
     let _guard = one_at_a_time();
@@ -805,6 +830,7 @@ fn the_button_plays_the_sounds_in_order() {
     for sound in ORDER {
         assert!(window.query_by_label_contains(sound.name()).is_some(), "{}", sound.name());
     }
+    window.get_by_label("Écouter les sons").scroll_to_me();
     settle(&mut window, "Écouter les sons");
     click(&mut window, "Écouter les sons");
     wait_until(&mut window, "them all", || heard.lock().unwrap().len() == 4);
@@ -1625,6 +1651,8 @@ fn the_small_i_tells_what_a_card_is_for() {
     let said = "le calcul se fait chez Google";
     click(&mut window, "Paramètres");
     assert!(window.query_by_label_contains(said).is_none(), "folded at first");
+    window.get_by_label("À quoi sert : Super agents").scroll_to_me();
+    settle(&mut window, "À quoi sert : Super agents");
     click(&mut window, "À quoi sert : Super agents");
     assert!(window.query_by_label_contains(said).is_some(), "unfolded under the title");
     assert!(window.query_by_label_contains("Gratuits, sur ta carte graphique").is_none(), "only this card's");
@@ -4358,4 +4386,92 @@ fn the_consumption_slides_open_and_shut() {
     }
     assert!((top(&window) - folded).abs() < 1.0, "back where it was");
     assert!(window.query_by_label_contains("Processeur").is_none(), "nothing left of it");
+}
+
+/// The three finishes are chosen in the settings. Dressed otherwise than usual, the ways to
+/// look at the sessions are over them and what is done with one is in its menu; with glass,
+/// a discussion goes under the roulette's controls or stops above them, from a button.
+#[test]
+fn the_window_is_dressed_in_glass_or_without_effects() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    for (key, value) in [("finish", "gold"), ("medals", "square"), ("overlap", "")] {
+        assert!(atelier.change_setting(key, value).is_err(), "{key} {value}");
+    }
+    let mut window = world.window();
+    let session = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    window.state_mut().show_terminal(&session.id);
+    turned(&mut window);
+    let (over, above) = ("Laisser la discussion passer derrière les commandes", "Arrêter la discussion au-dessus des commandes");
+    assert!(window.query_by_label("Actions de la session").is_none() && window.query_by_label(over).is_none(), "nothing new in the usual one");
+    assert!(window.query_by_label("Voir le terminal").is_some());
+
+    for (label, finish) in [("Verre", "glass"), ("Performance", "performance"), ("Actuel", "usual"), ("Verre", "glass")] {
+        click(&mut window, "Paramètres");
+        click(&mut window, label);
+        frames(&mut window);
+        assert_eq!(atelier.config()["settings"]["finish"], finish);
+        assert_eq!(window.query_by_label("Dans une barre").is_some(), finish == "glass", "the icons' choice is for glass");
+        window.state_mut().show_terminal(&session.id);
+        turned(&mut window);
+        for view in ["Équipe", "Grille", "Roulette"] {
+            click(&mut window, &format!("Affichage : {view}"));
+            frames(&mut window);
+        }
+        window.state_mut().show_terminal(&session.id);
+        turned(&mut window);
+        assert_eq!(window.query_by_label("Voir le terminal").is_some(), finish == "usual");
+        assert_eq!(window.query_by_label("Actions de la session").is_some(), finish != "usual");
+        assert_eq!(window.query_by_label(over).is_some(), finish == "glass");
+        assert!(window.query_by_label("Message à Claude").is_some(), "{finish}: still written to");
+    }
+
+    // The card's end, against the line to write in.
+    let end = |w: &Harness<'_, App>| w.state().pane_places()[0].1.bottom();
+    let line = |w: &Harness<'_, App>| w.get_by_label("Message à Claude").rect().top();
+    assert!(end(&window) < line(&window), "above the controls, as it always was");
+    click(&mut window, over);
+    turned(&mut window);
+    assert_eq!(atelier.config()["settings"]["overlap"], "on");
+    assert!(end(&window) > line(&window), "under them");
+    let field = window.get_by_label("Message à Claude");
+    field.focus();
+    field.type_text("par-dessus");
+    window.key_press(egui::Key::Enter);
+    frames(&mut window);
+    wait_until(&mut window, "what is written over it", || session.screen_text().contains("par-dessus"));
+    // The terminal itself is never covered.
+    click(&mut window, "Actions de la session");
+    click(&mut window, "Voir le terminal");
+    turned(&mut window);
+    assert!(end(&window) < window.get_by_label_contains("Aller à ").rect().top(), "a terminal stays above");
+    click(&mut window, "Actions de la session");
+    click(&mut window, "Voir le chat");
+    turned(&mut window);
+    assert!(end(&window) > line(&window));
+    // Nor is a question: its card comes back above them until it is answered.
+    atelier.send_text(&session, "show-menu");
+    wait_until(&mut window, "its question", || session.view()["asking"] == true);
+    turned(&mut window);
+    assert!(end(&window) < window.get_by_label_contains("Aller à ").rect().top(), "a question is not behind the controls");
+    session.write(b"\r".to_vec()); // the fake closes its menu at the next line
+    wait_until(&mut window, "answered", || session.view()["asking"] != true);
+    turned(&mut window);
+    assert!(end(&window) > line(&window), "under them again");
+    click(&mut window, above);
+    turned(&mut window);
+    assert_eq!(atelier.config()["settings"]["overlap"], "off");
+    assert!(end(&window) < line(&window), "and back above");
+
+    // The bar of icons goes with it, until the player says otherwise.
+    atelier.change_setting("medals", "bar").unwrap();
+    frames(&mut window);
+    turned(&mut window);
+    assert!(window.query_all_by_label_contains("Aller à ").count() == 1 && window.query_by_label(over).is_some());
+    atelier.shutdown();
 }

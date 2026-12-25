@@ -45,7 +45,7 @@ impl App {
     /// How far the card has come, from 0 to 1. Called every frame, so that it starts from 0.
     pub(super) fn forward_along(&mut self, ctx: &egui::Context) -> f32 {
         let open = self.forward.as_ref().is_some_and(|forward| forward.open);
-        let time = if self.state["settings"]["motion"] == "off" { 0.0 } else { COMING };
+        let time = if !self.moving() { 0.0 } else { COMING };
         let along = ctx.animate_bool_with_time(egui::Id::new("team-forward"), open, time);
         if along == 0.0 && !open {
             self.forward = None;
@@ -115,7 +115,7 @@ impl App {
             if menu.is_none() && !elsewhere {
                 if face.life == roulette::Life::Working && words.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        busy(ui);
                         ui.add(egui::Label::new(&member.doing).truncate());
                     });
                 } else if words.is_empty() {

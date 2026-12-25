@@ -52,6 +52,8 @@ pub(super) struct Roulette {
     on_aside: bool,
     /// The middle one's share of the width, when there are two.
     share: f32,
+    /// The chat that goes on under the controls, and how much of it they cover.
+    covered: Option<(String, f32)>,
     /// A probe's session to put beside, by its place.
     probe_aside: Option<usize>,
 }
@@ -217,6 +219,9 @@ pub(super) fn living_state(painter: &egui::Painter, rect: Rect, radius: f32, lif
         Life::Done(along) => (OK, (along / 0.2).min(1.0) * (1.0 - ((along - 0.2) / 0.8).max(0.0)).powf(1.5)),
     };
     painter.rect_stroke(rect, radius, Stroke::new(1.6, colour.gamma_multiply(lit)), egui::StrokeKind::Inside);
+    if theme::is_plain() {
+        return;
+    }
     // A glow around it, lighter and lighter.
     const RINGS: i32 = 7;
     for ring in 0..RINGS {
@@ -263,7 +268,7 @@ impl App {
 
     fn life_now(&mut self, ctx: &egui::Context, id: &str, view: &Value) -> Life {
         let finished = view["alive"] == true && view["asking"] != true && view["waiting"] == true;
-        let moving = self.state["settings"]["motion"] != "off";
+        let moving = self.moving();
         let clock = Clock::of(ctx);
         let now = clock.time;
         if !finished {
@@ -295,19 +300,19 @@ impl App {
     }
 
     /// The choice between the team and the two ways to show its sessions, at the right of the sessions' title.
-    pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
+    pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect, size: f32) {
         let roulette = self.shows_roulette();
         let mut right = row.right() - 2.0;
         let mut places = Rect::NOTHING;
         let under = ui.painter().add(egui::Shape::Noop);
         for (label, value, on) in [("Grille", "grid", !self.team && !roulette), ("Roulette", "roulette", !self.team && roulette), ("Équipe", "team", self.team)] {
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), Color32::PLACEHOLDER);
-            let place = Rect::from_min_size(pos2(right - galley.size().x - 12.0, row.top()), vec2(galley.size().x + 12.0, row.height()));
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(size), Color32::PLACEHOLDER);
+            let place = Rect::from_min_size(pos2(right - galley.size().x - size, row.top()), vec2(galley.size().x + size, row.height()));
             let response = ui.interact(place, egui::Id::new(("layout", value)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Affichage : {label}")));
             places = places.union(place);
             if on {
-                ui.painter().rect_filled(place.shrink2(vec2(0.0, 1.0)), 5.0, theme::HELD());
+                ui.painter().rect_filled(place.shrink2(vec2(0.0, 1.0)), if theme::is_glass() { 14.0 } else { 5.0 }, if theme::is_glass() { theme::STRONG().gamma_multiply(0.16) } else { theme::HELD() });
             }
             let ink = if on || response.hovered() { theme::STRONG() } else { theme::WEAK() };
             ui.painter().galley(place.center() - galley.size() / 2.0, galley, ink);
@@ -320,7 +325,8 @@ impl App {
             right = place.left() - 2.0;
         }
         // One box round both: one choice of them.
-        ui.painter().set(under, egui::Shape::rect_filled(places.expand2(vec2(2.0, 1.0)), 7.0, theme::IDLE()));
+        let places = places.expand2(vec2(2.0, 1.0));
+        ui.painter().set(under, if theme::is_glass() { glass::shape(places, 16.0, theme::CARD(), 0.4, 1.0) } else { egui::Shape::rect_filled(places, 7.0, theme::IDLE()) });
     }
 
     /// How tall what is written in takes at the bottom: the roulette's bar, or the
@@ -460,9 +466,16 @@ impl App {
 
         let whole = ui.available_rect_before_wrap();
         ui.allocate_rect(whole, Sense::hover());
-        ui.painter().rect_filled(whole.expand(8.0), 0.0, theme::DEEP());
-        let medals = if count > 1 && whole.height() > 420.0 { MEDALS } else { 0.0 };
-        self.turning(ui, &faces, Rect::from_min_max(pos2(whole.left(), whole.bottom() - self.roulette.bar - medals), whole.right_bottom() - vec2(0.0, self.roulette.bar)));
+        let glass = self.finish() == Finish::Glass;
+        ground(ui, whole);
+        // How far the middle card goes under the controls, sliding from one to the other.
+        let over = glass && aside.is_none() && self.goes_under(&faces[self.roulette.index], open);
+        let under = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new("roulette-under"), over, 0.25, egui::emath::easing::cubic_out);
+        let floor = whole.bottom();
+        let whole = whole.with_max_y(floor - 12.0 * under);
+        // With glass even one session has its icon, beside the button that puts it under or above.
+        let medals = if (count > 1 || glass) && whole.height() > 420.0 { MEDALS } else { 0.0 };
+        self.turning(ui, &faces, under, Rect::from_min_max(pos2(whole.left(), whole.bottom() - self.roulette.bar - medals), whole.right_bottom() - vec2(0.0, self.roulette.bar)));
         // Blender is looked at, not written to: beside it, the bar is for the other.
         let here = match aside {
             Some(aside) if aside.pane != Pane::Blender && (self.roulette.on_aside || faces[self.roulette.index].pane == Pane::Blender) => aside,
@@ -473,12 +486,16 @@ impl App {
         self.roulette.bar_drawn = to.is_some();
         let bar = if to.is_some() { self.roulette.bar.clamp(84.0, whole.height() * 0.5) } else { 0.0 };
         let row = Rect::from_min_max(pos2(whole.left(), whole.bottom() - bar - medals), pos2(whole.right(), whole.bottom() - bar));
-        let stage = whole.with_max_y(row.top() - 6.0);
+        let stage = whole.with_max_y(egui::lerp(row.top() - 6.0..=floor, under));
+        self.roulette.covered = match &faces[self.roulette.index].pane {
+            Pane::Terminal(id) if under > 0.0 => Some((id.clone(), stage.bottom() - row.top() + 6.0)),
+            _ => None,
+        };
 
         if self.roulette.offset != 0.0 {
             let step = ui.input(|i| i.stable_dt).min(0.05);
             self.roulette.offset *= (-step * 11.0).exp();
-            if self.roulette.offset.abs() < 0.004 {
+            if self.roulette.offset.abs() < 0.004 || theme::is_plain() {
                 self.roulette.offset = 0.0;
             }
             ui.ctx().request_repaint();
@@ -538,7 +555,12 @@ impl App {
             chosen = Some(at);
         }
         if let Some(to) = to {
+            // Over the card, it stays inside it.
             let width = BAR_WIDTH.min(whole.width());
+            let width = egui::lerp(width..=width.min(middle.width() - 32.0), under);
+            if glass && medals > 0.0 && aside.is_none() && self.chats.get(&to.id).is_some() {
+                self.under_button(ui, row, width, count);
+            }
             let place = Rect::from_min_size(pos2(whole.center().x - width / 2.0, whole.bottom() - bar + 2.0), vec2(width, whole.height()));
             let every: Vec<&Face> = faces.iter().chain(aside).collect();
             if let Some(went) = self.bar(ui, &every, here, &to, place)
@@ -549,6 +571,55 @@ impl App {
         if let Some(at) = chosen {
             self.turn_to(&faces, at);
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Whether the medallions are in one bar of glass, or free as they always were.
+    pub(super) fn medals_in_bar(&self) -> bool {
+        self.state["settings"]["medals"] == "bar"
+    }
+
+    /// Whether the player wants the discussion to go on under the controls: until
+    /// they say, only with the bar.
+    pub(super) fn wants_overlap(&self) -> bool {
+        match self.state["settings"]["overlap"].as_str() {
+            Some(said) => said == "on",
+            None => self.medals_in_bar(),
+        }
+    }
+
+    /// Whether this session goes under the controls: a chat only, and not while it
+    /// asks something, or the question would be behind them.
+    fn goes_under(&self, face: &Face, open: &Open) -> bool {
+        self.wants_overlap() && !face.asking && self.writes_to(face, open).is_some()
+            && open.terminal(&face.pane).is_some_and(|t| t.alive() && self.shows_chat(t) && !self.chats.get(&t.id).is_some_and(|chat| chat.asks))
+    }
+
+    /// How much of the bottom of this chat is under the controls.
+    pub(super) fn covered(&self, id: &str) -> f32 {
+        self.roulette.covered.as_ref().filter(|(covered, _)| covered == id).map_or(0.0, |(_, tall)| *tall)
+    }
+
+    /// The round button at the right of the medallions: the discussion goes on
+    /// under the controls, or stops above them.
+    fn under_button(&mut self, ui: &mut egui::Ui, row: Rect, width: f32, count: usize) {
+        let step = MEDAL_STEP.min((row.width() - 80.0) / count as f32);
+        let past = row.center().x + (count / 2) as f32 * step + 52.0;
+        let centre = pos2((row.center().x + width / 2.0 - 21.0).max(past).min(row.right() - 21.0), row.top() + 38.0);
+        let over = self.wants_overlap();
+        let label = if over { "Arrêter la discussion au-dessus des commandes" } else { "Laisser la discussion passer derrière les commandes" };
+        let place = Rect::from_center_size(centre, vec2(40.0, 40.0));
+        let response = ui.interact(place, egui::Id::new("roulette-under-button"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, over, label));
+        glass::pane(ui.painter(), place, 20.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, 0.45);
+        // A window, and the controls: on it, or under it.
+        let ink = Stroke::new(1.5, if response.hovered() { theme::STRONG() } else { theme::TEXT() });
+        let (tall, line) = if over { (15.0, 3.5) } else { (10.0, 7.5) };
+        let card = Rect::from_min_size(centre - vec2(6.5, 7.5), vec2(13.0, tall));
+        ui.painter().rect_stroke(card, 3.0, ink, egui::StrokeKind::Middle);
+        ui.painter().hline((centre.x - 3.5)..=(centre.x + 3.5), centre.y + line, ink);
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked() {
+            self.setting("overlap", if over { "off" } else { "on" });
         }
     }
 
@@ -569,11 +640,13 @@ impl App {
 
     /// The keys and the wheel that turn it: Ctrl+Tab anywhere, the arrows
     /// alone when nothing is being written, the wheel over the medallions.
-    fn turning(&mut self, ui: &mut egui::Ui, faces: &[Face], row: Rect) {
+    fn turning(&mut self, ui: &mut egui::Ui, faces: &[Face], under: f32, row: Rect) {
         if !matches!(self.dialog, Dialog::None) || faces.len() < 2 {
             return;
         }
         let idle = self.roulette.bar_drawn && ui.memory(|m| m.focused().is_none());
+        // Over a discussion, only the medallions themselves turn it: beside them, it scrolls.
+        let row = if under > 0.0 { Rect::from_center_size(row.center(), vec2((faces.len() as f32 * MEDAL_STEP).min(row.width()), row.height())) } else { row };
         let over = ui.rect_contains_pointer(row);
         let by = ui.input_mut(|i| {
             // Shift first: without it, the other would take both.
@@ -591,6 +664,9 @@ impl App {
             }
             if !over {
                 return 0;
+            }
+            if under > 0.0 {
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
             }
             i.events.iter().map(|event| match event {
                 egui::Event::MouseWheel { delta, .. } if delta.x + delta.y != 0.0 => -(delta.x + delta.y).signum() as i32,
@@ -612,7 +688,7 @@ impl App {
         let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
         let mut painter = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage).intersect(middle));
         painter.multiply_opacity(seen);
-        painter.rect_filled(middle, 12.0, theme::PANEL());
+        painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(&painter, middle, face, far > 0.0, 0.0, time);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
@@ -636,13 +712,13 @@ impl App {
             logo(&inside, body.center(), 90.0, &face.kind);
         }
         let dim = between(&DIM, far.abs()) * if response.hovered() { 0.55 } else { 1.0 };
-        painter.rect_filled(middle, 12.0, theme::DEEP().gamma_multiply(dim));
+        painter.rect_filled(middle, theme::round(12.0), theme::DEEP().gamma_multiply(dim));
         let edge = if face.asking { WAIT } else if response.hovered() { theme::WEAK() } else { theme::HELD() };
-        painter.rect_stroke(middle, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        painter.rect_stroke(middle, theme::round(12.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         // Fainter the further it is; its glow goes past the card, not past the stage.
         let mut around = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage.expand(8.0)));
         around.multiply_opacity(seen * (1.0 - 0.7 * dim));
-        living_state(&around, middle, 12.0, face.life, self.drift(ui.ctx()));
+        living_state(&around, middle, theme::round(12.0), face.life, self.drift(ui.ctx()));
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
             let end = list.next_idx();
@@ -762,7 +838,7 @@ impl App {
         let lit = if here.pane == aside.pane { second } else { first };
         // A finishing one keeps its flash.
         if !matches!(here.life, Life::Done(_)) {
-            ui.painter().rect_stroke(lit, 12.0, Stroke::new(1.5, if here.asking { WAIT } else { theme::ACCENT() }), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(lit, theme::round(12.0), Stroke::new(1.5, if here.asking { WAIT } else { theme::ACCENT() }), egui::StrokeKind::Inside);
         }
         if ui.input(|i| i.pointer.any_pressed()) {
             if ui.rect_contains_pointer(second) && aside.pane != Pane::Blender {
@@ -777,7 +853,7 @@ impl App {
     fn card(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, card: Rect, salt: &str, tools: f32) {
         // Nothing behind answers through it.
         ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
-        ui.painter().rect_filled(card, 12.0, theme::PANEL());
+        ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(ui.painter(), card, face, false, tools, time);
         let title = Rect::from_min_size(card.min, vec2(card.width(), HEAD));
@@ -794,31 +870,51 @@ impl App {
             }
         });
         let edge = if face.asking { WAIT } else { theme::HELD() };
-        ui.painter().rect_stroke(card, 12.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-        living_state(ui.painter(), card, 12.0, face.life, self.drift(ui.ctx()));
+        ui.painter().rect_stroke(card, theme::round(12.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        living_state(ui.painter(), card, theme::round(12.0), face.life, self.drift(ui.ctx()));
     }
 
     /// The row of medallions: each session's logo and its state, the one in the
     /// middle ringed. The one clicked, if any.
     fn medals(&mut self, ui: &mut egui::Ui, faces: &[Face], row: Rect) -> Option<usize> {
         let (index, offset, count) = (self.roulette.index, self.roulette.offset, faces.len());
+        let glass = self.finish() == Finish::Glass;
+        let in_bar = glass && self.medals_in_bar();
         // Closer together when there are many.
-        let step = MEDAL_STEP.min((row.width() - 80.0) / count as f32);
+        let step = if in_bar { 52.0_f32 } else { MEDAL_STEP }.min((row.width() - 80.0) / count as f32);
+        if in_bar {
+            // From the first to the last: two sessions do not go round, their bar moves with them.
+            let (first, last) = if count <= 2 { (distance(0, index, offset, count), distance(count - 1, index, offset, count)) } else { (-((count as f32 - 1.0) / 2.0).floor(), (count / 2) as f32) };
+            let middle = row.center().x;
+            let place = Rect::from_min_max(pos2(middle + first * step - 32.0, row.top() + 8.0), pos2(middle + last * step + 32.0, row.top() + 68.0));
+            ui.interact(place, egui::Id::new("medals-bar"), Sense::click());
+            glass::pane(ui.painter(), place, 30.0, theme::CARD(), 0.4);
+        }
         let mut chosen = None;
         let mut order: Vec<(usize, f32)> = (0..count).map(|at| (at, distance(at, index, offset, count))).collect();
         order.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         for (at, far) in order {
             let face = &faces[at];
             let near = (1.0 - far.abs() / 3.0).max(0.0);
-            let radius = (16.0 + 13.0 * near).min(step * 0.5 + 6.0);
-            let centre = pos2(row.center().x + far * step, row.top() + 34.0 + 16.0 * (1.0 - near));
+            let radius = if in_bar { 19.0 + 4.5 * (1.0 - far.abs()).max(0.0) } else { 16.0 + 13.0 * near }.min(step * 0.5 + 6.0);
+            let centre = pos2(row.center().x + far * step, row.top() + if in_bar { 38.0 } else { 34.0 + 16.0 * (1.0 - near) });
             let response = ui.interact(Rect::from_center_size(centre, vec2(radius, radius) * 2.0), egui::Id::new(("medal", format!("{:?}", face.pane))), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, at == index, format!("Aller à {}", face.name)));
             let mut painter = ui.painter().with_clip_rect(row.expand(6.0));
             painter.multiply_opacity(if response.hovered() { 1.0 } else { 0.55 + 0.45 * near });
-            painter.circle_filled(centre, radius, if response.hovered() { theme::HOVER() } else { theme::CARD() });
+            let fill = if response.hovered() { theme::HOVER() } else { theme::CARD() };
+            if in_bar {
+                painter.circle_filled(centre, radius, theme::STRONG().gamma_multiply(if response.hovered() { 0.18 } else { 0.09 }));
+            } else if glass {
+                glass::pane(&ui.painter().with_clip_rect(ui.clip_rect()), Rect::from_center_size(centre, vec2(radius, radius) * 2.0), radius, fill, 0.4);
+            } else {
+                painter.circle_filled(centre, radius, fill);
+            }
             let ring = if face.asking { WAIT } else if at == index { theme::ACCENT() } else { theme::HELD() };
-            painter.circle_stroke(centre, radius - 1.0, Stroke::new(if at == index || face.asking { 2.0 } else { 1.0 }, ring));
+            // Glass has its own rim.
+            if !glass || at == index || face.asking {
+                painter.circle_stroke(centre, radius - 1.0, Stroke::new(if at == index || face.asking { 2.0 } else { 1.0 }, ring));
+            }
             logo(&painter, centre, radius * 0.95, &face.kind);
             let dot = centre + vec2(radius, radius) * 0.7;
             painter.circle_filled(dot, 7.5, theme::DEEP());
@@ -843,8 +939,14 @@ impl App {
         let chat = self.atelier.terminals().into_iter().find(|t| here.pane == Pane::Terminal(t.id.clone())).filter(|t| self.shows_chat(t));
         let other = if !here.led { None } else if own { chief.as_ref().map(|t| t.id.clone()) } else { chat.map(|t| t.id.clone()) };
         let (mut send, mut turn) = (false, false);
+        let glass = self.finish() == Finish::Glass;
+        let under = ui.painter().add(egui::Shape::Noop);
+        if glass {
+            // A discussion may be under it: nothing of it answers through the bar.
+            ui.interact(place.with_max_y(place.top() + self.roulette.bar - 4.0), egui::Id::new("roulette-bar-ground"), Sense::click());
+        }
         let drawn = ui.scope_builder(egui::UiBuilder::new().id_salt("roulette-bar").max_rect(place), |ui| {
-            egui::Frame::new().fill(theme::CARD()).corner_radius(16.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::Frame::new().fill(if glass { Color32::TRANSPARENT } else { theme::CARD() }).corner_radius(16.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 let room = ui.available_width();
                 ui.set_width(room);
                 let (shown, cut) = elide_plain(&name, 40);
@@ -876,7 +978,13 @@ impl App {
         }).inner;
         // Writing to an agent is told by a light rainbow round the bar.
         let time = self.drift(ui.ctx());
-        theme::living_edge(ui.painter(), drawn, 16.0, time, led);
+        if glass {
+            ui.painter().set(under, glass::shape(drawn, 24.0, theme::CARD(), 0.45, 1.0));
+        }
+        // Glass has its own light round it.
+        if !glass || led {
+            theme::living_edge(ui.painter(), drawn, if glass { 24.0 } else { 16.0 }, time, led);
+        }
         let tall = drawn.height() + 4.0;
         if (self.roulette.bar - tall).abs() > 0.5 {
             self.roulette.bar = tall;
@@ -965,11 +1073,32 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
     }
 }
 
+/// The dark ground behind the sessions, up to the top of the window when the way to
+/// look at them is over them. Glass has the window's background instead.
+pub(super) fn ground(ui: &egui::Ui, whole: Rect) {
+    if theme::is_glass() {
+        return;
+    }
+    let place = whole.expand(8.0);
+    if theme::is_plain() {
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(ui.ctx().content_rect());
+        painter.rect_filled(place.with_min_y(0.0), 0.0, theme::DEEP());
+    } else {
+        ui.painter().rect_filled(place, 0.0, theme::DEEP());
+    }
+}
+
 /// A round button at a side of the stage. True when clicked.
 fn arrow(ui: &mut egui::Ui, centre: Pos2, by: i32, label: &str) -> bool {
     let response = ui.interact(Rect::from_center_size(centre, vec2(36.0, 36.0)), egui::Id::new(("turn", by)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    ui.painter().circle(centre, 18.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, Stroke::new(1.0, theme::EDGE()));
+    let fill = if response.hovered() { theme::HOVER() } else { theme::IDLE() };
+    if theme::is_glass() {
+        glass::pane(ui.painter(), Rect::from_center_size(centre, vec2(36.0, 36.0)), 18.0, fill, 0.45);
+    } else {
+        ui.painter().circle(centre, 18.0, fill, Stroke::new(1.0, theme::EDGE()));
+    }
     let way = by as f32;
     let tip = centre + vec2(3.0 * way, 0.0);
     let ink = Stroke::new(1.8, theme::TEXT());

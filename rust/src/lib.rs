@@ -10,6 +10,7 @@ pub mod chat;
 pub mod claude_info;
 pub mod config;
 pub mod connections;
+pub mod glass;
 pub mod http;
 pub mod insights;
 pub mod mcp;
