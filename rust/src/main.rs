@@ -89,7 +89,7 @@ fn main() -> eframe::Result {
     };
     atelier.port.store(server.port, std::sync::atomic::Ordering::SeqCst);
     atelier.start_monitor();
-    let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]).with_min_inner_size([900.0, 560.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]).with_min_inner_size(atelier::ui::SMALLEST);
     // Where the player left it last time.
     if probe.is_none() && let Some(place) = atelier.config()["settings"]["window"].as_str().and_then(atelier::ui::saved_window) {
         viewport = viewport.with_position(place.position).with_inner_size(place.size).with_maximized(place.maximized);

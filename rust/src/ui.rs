@@ -29,6 +29,7 @@ mod pictures;
 mod progress;
 mod roulette;
 mod settings;
+mod sign;
 mod team;
 mod window_bar;
 use pages::Library;
@@ -565,6 +566,9 @@ pub struct App {
     /// The session the roulette's bar writes to, when it shows one.
     bar_to: Option<String>,
 }
+
+/// The smallest window the app fits in.
+pub const SMALLEST: [f32; 2] = [900.0, 560.0];
 
 /// Where the window was and how big, as the settings keep it: "x,y,width,height,maximized".
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -4688,6 +4692,7 @@ impl App {
         if self.finish() != theme::finish() {
             theme::set_finish(ctx, self.finish());
         }
+        self.keep_text_size(ctx);
         self.keep_drafts(false);
         self.take_picture(ctx);
         self.paste_image();
@@ -4717,6 +4722,37 @@ impl App {
         }
     }
 
+    /// How big the player wants the text, in percent.
+    fn text_size(&self) -> u32 {
+        self.state["settings"]["text_size"].as_str().and_then(|size| size.parse().ok()).unwrap_or(100).clamp(100, 200)
+    }
+
+    /// Everything grows with the text, so nothing runs over anything; in a small window it stops
+    /// where the app would no longer fit. Ctrl and +, - or 0 change it too.
+    fn keep_text_size(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        let wanted = self.text_size();
+        let asked = ctx.input_mut(|i| {
+            if i.consume_shortcut(&ZOOM_RESET) { 100 }
+            else if i.consume_shortcut(&ZOOM_IN) || i.consume_shortcut(&ZOOM_IN_SECONDARY) { wanted + 10 }
+            else if i.consume_shortcut(&ZOOM_OUT) { wanted - 10 }
+            else { wanted }
+        }).clamp(100, 200);
+        if asked != wanted {
+            self.setting("text_size", &asked.to_string());
+        }
+        let window = ctx.content_rect().size() * ctx.zoom_factor();
+        if window.x < 100.0 || window.y < 100.0 || ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            return;
+        }
+        let most = (window.x / SMALLEST[0]).min(window.y / SMALLEST[1]).max(1.0);
+        let zoom = (asked as f32 / 100.0).min(most);
+        if (zoom - ctx.zoom_factor()).abs() > 0.004 {
+            ctx.set_zoom_factor(zoom);
+        }
+    }
+
     /// Notes where the window is, for the next time. Maximized, it keeps the place
     /// it had before, to go back to; minimized, nothing changes.
     fn keep_window_place(&mut self, ctx: &egui::Context) {
@@ -4725,6 +4761,8 @@ impl App {
             Some((viewport.outer_rect?, viewport.inner_rect?, viewport.maximized.unwrap_or(false), viewport.minimized.unwrap_or(false)))
         });
         let Some((outer, inner, maximized, minimized)) = seen else { return };
+        // As the window is without the bigger text, which it does not start with.
+        let (outer, inner) = (outer * ctx.zoom_factor(), inner * ctx.zoom_factor());
         if minimized {
             return;
         }

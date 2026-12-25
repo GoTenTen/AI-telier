@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::sign::Sign;
 use super::*;
 
 /// The places of the side bar, in order: the page, its name, its icon, and the
@@ -874,7 +875,20 @@ impl App {
     /// Put away, it is a little smaller and to the right, a branch of the tree
     /// whose trunk comes down from `trunk`; says where the next one goes on from.
     fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, placed: Placed) -> f32 {
-        let (colour, state) = task_state(task, terminal);
+        let (colour, mut state) = task_state(task, terminal);
+        let led = task["super"] == true || task["subagent"] == true;
+        let sign = match terminal {
+            None => Sign::Paused,
+            Some(t) if t["asking"] == true => Sign::Asks,
+            // As on the home page: a question in its last words counts.
+            Some(t) if self.atelier.terminals().iter().any(|open| t["id"] == open.id.as_str() && team::asks_in_words(open, t["working"] == true, led)) => Sign::Asks,
+            Some(t) if t["waiting"] == true => Sign::Done,
+            Some(t) if t["working"] == true => Sign::Works,
+            Some(_) => Sign::Ready,
+        };
+        if terminal.is_some() {
+            state = sign.said().to_owned();
+        }
         let title = task["title"].as_str().unwrap_or("").to_owned();
         let kind = if task["super"] == true { "Super agent" } else if task["subagent"] == true { "Sub agent" } else { "Tâche" };
         let trunk = if let Placed::Filed(trunk) = placed { Some(trunk) } else { None };
@@ -910,9 +924,7 @@ impl App {
             let under = if commits > 0 { format!("{kind} · {counted}") } else { kind.to_owned() };
             (under, match terminal {
                 None => when,
-                Some(t) if t["working"] == true && t["asking"] != true => worked,
-                Some(t) if t["asking"] == true || t["waiting"] == true => format!("{state} · {worked}"),
-                Some(_) => format!("ouverte · {worked}"),
+                Some(_) => format!("{state} · {worked}"),
             })
         };
         let left = if filed {
@@ -920,8 +932,8 @@ impl App {
             painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
             rect.left() + 30.0
         } else {
-            painter.circle_filled(egui::pos2(rect.left() + 20.0, rect.center().y), 4.0, colour);
-            rect.left() + 36.0
+            self.sign(ui, response.id, egui::pos2(rect.left() + 22.0, rect.center().y), 16.0, sign);
+            rect.left() + 40.0
         };
         // At the right end what it did, and its three small buttons before, under the pointer only.
         let tools = 110.0;

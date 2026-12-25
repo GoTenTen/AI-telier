@@ -2957,6 +2957,7 @@ impl Atelier {
             "aesthetic" | "overlap" => value == "on" || value == "off",
             "finish" => crate::theme::FINISHES.iter().any(|f| f.0 == value),
             "medals" => value == "free" || value == "bar",
+            "text_size" => value.parse::<u32>().is_ok_and(|size| (100..=200).contains(&size)),
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
             "page" => ["home", "work", "projects", "models", "connections", "model", "settings"].contains(&value),

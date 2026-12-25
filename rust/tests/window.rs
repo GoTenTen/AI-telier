@@ -4652,6 +4652,50 @@ fn maximized_the_title_bar_goes_and_comes_back_at_the_edge() {
     world.atelier.shutdown();
 }
 
+/// The quiet grey stays easy to read on every background, in both themes: 4.5 to 1 at least.
+#[test]
+fn the_quiet_words_can_be_read_everywhere() {
+    use atelier::theme;
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let light = |c: egui::Color32| {
+        let part = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    };
+    for name in ["light", "dark"] {
+        world.atelier.change_setting("theme", name).unwrap();
+        wait_for(&mut window, "the theme", |_| theme::is_light() == (name == "light"));
+        for behind in [theme::DEEP(), theme::PANEL(), theme::SIDE(), theme::CARD(), theme::IDLE(), theme::HOVER()] {
+            let (a, b) = (light(theme::WEAK()), light(behind));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{name}, on {behind:?}: {ratio}");
+        }
+    }
+    world.atelier.shutdown();
+}
+
+/// A bigger text makes all of it bigger, as far as the window has room; the keys do it too.
+#[test]
+fn the_text_grows_as_far_as_the_window_allows() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    frames(&mut window);
+    assert_eq!(window.ctx.zoom_factor(), 1.0);
+    let whole = window.ctx.content_rect().size();
+    let most = (whole.x / 900.0).min(whole.y / 560.0).max(1.0);
+    world.atelier.change_setting("text_size", "110").unwrap();
+    wait_for(&mut window, "a bigger text", |w| (w.ctx.zoom_factor() - most.min(1.1)).abs() < 0.01);
+    world.atelier.change_setting("text_size", "200").unwrap();
+    wait_for(&mut window, "no more than fits", |w| (w.ctx.zoom_factor() - most.min(2.0)).abs() < 0.01);
+    assert!(world.atelier.change_setting("text_size", "900").is_err());
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+    wait_for(&mut window, "back to usual", |w| w.ctx.zoom_factor() == 1.0);
+    assert_eq!(world.atelier.config()["settings"]["text_size"], "100");
+    world.atelier.shutdown();
+}
+
 /// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {

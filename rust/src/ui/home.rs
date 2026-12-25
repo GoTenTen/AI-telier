@@ -5,6 +5,7 @@ use egui::{Align2, FontId, Rect, Stroke, pos2};
 
 use super::progress::{ink, progress_line};
 use super::roulette::{Face, Open, logo};
+use super::sign::Sign;
 use super::team::{Member, line, wait_ink};
 use super::*;
 
@@ -30,6 +31,11 @@ fn question_in(words: &str) -> Option<String> {
     (question.chars().count() > 2).then_some(question)
 }
 
+/// A session's sign keeps its place whichever card it is on.
+fn who(face: &Face) -> egui::Id {
+    egui::Id::new(("session sign", format!("{:?}", face.pane)))
+}
+
 /// A group's name and how many it has.
 pub(super) fn heading(painter: &egui::Painter, at: egui::Pos2, name: &str, count: &str) {
     let end = painter.text(at, Align2::LEFT_CENTER, name, theme::bold(16.0), theme::TEXT());
@@ -46,11 +52,6 @@ pub(super) fn panel_row(painter: &egui::Painter, rect: Rect, radius: f32, (first
     if !first {
         painter.hline(rect.x_range().shrink(1.0), rect.top(), Stroke::new(1.0, theme::EDGE().gamma_multiply(0.6)));
     }
-}
-
-/// On glass, a colour of the background can be near the quiet grey: brighter there.
-fn quiet() -> Color32 {
-    if theme::is_glass() { theme::mix(theme::WEAK(), theme::TEXT(), 0.45) } else { theme::WEAK() }
 }
 
 impl App {
@@ -166,8 +167,10 @@ impl App {
         let name = line(painter, &face.name, theme::bold(16.0), theme::TEXT(), space);
         painter.galley(pos2(x, rect.center().y - 2.0 - name.size().y), name, theme::TEXT());
         let says = question.map_or_else(|| "Te pose une question".to_owned(), |question| format!("Te pose une question : « {question} »"));
-        let says = line(painter, &says, FontId::proportional(13.0), wait_ink(), space);
-        painter.galley(pos2(x, rect.center().y + 3.0), says, wait_ink());
+        let says = line(painter, &says, FontId::proportional(13.0), wait_ink(), space - 22.0);
+        let below = rect.center().y + 3.0;
+        self.sign(ui, who(face), pos2(x + 8.0, below + says.size().y / 2.0 + 0.5), 16.0, Sign::Asks);
+        ui.painter().galley(pos2(x + 22.0, below), says, wait_ink());
         response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
@@ -182,14 +185,12 @@ impl App {
         glass::slab(painter, rect, theme::round(10.0), theme::mix(theme::CARD(), theme::HOVER(), lit), Stroke::new(1.0, theme::mix(theme::EDGE(), theme::ACCENT(), 0.6 * lit)));
         let y = rect.top() + 29.0;
         logo(painter, pos2(rect.left() + 26.0, y), 20.0, &face.kind);
-        let count = match &face.steps {
-            Some(steps) => painter.text(pos2(rect.right() - 16.0, y), Align2::RIGHT_CENTER, steps.count(), FontId::proportional(14.0), ink(steps)),
-            None => {
-                // Without steps, only the colour of its state.
-                painter.circle_filled(pos2(rect.right() - 20.0, y), 4.0, face.colour);
-                Rect::from_center_size(pos2(rect.right() - 20.0, y), vec2(8.0, 8.0))
-            }
-        };
+        self.sign(ui, who(face), pos2(rect.right() - 24.0, y), 16.0, member.sign());
+        // How many steps are done, before its sign.
+        let mut count = Rect::from_center_size(pos2(rect.right() - 24.0, y), vec2(16.0, 16.0));
+        if let Some(steps) = &face.steps {
+            count = painter.text(pos2(rect.right() - 40.0, y), Align2::RIGHT_CENTER, steps.count(), FontId::proportional(14.0), ink(steps));
+        }
         let (x, space) = (rect.left() + 48.0, count.left() - rect.left() - 60.0);
         let name = line(painter, &face.name, theme::bold(14.0), theme::TEXT(), space);
         painter.galley(pos2(x, y - 1.0 - name.size().y), name, theme::TEXT());
@@ -197,8 +198,8 @@ impl App {
         if member.worked > 0 {
             doing = format!("{doing} · {}", duration(member.worked));
         }
-        let doing = line(painter, &doing, FontId::proportional(12.0), quiet(), space);
-        painter.galley(pos2(x, y + 2.0), doing, quiet());
+        let doing = line(painter, &doing, FontId::proportional(12.0), theme::WEAK(), space);
+        painter.galley(pos2(x, y + 2.0), doing, theme::WEAK());
         let across = egui::Rangef::new(rect.left() + 16.0, rect.right() - 16.0);
         match &face.steps {
             Some(steps) => progress_line(painter, across, rect.bottom() - 15.0, steps, face.working, time),
@@ -221,11 +222,11 @@ impl App {
             let painter = ui.painter();
             panel_row(painter, row, radius, (at == 0, at + 1 == lately.len()), lit);
             let y = row.center().y;
-            painter.circle_filled(pos2(row.left() + 20.0, y), 4.0, OFF);
+            self.sign(ui, response.id, pos2(row.left() + 20.0, y), 16.0, Sign::Paused);
             let verb = painter.text(pos2(row.right() - 16.0, y), Align2::RIGHT_CENTER, "Reprendre", FontId::proportional(14.0), theme::mix(theme::ACCENT(), theme::TEXT(), 0.25 + 0.5 * lit));
-            let when = painter.text(pos2(verb.left() - 12.0, y), Align2::RIGHT_CENTER, pages::day_of(entry["used"].as_f64().unwrap_or(0.0)), FontId::proportional(12.0), quiet());
-            let name = line(painter, name, FontId::proportional(14.0), theme::TEXT(), when.left() - row.left() - 48.0);
-            painter.galley(pos2(row.left() + 36.0, y - name.size().y / 2.0), name, theme::TEXT());
+            let when = painter.text(pos2(verb.left() - 12.0, y), Align2::RIGHT_CENTER, pages::day_of(entry["used"].as_f64().unwrap_or(0.0)), FontId::proportional(12.0), theme::WEAK());
+            let name = line(painter, name, FontId::proportional(14.0), theme::TEXT(), when.left() - row.left() - 50.0);
+            painter.galley(pos2(row.left() + 38.0, y - name.size().y / 2.0), name, theme::TEXT());
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{folder}\n{more}")).clicked() {
                 if *task { self.open_task(entry) } else { self.resume_free(entry["id"].as_str().unwrap_or("")) }
             }

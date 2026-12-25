@@ -6,6 +6,7 @@ use egui::{FontId, Pos2, Rect, Stroke, pos2};
 
 use super::progress::progress_line;
 use super::roulette::{Face, Life, Open, ground, living_state, logo};
+use super::sign::Sign;
 use super::*;
 
 const CARD: egui::Vec2 = vec2(212.0, 130.0);
@@ -141,9 +142,19 @@ pub(super) fn line(painter: &egui::Painter, text: &str, font: FontId, colour: Co
     painter.layout_job(job)
 }
 
+/// Whether a session's last words, or a menu, ask the player something; what an agent
+/// asks its chief is not for the player.
+pub(super) fn asks_in_words(terminal: &Terminal, working: bool, led: bool) -> bool {
+    if !terminal.alive() || !matches!(terminal.spec.kind.as_str(), "claude" | "antigravity") {
+        return false;
+    }
+    let words = terminal.last_words.lock().unwrap().clone();
+    (words.question && !working && !(words.for_chief && led)) || crate::chat::menu(&terminal.screen_text()).is_some()
+}
+
 /// The colour of a wait, to be read: darker on the light theme.
 pub(super) fn wait_ink() -> Color32 {
-    if theme::is_light() { theme::mix(WAIT, theme::TEXT(), 0.55) } else { WAIT }
+    Sign::Asks.ink()
 }
 
 /// Three dots that rise one after the other, like someone about to speak: it has a
@@ -154,6 +165,21 @@ fn dots(painter: &egui::Painter, right: Pos2, time: f64) {
         let up = if time > 0.0 && along < 0.6 { (along / 0.6 * std::f64::consts::PI).sin() as f32 } else { 0.0 };
         let lit = if time > 0.0 { 0.55 + 0.45 * up } else { 1.0 };
         painter.circle_filled(right + vec2((dot as f32 - 2.0) * 9.0, -3.5 * up), 3.1, wait_ink().gamma_multiply(lit));
+    }
+}
+
+impl Member {
+    /// What it is doing, as a sign.
+    pub(super) fn sign(&self) -> Sign {
+        let face = &self.face;
+        match face.life {
+            _ if face.asking => Sign::Asks,
+            Life::Working => Sign::Works,
+            _ if face.colour == BAD => Sign::Failed,
+            _ if self.finished => Sign::Done,
+            _ if face.state == "Fermée" => Sign::Paused,
+            _ => Sign::Ready,
+        }
     }
 }
 
@@ -197,10 +223,7 @@ impl App {
                     member.doing = if doing.is_empty() { "Travaille".to_owned() } else { doing.to_owned() };
                 }
                 // A question in its last words, or a menu, awaits the player as its program's own do.
-                let terminal = terminal(&member.face.pane).filter(|t| t.alive() && matches!(t.spec.kind.as_str(), "claude" | "antigravity"));
-                let words = terminal.map(|t| t.last_words.lock().unwrap().clone()).unwrap_or_default();
-                let said = words.question && view["working"] != true && !(words.for_chief && [SUPER, SUB].contains(&member.role));
-                if said || terminal.is_some_and(|t| crate::chat::menu(&t.screen_text()).is_some()) {
+                if terminal(&member.face.pane).is_some_and(|t| asks_in_words(t, view["working"] == true, [SUPER, SUB].contains(&member.role))) {
                     member.face.asking = true;
                     member.face.life = Life::Asking;
                 }
