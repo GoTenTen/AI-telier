@@ -555,6 +555,8 @@ pub struct Atelier {
     followed: Mutex<HashMap<String, crate::chat::Follower>>,
     logins: Mutex<HashMap<String, Value>>,
     agy_usage: Mutex<Vec<Value>>,
+    /// The tokens of the last days, for the file that says what a plan is worth.
+    ledger: Mutex<crate::quota::Ledger>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
     agy_update: Mutex<Value>,
     claude_update: Mutex<Value>,
@@ -694,6 +696,7 @@ impl Atelier {
                 followed: Default::default(),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
+                ledger: Mutex::default(),
                 agy_update: Mutex::new(Value::Null),
                 claude_update: Mutex::new(Value::Null),
                 app_update: Mutex::new(Value::Null),
@@ -3678,10 +3681,18 @@ impl Atelier {
     /// What the plans allow, read now: Claude's, then Antigravity's.
     pub fn read_usage(&self) {
         let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
+        let mut readings = Vec::new();
         if let Some(limits) = claude_info::usage(&claude, &self.paths.usage) {
+            readings.extend(crate::quota::claude_reading(&limits, now()));
             *self.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
         }
-        self.read_agy_usage();
+        readings.extend(crate::quota::antigravity_readings(&self.read_agy_usage(), now()));
+        if !readings.is_empty() {
+            let mut ledger = self.ledger.lock().unwrap();
+            ledger.follow(&self.paths.claude_home, &self.paths.gemini_home, now());
+            // A file held open elsewhere is written at the next reading.
+            let _ = ledger.note(&self.paths.data.join(crate::quota::FILE), &readings, now());
+        }
     }
 
     pub fn refresh_usage(&self) {

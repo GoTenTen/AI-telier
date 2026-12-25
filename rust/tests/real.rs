@@ -495,3 +495,27 @@ fn a_picture_and_its_words_reach_the_real_claude_together() {
     assert_eq!(pictures.len(), 2);
     assert_eq!(items[1], Item::Asked("Reply with the single word ok.".to_owned()));
 }
+
+/// What the plans are worth, from this PC's real conversations, written in a throwaway folder.
+#[test]
+#[ignore = "reads the real conversations and asks for the real limits, without spending any"]
+fn the_real_plans_in_tokens() {
+    use atelier::{antigravity, claude_info, quota, system::now};
+    let top = std::env::temp_dir().join(format!("atelier-real-{}", random_id()));
+    fs::create_dir_all(&top).unwrap();
+    // Only read: neither the player's settings nor their conversations are touched.
+    let real = Paths::standard();
+    let config: Value = serde_json::from_str(&fs::read_to_string(real.data.join("config.json")).unwrap()).unwrap();
+    let program = |name: &str| config[name].as_str().unwrap_or("").to_owned();
+    let mut readings: Vec<_> = quota::claude_reading(&claude_info::usage(&program("claude"), &real.usage).unwrap(), now()).into_iter().collect();
+    readings.extend(quota::antigravity_readings(&antigravity::usage(&program("antigravity"), &real.usage), now()));
+    let mut ledger = quota::Ledger::default();
+    for turn in 0..2 {
+        let start = Instant::now();
+        ledger.follow(&real.claude_home, &real.gemini_home, now());
+        ledger.note(&top.join(quota::FILE), &readings, now()).unwrap();
+        println!("reading {turn}: {:.2} s", start.elapsed().as_secs_f32());
+    }
+    println!("{}", fs::read_to_string(top.join(quota::FILE)).unwrap());
+    fs::remove_dir_all(top).unwrap();
+}

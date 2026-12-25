@@ -856,3 +856,23 @@ qu'on traverse au lancement).
   crée avec l'app, sauf vendre l'app ou un clone. C'est la licence MIT avec la « Commons
   Clause » (textes officiels, ne pas les changer), plus une troisième partie écrite par nous :
   clones, contributions, et une licence changée vaut pour tout le monde. Pas relue par un juriste.
+
+## Ce que vaut un forfait, en tokens (2026-12-25)
+
+Demandé par le joueur : `.atelier\app\consommation.json`, une ligne par IA et par tranche
+de 5 heures (pourcentages, tokens depuis le 0 %), et une estimation des tokens pour 100 %.
+
+- `quota.rs`, appelé par `Atelier::read_usage` (toutes les 5 minutes, app ouverte). Le début
+  d'une tranche est la fin dite par `/usage` moins 5 heures ; la semaine, moins 7 jours.
+- Les tokens viennent des conversations gardées sur le PC (`~/.claude/projects`, sub agents
+  compris, et `~/.gemini/antigravity-cli/brain`), pas des seules sessions de l'Ai-telier : le
+  pourcentage les compte toutes. Une réponse compte une fois (`message.id`). Un fichier n'est
+  relu qu'à partir de sa fin d'avant (`Ledger::read_to`).
+- `total` = entrée + sortie, comme le compteur de l'Équipe ; le cache relu est à part.
+- Pas compté : le site claude.ai, un autre PC, les comptes Claude ajoutés en plus.
+- Codex : lui donner une `Reading` et de quoi lire ses réponses (`Answer`) suffit.
+- Essai sur les vraies données, sans rien dépenser ni modifier :
+  `cargo test --test real the_real_plans_in_tokens -- --ignored --nocapture`.
+- Claude Code 2.1.358 écrit `· 2h 53m of 5h` avant `resets` : `parse_usage` lit les deux formes.
+- Dans Git Bash, `claude -p /usage` devient un chemin Windows et part comme une vraie
+  question : mettre `MSYS_NO_PATHCONV=1` devant.

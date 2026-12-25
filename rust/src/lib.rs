@@ -16,6 +16,7 @@ pub mod insights;
 pub mod mcp;
 pub mod opencode;
 pub mod projects;
+pub mod quota;
 pub mod skills;
 pub mod update;
 pub mod sounds;

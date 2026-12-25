@@ -68,13 +68,38 @@ pub fn local_day() -> u32 {
 /// A moment given in UTC (year, month, day, hour, minute, second), on the
 /// player's clock as it will be then, summer time included: (day, hour, minute).
 pub fn utc_to_local(utc: [u16; 6]) -> Option<(u32, u32, u32)> {
+    on_the_players_clock(utc).map(|[_, _, day, hour, minute]| (u32::from(day), u32::from(hour), u32::from(minute)))
+}
+
+/// A moment in seconds since 1970, on the player's clock: year, month, day, hour, minute.
+pub fn local_time(at: f64) -> Option<[u16; 5]> {
+    // Days to a date, the years counted from March: Howard Hinnant's civil_from_days.
+    let (days, rest) = ((at / 86400.0).floor() as i64 + 719_468, at.rem_euclid(86400.0) as u32);
+    let (era, of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let (day, month) = (of_year - (153 * shifted + 2) / 5 + 1, if shifted < 10 { shifted + 3 } else { shifted - 9 });
+    let year = year + era * 400 + i64::from(month <= 2);
+    on_the_players_clock([year as u16, month as u16, day as u16, (rest / 3600) as u16, (rest / 60 % 60) as u16, (rest % 60) as u16])
+}
+
+/// Seconds since 1970 of a moment given in UTC: year, month, day, hour, minute, second.
+pub fn unix_time([year, month, day, hour, minute, second]: [u16; 6]) -> f64 {
+    let (year, month) = (i64::from(year) - i64::from(month <= 2), i64::from(month));
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let days = year * 365 + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + of_year - 719_468;
+    (days * 86400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)) as f64
+}
+
+fn on_the_players_clock(utc: [u16; 6]) -> Option<[u16; 5]> {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
     let [year, month, day, hour, minute, second] = utc;
     let given = SYSTEMTIME { wYear: year, wMonth: month, wDayOfWeek: 0, wDay: day, wHour: hour, wMinute: minute, wSecond: second, wMilliseconds: 0 };
     // SAFETY: both structures live for the call; no time zone given means the PC's own.
     let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
     let done = unsafe { windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(std::ptr::null(), &given, &mut local) };
-    (done != 0).then(|| (u32::from(local.wDay), u32::from(local.wHour), u32::from(local.wMinute)))
+    (done != 0).then_some([local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute])
 }
 
 /// The last `count` characters: never cuts a character in two.

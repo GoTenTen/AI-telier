@@ -142,3 +142,13 @@ Quand il a fini, ses changements sont
 enregistrés sur sa branche `atelier/<id>`. Rien ne touche `main`. Lancé par
 une tâche, il part de la branche de cette tâche, qui fusionne son travail
 si elle le garde.
+
+## Ce que vaut ton forfait
+
+Quand l'app est ouverte, elle tient à jour `.atelier\app\consommation.json`, dans ton profil
+Windows. Pour chaque IA reliée et chaque tranche de 5 heures, il dit la date du dernier relevé, le
+pourcentage de la tranche et de la semaine, et les tokens dépensés depuis le 0 %. En haut, une
+estimation des tokens qu'il faut pour arriver à 100 %.
+
+Il ne contient que des nombres, jamais tes conversations, et reste sur ton PC. Seul ce qui est
+fait sur ce PC est compté : une discussion sur le site fait monter le pourcentage, pas les tokens.
