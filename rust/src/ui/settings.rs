@@ -28,6 +28,7 @@ enum Panel {
     Theme,
     Accent,
     Medals,
+    TextSize,
     Motion,
     Talks,
     Account(Account, Value),
@@ -379,7 +380,7 @@ impl App {
                 if self.finish() == Finish::Glass {
                     panels.push(Panel::Medals);
                 }
-                panels.extend([Panel::Motion, Panel::Talks]);
+                panels.extend([Panel::TextSize, Panel::Motion, Panel::Talks]);
                 panels
             }
             "accounts" => self.atelier.logins().into_iter().map(|(account, login)| Panel::Account(account, login)).chain([Panel::NewAccount]).collect(),
@@ -446,6 +447,27 @@ impl App {
                 let mut over = self.wants_overlap();
                 if switch(ui, &mut over, "Discussion derrière les commandes", "Le petit bouton rond à droite des icônes fait la même chose").changed() {
                     self.setting("overlap", if over { "on" } else { "off" });
+                }
+            }
+            Panel::TextSize => {
+                title(ui, "Taille du texte", "");
+                under(ui, "Tout grandit avec lui. Ctrl et + ou - font la même chose.");
+                ui.add_space(4.0);
+                // Taken when let go: the slider would run from under the pointer.
+                let id = egui::Id::new("text-size-held");
+                let mut size = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(self.text_size() as f32);
+                let slider = ui.add(egui::Slider::new(&mut size, 100.0..=200.0).step_by(10.0).fixed_decimals(0).suffix(" %"));
+                slider.widget_info(|| egui::WidgetInfo::slider(true, size as f64, "Taille du texte"));
+                if slider.dragged() {
+                    ui.data_mut(|d| d.insert_temp(id, size));
+                } else {
+                    ui.data_mut(|d| d.remove::<f32>(id));
+                }
+                if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                    self.setting("text_size", &format!("{size:.0}"));
+                }
+                if self.text_size() as f32 / 100.0 > ui.ctx().zoom_factor() + 0.01 {
+                    under(ui, &format!("Limité à {:.0} % dans une fenêtre de cette taille.", ui.ctx().zoom_factor() * 100.0));
                 }
             }
             Panel::Motion => {

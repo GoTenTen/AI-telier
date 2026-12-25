@@ -775,3 +775,24 @@ fermer, double-clic ou glisser pour restaurer). En fenêtre normale, celle de Wi
 - `python tools/window_check.py out.png` ouvre la vraie fenêtre agrandie sur un bureau
   Windows à part, invisible pour le joueur ; `RESTORE=4` la restaure ensuite.
   `ATELIER_PROBE_BAR=1` montre la barre sur la photo.
+
+## Signes d'état, gris lisibles, taille du texte (2026-12-25)
+
+Trois points tirés du guide d'Apple, validés sur maquette. **Pour le visuel, le joueur
+veut qu'on s'inspire d'Apple seulement**, pas des autres guides (Fluent, Carbon…).
+
+- `ui/sign.rs` : un signe par état (`Sign`), sur l'Accueil et la page Projet ; le menu de
+  gauche garde ses ronds et ses losanges. Bulle à trois points : question. Cercle ouvert
+  qui tourne : travaille. Coche : a fini. Triangle : erreur (agents locaux). Deux barres :
+  en pause. Rond : ouverte, sans rien faire. `becoming` dessine les passages : chaque
+  signe a les mêmes morceaux (`Parts`) et se déforme en n'importe quel autre ; travail vers
+  fini et fini vers travail ont chacun le leur. Sans mouvement en style Performance.
+  Les 30 passages sur une planche : `ATELIER_PROBE_SIGNS=1`.
+  Une photo d'un instant : `ATELIER_PROBE_SIGN=done,works,0.45`.
+- `team::asks_in_words` : une question dans les derniers mots compte aussi sur la page
+  Projet, comme sur l'Accueil.
+- `theme::WEAK` : au moins 4,5 de contraste sur tous les fonds unis (un test le vérifie).
+- Réglage `text_size` (100 à 200), Paramètres, Apparence, ou Ctrl et +, -, 0 :
+  `keep_text_size` agrandit toute l'app (`set_zoom_factor`), menu compris, et s'arrête où
+  elle ne tiendrait plus (`SMALLEST`). La place de la fenêtre est retenue sans l'agrandissement.
+  Dans une photo : `TEXT=140 python tools/probe.py out.png`.

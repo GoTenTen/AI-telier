@@ -184,7 +184,8 @@ pub fn GLOW3() -> Color32 {
     family(3)
 }
 colour!(TEXT, (234, 229, 223), (52, 47, 42));
-colour!(WEAK, (152, 144, 135), (112, 105, 97));
+colour!(/// Quieter words, still read easily: at least 4.5 times the light of what is behind, or the reverse.
+        WEAK, (186, 179, 171), (76, 70, 64));
 colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark, darker in the light.
         STRONG, (255, 252, 248), (30, 26, 22));
 

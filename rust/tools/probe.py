@@ -7,7 +7,7 @@ KINDS  the sessions: claude:x, mission:title (super agent), subagent:title, unde
        (sub agent of the last super agent), antigravity; the first one is the chief
 TH     dark or light      ACC  accent colour     LAY  roulette or grid     MO  on or off
 FI     usual, glass or performance                MED  free or bar           OV  on or off
-SIDE   open or closed    LONG  the first conversation is long
+SIDE   open or closed    LONG  the first conversation is long    TEXT  its size, 100 to 200
 SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
 sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
@@ -25,7 +25,7 @@ fake = str(target/'examples/fake_cli.exe')
 out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
 (top/'app').mkdir()
 (top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':dict({'path':str(repo),'test':None},**({'serve':['rojo','serve']} if os.environ.get('GAME','1')=='1' else {}))},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
-  'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {})}}))
+  'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {}),'text_size':os.environ.get('TEXT','100')}}))
 log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
 N=time.time(); D=86400
 (top/'app/free_sessions.json').write_text(json.dumps([dict({'id':f'f{i}','name':f'Session libre {i}','account':'claude','provider':'claude','created':N,'terminal':None,'worked':6+i,'conversation':'x'},**({'finished':N} if i==4 else {})) for i in range(1,5)]))
