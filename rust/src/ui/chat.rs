@@ -300,7 +300,7 @@ impl App {
             }
             if elsewhere {
                 let mut go = false;
-                egui::Frame::new().fill(theme::CARD()).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(theme::CARD()).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).glazed(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} attend ta réponse dans le terminal.", who(terminal)));
                         go = push(ui, "Répondre dans le terminal").clicked();
@@ -367,7 +367,7 @@ impl App {
         let items = chat.said();
         let Some(find) = chat.find.as_mut() else { return };
         let mut close = false;
-        ui.painter().rect_filled(ui.max_rect(), 9.0, theme::CARD());
+        crate::glass::slab(ui.painter(), ui.max_rect(), 9.0, theme::CARD(), Stroke::NONE);
         ui.painter().rect_stroke(ui.max_rect(), 9.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(8.0, 4.0))), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -768,7 +768,7 @@ fn asked_words(text: &str) -> String {
 /// Claude's message, on the left. Where it was drawn.
 fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32) -> egui::Rect {
     let most = (width * BUBBLE_SHARE).max(160.0);
-    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).glazed(ui, |ui| {
         ui.set_max_width(most);
         markdown(ui, text, ink);
     }).response.rect

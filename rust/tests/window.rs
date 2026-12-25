@@ -1683,6 +1683,11 @@ fn the_side_panel_folds_away_and_comes_back() {
         turned(&mut window);
         assert!(window.query_by_label("Nouvelle tâche").is_none(), "{finish}: folded away");
         assert_eq!(world.atelier.config()["settings"]["side"], "closed", "kept for the next time");
+        // Home stays in reach, and does not unfold it.
+        click(&mut window, "Accueil");
+        turned(&mut window);
+        assert_eq!(world.atelier.config()["settings"]["page"], "home");
+        assert_eq!(world.atelier.config()["settings"]["side"], "closed", "{finish}");
         click(&mut window, "Déplier le menu");
         turned(&mut window);
         assert!(window.query_by_label("Nouvelle tâche").is_some(), "{finish}: back");

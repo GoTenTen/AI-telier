@@ -394,7 +394,7 @@ impl App {
             }
         }
         let edge = if face.asking { WAIT } else if member.finished { OK.gamma_multiply(0.55) } else { theme::HELD() };
-        painter.rect(card, theme::round(11.0), if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge), egui::StrokeKind::Inside);
+        glass::slab(painter, card, theme::round(11.0), if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge));
         living_state(painter, card, theme::round(11.0), face.life, self.drift(ui.ctx()));
         let (left, right, top) = (card.left() + 13.0, card.right() - 13.0, card.top());
         let small = || FontId::proportional(11.5);
@@ -449,7 +449,7 @@ fn apart_line(ui: &egui::Ui, member: &Member, place: Rect, time: f64) -> bool {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("À part : {}{}", face.name, if face.asking { " (question)" } else { "" })));
     let painter = ui.painter();
     let edge = if face.asking { WAIT } else { theme::EDGE() };
-    painter.rect(place, 9.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    glass::slab(painter, place, 9.0, if response.hovered() { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.0, edge));
     logo(painter, pos2(place.left() + 18.0, place.center().y), 16.0, &face.kind);
     let name = line(painter, &face.name, FontId::proportional(13.0), theme::TEXT(), place.width() - if face.asking { 80.0 } else { 62.0 });
     painter.galley(pos2(place.left() + 34.0, place.center().y - name.size().y / 2.0), name, theme::TEXT());

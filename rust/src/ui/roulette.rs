@@ -853,7 +853,12 @@ impl App {
     fn card(&mut self, ui: &mut egui::Ui, face: &Face, open: &Open, card: Rect, salt: &str, tools: f32) {
         // Nothing behind answers through it.
         ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
-        ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
+        // A chat is on glass; a terminal keeps a plain ground for its colours.
+        if glass::worn() && open.terminal(&face.pane).is_none_or(|terminal| self.shows_chat(terminal)) && face.pane != Pane::Blender {
+            glass::pane(ui.painter(), card, theme::round(12.0), theme::PANEL(), 0.72);
+        } else {
+            ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
+        }
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(ui.painter(), card, face, false, tools, time);
         let title = Rect::from_min_size(card.min, vec2(card.width(), HEAD));

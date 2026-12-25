@@ -74,7 +74,7 @@ pub(super) fn in_columns(ui: &mut egui::Ui, count: usize, mut add: impl FnMut(&m
 
 /// A panel of the settings or of a project's page.
 pub(super) fn panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(theme::round(11.0)).inner_margin(15).show(ui, |ui| {
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(theme::round(11.0)).inner_margin(15).glazed(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -160,7 +160,7 @@ fn segments(ui: &mut egui::Ui, label: &str, value: &str, options: &[(&'static st
     let track = egui::Rect::from_min_size(if beside { egui::pos2(row.right() - wide, row.center().y - 15.0) } else { egui::pos2(row.left(), row.top() + 24.0) }, vec2(wide, 30.0));
     let line = if beside { row.center().y } else { row.top() + 12.0 };
     ui.painter().galley(egui::pos2(row.left(), line - named.size().y / 2.0), named, theme::TEXT());
-    ui.painter().rect(track, 15.0, theme::IDLE(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+    ui.painter().rect(track, 15.0, if theme::is_glass() { theme::STRONG().gamma_multiply(0.07) } else { theme::IDLE() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
     let mut left = track.left() + 3.0;
     let mut picked = None;
     for ((id, name), width) in options.iter().zip(widths) {
@@ -315,7 +315,7 @@ impl App {
             if lit > 0.0 && !theme::is_plain() {
                 painter.add(egui::Shadow { offset: [0, 0], blur: (18.0 * lit) as u8, spread: 0, color: theme::ACCENT().gamma_multiply(0.22 * lit) }.as_shape(rect, round));
             }
-            painter.rect(rect, round, theme::mix(theme::CARD(), theme::HOVER(), 0.35 * lit), egui::Stroke::new(1.0, theme::mix(theme::EDGE(), theme::ACCENT(), 0.8 * lit)), egui::StrokeKind::Inside);
+            glass::slab(painter, rect, round, theme::mix(theme::CARD(), theme::HOVER(), 0.35 * lit), egui::Stroke::new(1.0, theme::mix(theme::EDGE(), theme::ACCENT(), 0.8 * lit)));
             let spot = egui::Rect::from_min_size(rect.min + vec2(17.0, 17.0), vec2(40.0, 40.0));
             let [from, to] = subject.colours.map(|(r, g, b)| Color32::from_rgb(r, g, b));
             theme::gradient_box(painter, spot, theme::round(8.0), from, to);

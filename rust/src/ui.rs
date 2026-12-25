@@ -10,7 +10,7 @@ use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, vec2};
 use serde_json::Value;
 
-use crate::glass;
+use crate::glass::{self, Glazed};
 use crate::theme::Finish;
 use crate::atelier::{AGENT_EFFORTS, Account, Atelier, CLAUDE_EFFORTS, Changes, FileChange, CLAUDE_MODELS, IMAGE_COUNT, Problem, SUPER_LIMITS, image_kind};
 use crate::opencode::Agent;
@@ -217,7 +217,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         let title = self.title(pane);
         ui.allocate_response(egui::Vec2::ZERO, Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
         if theme::is_glass() {
-            ui.painter().rect_filled(ui.max_rect(), 8.0, theme::PANEL());
+            glass::pane(ui.painter(), ui.max_rect(), 8.0, theme::PANEL(), 0.78);
         }
         egui::Frame::new().inner_margin(4.0).show(ui, |ui| {
             match pane {
@@ -445,16 +445,18 @@ fn home_row(ui: &mut egui::Ui, rect: egui::Rect, id: (&str, usize), row: &HomeRo
     let (above, below) = (rect.top() + 20.0, rect.top() + 40.0);
     mark(painter, egui::pos2(rect.left() + 22.0, above));
     let (text, font) = (rect.left() + 42.0, egui::FontId::proportional(12.0));
-    let ink = theme::mix(theme::WEAK(), theme::ACCENT(), 0.35 + 0.65 * lit);
+    // On glass, a colour of the background can be near the quiet grey: brighter there.
+    let quiet = if theme::is_glass() { theme::mix(theme::WEAK(), theme::TEXT(), 0.6) } else { theme::WEAK() };
+    let ink = if theme::is_glass() { theme::mix(theme::TEXT(), theme::STRONG(), lit) } else { theme::mix(quiet, theme::ACCENT(), 0.35 + 0.65 * lit) };
     let end = painter.text(egui::pos2(rect.right() - 16.0, if row.when.is_empty() { rect.center().y } else { above }), egui::Align2::RIGHT_CENTER, row.does, egui::FontId::proportional(13.0), ink);
-    let then = painter.text(egui::pos2(rect.right() - 16.0, below), egui::Align2::RIGHT_CENTER, &row.when, font.clone(), theme::WEAK());
+    let then = painter.text(egui::pos2(rect.right() - 16.0, below), egui::Align2::RIGHT_CENTER, &row.when, font.clone(), quiet);
     let (shown, _) = elide(ui, row.name, &theme::bold(14.0), end.left() - text - 12.0);
     painter.text(egui::pos2(text, above), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
     if let Some(font) = theme::icon_font(12.0) {
-        painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, theme::WEAK());
+        painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, quiet);
     }
     let (shown, _) = elide(ui, row.words, &font, then.left().min(end.left()) - text - 32.0);
-    painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, theme::WEAK());
+    painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, quiet);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1098,7 +1100,7 @@ fn foot_link(ui: &mut egui::Ui, text: &str) -> bool {
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(theme::round(10.0)).inner_margin(12).show(ui, |ui| {
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(theme::round(10.0)).inner_margin(12).glazed(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -1277,7 +1279,11 @@ fn sized_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, 
                 // A little darker than the accent: white is read on it.
                 theme::full_box(painter, rect, round, (theme::mix(theme::ACCENT(), Color32::BLACK, 0.16), theme::mix(theme::ACCENT2(), Color32::BLACK, 0.16)), lit, held);
             } else {
-                painter.rect_filled(rect, round, BAD.gamma_multiply(0.09 + 0.14 * lit));
+                if glass::worn() {
+                    glass::pane(painter, rect, round, BAD, 0.16 + 0.18 * lit);
+                } else {
+                    painter.rect_filled(rect, round, BAD.gamma_multiply(0.09 + 0.14 * lit));
+                }
             }
         } else if look == Look::Main && enabled {
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
@@ -1289,7 +1295,7 @@ fn sized_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, 
                     let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
                     theme::button_box(painter, rect, round, lit, held);
                 }
-                _ => { painter.rect_filled(rect, round, fill); }
+                _ => { painter.rect_filled(rect, round, if glass::worn() { fill.gamma_multiply(0.5) } else { fill }); }
             }
         }
         if look == Look::Danger {
@@ -3228,9 +3234,11 @@ impl App {
             let rect = rect.translate(vec2(0.0, -3.0 * lit));
             if lit > 0.0 {
                 theme::neon_box(painter, rect, theme::round(12.0), lit, lit, 0.0);
-                painter.rect_filled(rect.shrink(1.5), theme::round(12.0) - 1.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
+                if !glass::worn() {
+                    painter.rect_filled(rect.shrink(1.5), theme::round(12.0) - 1.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
+                }
             } else {
-                painter.rect(rect, theme::round(12.0), theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+                glass::slab(painter, rect, theme::round(12.0), theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()));
             }
             let inside = rect.shrink(16.0);
             if let Some(font) = theme::icon_font(22.0) {
@@ -4797,6 +4805,8 @@ impl App {
             if fold_button(ui, false).clicked() {
                 self.setting("side", "open");
             }
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            self.home_button(ui, rect);
             let waiting = self.waiting.len();
             if waiting > 0 {
                 ui.add_space(8.0);
@@ -4809,7 +4819,7 @@ impl App {
     /// Where that bubble is: taller with a number under its arrow.
     fn rail_place(&self, ctx: &egui::Context) -> egui::Rect {
         let number = !self.waiting.is_empty() || !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty();
-        egui::Rect::from_min_size(ctx.content_rect().min + vec2(6.0, 8.0), vec2(36.0, if number { 60.0 } else { 36.0 }))
+        egui::Rect::from_min_size(ctx.content_rect().min + vec2(6.0, 8.0), vec2(36.0, if number { 94.0 } else { 70.0 }))
     }
 
     /// The side panel folded into one bubble, which is all of it the button that brings it
@@ -4842,11 +4852,35 @@ impl App {
         };
         let mut hint = "Déplier le menu".to_owned();
         if number > 0 {
-            painter.text(egui::pos2(place.center().x, place.top() + 42.0), egui::Align2::CENTER_CENTER, number.to_string(), theme::bold(13.0), ink);
+            painter.text(egui::pos2(place.center().x, place.top() + 78.0), egui::Align2::CENTER_CENTER, number.to_string(), theme::bold(13.0), ink);
             hint += &format!(" · {number} {more}");
         }
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
             self.setting("side", "open");
+        }
+        // Over the bubble, which is a button itself.
+        self.home_button(ui, egui::Rect::from_center_size(egui::pos2(place.center().x, place.top() + 50.0), vec2(28.0, 28.0)));
+    }
+
+    /// The way home while the side panel is folded.
+    fn home_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let response = ui.interact(rect, ui.id().with("folded home"), Sense::click());
+        let here = self.tab == Tab::Home;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, here, "Accueil"));
+        let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(ui.ctx().content_rect());
+        let strength = (0.40 * lit).max(if here { 0.26 } else { 0.0 });
+        if strength > 0.0 {
+            painter.circle_filled(rect.center(), 14.0, theme::ACCENT().gamma_multiply(strength));
+        }
+        let ink = theme::mix(theme::WEAK(), theme::STRONG(), if here { 1.0 } else { lit });
+        match theme::icon_font(15.0) {
+            Some(font) => { painter.text(rect.center(), egui::Align2::CENTER_CENTER, icon::HOME, font, ink); }
+            None => { painter.text(rect.center(), egui::Align2::CENTER_CENTER, "⌂", egui::FontId::proportional(16.0), ink); }
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Accueil").clicked() {
+            self.go(Tab::Home, None);
         }
     }
 
@@ -4949,6 +4983,7 @@ impl App {
             let window = ctx.content_rect();
             ui.painter().rect_filled(window, 0.0, theme::DEEP());
             theme::aurora(ui.painter(), window, self.drift(&ctx));
+            glass::ground(ui.painter(), window);
         }
         // A probe shows one moment of it folding: ATELIER_PROBE_FOLD=0.6.
         let moment = std::env::var("ATELIER_PROBE_FOLD").ok().filter(|_| self.probe.is_some()).and_then(|at| at.parse().ok());
@@ -5029,6 +5064,7 @@ impl App {
         self.signing_card(&ctx);
         self.play_opening(&ctx);
         self.blender_card(&ctx);
+        glass::glaze_overlays(&ctx);
     }
 }
 
