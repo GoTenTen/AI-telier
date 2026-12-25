@@ -88,6 +88,11 @@ fn main() {
     if argv.first().map(String::as_str) == Some("-p") {
         let mut question = String::new();
         std::io::stdin().read_to_string(&mut question).unwrap();
+        // For pictures: the title asked for is the task itself, its first line.
+        if std::env::var("FAKE_CLI_TITLES").is_ok() {
+            println!("{}", question.lines().skip_while(|l| *l != "<task>").nth(1).unwrap_or_default());
+            return;
+        }
         println!("answer to: {}", question.trim());
         return;
     }

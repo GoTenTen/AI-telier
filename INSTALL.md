@@ -91,9 +91,6 @@ cd Atelier-rust
 git checkout main
 ```
 
-Si le dépôt est privé, une fenêtre GitHub s'ouvre la première fois :
-connecte-toi avec ton compte GitHub.
-
 ## 4. Fabriquer `Ai-telier.exe`
 
 ```powershell
@@ -149,7 +146,7 @@ faut un abonnement Claude (Pro ou Max).
 
 ## 7. Antigravity (facultatif)
 
-Pour les **super agents** (« Nouvelle mission »), qui tournent sur les
+Pour les **super agents** (« Nouveau super agent »), qui tournent sur les
 modèles de Google.
 
 1. Installe-le :
@@ -210,7 +207,7 @@ de l'Ai-telier marche sans.
 3. **Le modèle** : télécharge **`Ternary-Bonsai-2-27B-PTQ1_0.gguf`** depuis
    https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf (onglet
    « Files ») dans `C:\Dev\tools-ext\models`.
-4. Dans l'Ai-telier, onglet **Modèle**, lance le modèle.
+4. Dans l'Ai-telier, page **Modèle local**, lance le modèle.
 
 Si tu mets ces fichiers ailleurs, indique les chemins dans le fichier de
 réglages (voir « Les réglages » plus bas), aux lignes `llama.server`,
@@ -218,7 +215,7 @@ réglages (voir « Les réglages » plus bas), aux lignes `llama.server`,
 
 ## 10. Rojo, pour les projets Roblox (facultatif)
 
-Seulement pour un jeu Roblox comme LaMenace. Installe **Rokit**
+Seulement pour un jeu Roblox. Installe **Rokit**
 (https://github.com/rojo-rbx/rokit, section « Installation »), puis dans le
 dossier du jeu :
 
@@ -233,11 +230,11 @@ L'Ai-telier trouve Rojo dans `C:\Users\<toi>\.rokit\bin`.
 ## Premier lancement
 
 1. Ouvre l'Ai-telier (menu Démarrer ou barre des tâches).
-2. Onglet **Projets**, **Ajouter un dossier** : choisis le dossier de ton
+2. Page **Mes projets**, **Ajouter un dossier** : choisis le dossier de ton
    projet. Il doit être un dépôt Git, par exemple un `git clone` de ton jeu.
-3. Onglet **Paramètres** : vérifie que Claude Code (et Antigravity si tu
+3. **Paramètres → Comptes** : vérifie que Claude Code (et Antigravity si tu
    l'as) affiche **Connecté**.
-4. Onglet **Travail** : **Session libre** pour parler au chef d'orchestre,
+4. Page **Travail** : **Session libre** pour parler au chef d'orchestre,
    **Nouvelle tâche** pour lancer Claude sur une tâche.
 
 ## Les réglages
@@ -253,7 +250,9 @@ L'Ai-telier écoute sur le port 7879 de ton PC (seulement en local).
 
 ## Mettre à jour l'Ai-telier
 
-**Ferme l'Ai-telier d'abord**, sinon Windows refuse de remplacer le fichier
+Le plus simple : **Paramètres → Mises à jour → Mettre à jour**, puis **Redémarrer**.
+
+À la main : **ferme l'Ai-telier d'abord**, sinon Windows refuse de remplacer le fichier
 (« Accès refusé »). Puis :
 
 ```powershell
