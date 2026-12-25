@@ -169,6 +169,24 @@ pub fn keep_updaters_quiet() {
     unsafe { std::env::set_var(AGY_NO_UPDATE, "true") };
 }
 
+/// Hides or shows what this thread's windows draw, while Windows takes them for shown. A window
+/// that opens maximized is shown small, grows, then loses its title bar: under this veil, nothing
+/// of it is seen.
+pub fn veil(on: bool) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+    unsafe extern "system" fn set(window: HWND, on: LPARAM) -> i32 {
+        let on = on as i32;
+        for what in [DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_CLOAK] {
+            unsafe { DwmSetWindowAttribute(window, what as u32, (&raw const on).cast(), size_of::<i32>() as u32) };
+        }
+        1
+    }
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(set), on as LPARAM) };
+}
+
 /// Without its title bar, a maximized window covers the whole screen, and Windows would take it
 /// for a game: a taskbar that hides itself would no longer come up over it. This says it is not one.
 /// For the windows of this thread, before they show.

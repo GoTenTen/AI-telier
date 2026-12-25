@@ -813,4 +813,22 @@ veut qu'on s'inspire d'Apple seulement**, pas des autres guides (Fluent, Carbon�
   quand la souris passe. Mis à 0. Vérifié aussi, sur un bureau à part : `agy -p
   /usage`, `agy update`, `claude auth status` et `nvidia-smi` n'ouvrent aucune
   fenêtre. Pas vérifié : les sessions Claude avec ses MCP et ses hooks à lui.
+  L'autre cause était à l'ouverture de l'app : voir la fin du fichier.
 - Photo : `ATELIER_PROBE_OPEN=updating` montre la mise à jour en cours.
+
+## Tableaux et liens dans le chat, ouverture sans saut (2026-12-25)
+
+Maquette faite dans le chat et validée par le joueur.
+
+- `ui/written.rs` : une ligne écrite par un agent (`runs` : gras, code, liens) et ses
+  tableaux (`table`). `chat::markdown` reçoit le dossier de la session, d'où les
+  fichiers sont cherchés. Les nombres vont à droite ; un tableau trop large passe
+  à la ligne dans ses cases, puis glisse sur le côté.
+- Site : `http(s)` seulement, dans le navigateur, son adresse au survol. Fichier :
+  dans VS Code à la ligne (`--goto`), sinon l'Explorateur. **Un lien ne lance jamais
+  un programme** (`opener`) et ne va jamais sur une autre machine (`found`).
+- `written::bare` : le texte sans ses signes, pour la recherche et les cartes de côté.
+- Ouverture agrandie : winit montrait la fenêtre petite, l'agrandissait, puis sa
+  barre partait. `system::veil` la cache (DWM) jusqu'à ce qu'elle soit prête
+  (`lift_veil`, 1,5 s au plus). `tools/window_check.py` dit chaque état et `veiled`.
+- Photo : `TABLE=1` avec `tools/probe.py`.

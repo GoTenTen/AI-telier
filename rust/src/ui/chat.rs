@@ -2,6 +2,7 @@
 //! which keeps running behind. See `crate::chat` for what is read and how.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Stroke};
@@ -96,8 +97,8 @@ impl Find {
         self.hits = if wanted.is_empty() { Vec::new() } else {
             items.iter().enumerate().rev().filter(|(_, item)| match item {
                 Item::Asked(text) => !places(&plain(&asked_words(text)), &wanted).is_empty(),
-                // As it is drawn: without the signs for bold and code.
-                Item::Said(text) => !places(&plain(&text.replace("**", "").replace('`', "")), &wanted).is_empty(),
+                // As it is drawn: without its signs.
+                Item::Said(text) => !places(&plain(&written::bare(text)), &wanted).is_empty(),
                 _ => false,
             }).map(|(at, _)| at).collect()
         };
@@ -155,7 +156,7 @@ thread_local! {
 }
 
 /// Adds a text to a line, the words looked for on a light of their own.
-fn append_marked(job: &mut LayoutJob, text: &str, format: &TextFormat) {
+pub(super) fn append_marked(job: &mut LayoutJob, text: &str, format: &TextFormat) {
     MARKED.with_borrow(|wanted| {
         let letters: Vec<char> = text.chars().collect();
         let mut from = 0;
@@ -525,7 +526,7 @@ impl App {
                 }
                 Item::Pictures(sent) => pictures::sent(ui, &mut self.textures, sent, width),
                 Item::Said(text) => {
-                    let place = bubble(ui, text, width, theme::CARD(), theme::TEXT());
+                    let place = bubble(ui, text, width, theme::CARD(), theme::TEXT(), &terminal.spec.folder);
                     found(ui, at, place);
                     copy_beside(ui, at, place, false, "Copier la réponse", || text.clone());
                 }
@@ -778,11 +779,11 @@ fn asked_words(text: &str) -> String {
 }
 
 /// Claude's message, on the left. Where it was drawn.
-fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32) -> egui::Rect {
+fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32, base: &Path) -> egui::Rect {
     let most = (width * BUBBLE_SHARE).max(160.0);
     egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_max_width(most);
-        markdown(ui, text, ink);
+        markdown(ui, text, ink, base);
     }).response.rect
 }
 
@@ -865,10 +866,15 @@ fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> (bool,
     (toggled, drawn.response.rect)
 }
 
-/// Claude writes in Markdown: titles, lists, **bold**, `code` and code blocks.
-pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
+/// Claude writes in Markdown: titles, lists, tables, **bold**, `code`, links and code blocks.
+/// The files it names are looked for from `base`.
+pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32, base: &Path) {
     let mut code: Option<String> = None;
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        at += 1;
         if line.trim_start().starts_with("```") {
             match code.take() {
                 Some(block) => code_block(ui, &block),
@@ -883,6 +889,11 @@ pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
             block.push_str(line);
             continue;
         }
+        if let Some((table, long)) = written::table(&lines[at - 1..]) {
+            table.show(ui, ui.id().with(("table", at)), ink, base);
+            at += long - 1;
+            continue;
+        }
         let trimmed = line.trim_start();
         if trimmed.is_empty() {
             ui.add_space(4.0);
@@ -891,7 +902,7 @@ pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
         let heading = trimmed.chars().take_while(|c| *c == '#').count();
         if heading > 0 && trimmed[heading..].starts_with(' ') {
             ui.add_space(2.0);
-            ui.label(RichText::new(trimmed[heading..].trim()).font(theme::bold(if heading <= 2 { 15.0 } else { 14.0 })).color(ink));
+            written::line(ui, "", trimmed[heading..].trim(), &theme::bold(if heading <= 2 { 15.0 } else { 14.0 }), ink, base);
             continue;
         }
         let indent = (line.len() - trimmed.len()) as f32 * 4.0;
@@ -905,54 +916,12 @@ pub(super) fn markdown(ui: &mut egui::Ui, text: &str, ink: Color32) {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(indent);
             ui.spacing_mut().item_spacing.x = 0.0;
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = ui.available_width();
-            let body = FontId::proportional(14.0);
-            if !lead.is_empty() {
-                job.append(&lead, 0.0, TextFormat::simple(body.clone(), theme::WEAK()));
-            }
-            inline(&mut job, rest, &body, ink);
-            ui.add(egui::Label::new(job).wrap());
+            written::line(ui, &lead, rest, &FontId::proportional(14.0), ink, base);
         });
     }
     if let Some(block) = code {
         code_block(ui, &block);
     }
-}
-
-/// **bold** and `code` inside a line.
-fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
-    let mut bold = false;
-    let mut code = false;
-    let mut piece = String::new();
-    let flush = |job: &mut LayoutJob, piece: &mut String, bold: bool, code: bool| {
-        if piece.is_empty() {
-            return;
-        }
-        let format = if code {
-            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: theme::IDLE(), ..Default::default() }
-        } else if bold {
-            TextFormat::simple(theme::bold(body.size), ink)
-        } else {
-            TextFormat::simple(body.clone(), ink)
-        };
-        append_marked(job, piece, &format);
-        piece.clear();
-    };
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '`' {
-            flush(job, &mut piece, bold, code);
-            code = !code;
-        } else if c == '*' && !code && chars.peek() == Some(&'*') {
-            chars.next();
-            flush(job, &mut piece, bold, code);
-            bold = !bold;
-        } else {
-            piece.push(c);
-        }
-    }
-    flush(job, &mut piece, bold, code);
 }
 
 fn code_block(ui: &mut egui::Ui, code: &str) {

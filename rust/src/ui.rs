@@ -32,6 +32,7 @@ mod settings;
 mod sign;
 mod team;
 mod window_bar;
+mod written;
 use pages::Library;
 use settings::tick;
 
@@ -4765,6 +4766,9 @@ impl App {
             Some((viewport.outer_rect?, viewport.inner_rect?, viewport.maximized.unwrap_or(false), viewport.minimized.unwrap_or(false)))
         });
         let Some((outer, inner, maximized, minimized)) = seen else { return };
+        if self.veiled() {
+            return;
+        }
         // As the window is without the bigger text, which it does not start with.
         let (outer, inner) = (outer * ctx.zoom_factor(), inner * ctx.zoom_factor());
         if minimized {
