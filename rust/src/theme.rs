@@ -331,7 +331,7 @@ fn style(style: &mut egui::Style) {
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.faint_bg_color = CARD();
-    visuals.extreme_bg_color = DEEP();
+    visuals.extreme_bg_color = glass::sunk(DEEP());
     visuals.code_bg_color = DEEP();
     visuals.override_text_color = None;
     visuals.weak_text_color = Some(WEAK());

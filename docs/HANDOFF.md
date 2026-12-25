@@ -723,7 +723,9 @@ partout ». Branche `claude/glass-everywhere`.
 - `theme::button_box`, `full_box`, `neon_box`, `living_box` sont en verre d'eux-mêmes.
 - Fenêtres, menus et listes : `glass::glaze_overlays`, en fin d'image, remplace
   les cadres peints avec la couleur `theme::CARD()` au-dessus de la page.
-- Une discussion est sur du verre ; un terminal garde son fond uni, pour ses couleurs.
+- Une discussion est sur du verre (`glass::SESSION`), ses bulles sur du verre
+  clair (`Frame::…clear`), les cartes de derrière aussi ; un terminal garde son
+  fond uni dans la roulette, pour ses couleurs.
 - `App::home_button` : Accueil dans la bulle du menu replié, et sous la flèche
   dans les autres styles.
 - `glass::ground` : une seule copie du fond, partagée par les cartes posées

@@ -688,7 +688,12 @@ impl App {
         let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
         let mut painter = ui.painter().with_clip_rect(carry.inverse().mul_rect(stage).intersect(middle));
         painter.multiply_opacity(seen);
-        painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
+        let clear = glass::worn() && open.terminal(&face.pane).is_none_or(|terminal| self.shows_chat(terminal)) && face.pane != Pane::Blender;
+        if clear {
+            glass::pane(&painter, middle, theme::round(12.0), theme::PANEL(), glass::SESSION);
+        } else {
+            painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
+        }
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
         head(&painter, middle, face, far > 0.0, 0.0, time);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
@@ -712,7 +717,8 @@ impl App {
             logo(&inside, body.center(), 90.0, &face.kind);
         }
         let dim = between(&DIM, far.abs()) * if response.hovered() { 0.55 } else { 1.0 };
-        painter.rect_filled(middle, theme::round(12.0), theme::DEEP().gamma_multiply(dim));
+        // Glass behind stays glass: less dark over it.
+        painter.rect_filled(middle, theme::round(12.0), theme::DEEP().gamma_multiply(if clear { 0.5 * dim } else { dim }));
         let edge = if face.asking { WAIT } else if response.hovered() { theme::WEAK() } else { theme::HELD() };
         painter.rect_stroke(middle, theme::round(12.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         // Fainter the further it is; its glow goes past the card, not past the stage.
@@ -855,7 +861,7 @@ impl App {
         ui.interact(card, egui::Id::new(("roulette", salt)), Sense::click_and_drag());
         // A chat is on glass; a terminal keeps a plain ground for its colours.
         if glass::worn() && open.terminal(&face.pane).is_none_or(|terminal| self.shows_chat(terminal)) && face.pane != Pane::Blender {
-            glass::pane(ui.painter(), card, theme::round(12.0), theme::PANEL(), 0.72);
+            glass::pane(ui.painter(), card, theme::round(12.0), theme::PANEL(), glass::SESSION);
         } else {
             ui.painter().rect_filled(card, theme::round(12.0), theme::PANEL());
         }
@@ -1067,7 +1073,7 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
         let width = galley.size().x + 28.0;
         let left = if mine { body.right() - width } else { body.left() };
         if boxed {
-            let fill = if mine { theme::ACCENT().gamma_multiply(0.28) } else { theme::CARD() };
+            let fill = if mine { theme::ACCENT().gamma_multiply(0.28) } else if theme::is_glass() { theme::STRONG().gamma_multiply(0.10) } else { theme::CARD() };
             painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(width, height)), 14.0, fill);
         }
         painter.galley(pos2(left + if boxed { 14.0 } else { 4.0 }, y + if boxed { 10.0 } else { 3.0 }), galley, ink);

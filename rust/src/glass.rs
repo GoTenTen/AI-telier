@@ -17,6 +17,9 @@ use crate::theme;
 /// which is read over words.
 const CARD: f32 = 0.5;
 const OVER: f32 = 0.74;
+/// The card a session is in, and what is said in it: a clear veil that lifts it off the card.
+pub const SESSION: f32 = 0.42;
+const SAID: f32 = 0.10;
 
 /// How far its shadow and what it bends go past it, in points.
 const AROUND: f32 = 24.0;
@@ -139,6 +142,32 @@ pub fn slab(painter: &Painter, rect: Rect, radius: f32, fill: Color32, stroke: S
 /// A frame whose fill is glass when the window wears it.
 pub trait Glazed {
     fn glazed<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
+    /// The same in clear glass, for what lies on a card of glass; `tint` colours it, as much as it is opaque.
+    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
+}
+
+/// The light of clear glass.
+fn veil() -> Color32 {
+    if theme::is_light() { Color32::WHITE } else { theme::STRONG() }
+}
+
+/// What lies in a card of glass, darker than it: a block of code, a tool's answer.
+pub fn sunk(fill: Color32) -> Color32 {
+    if worn() { fill.gamma_multiply(0.45) } else { fill }
+}
+
+fn framed<R>(frame: Frame, ui: &mut Ui, (tint, amount): (Color32, f32), add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    let (stroke, radius, out) = (frame.stroke, frame.corner_radius.nw as f32, frame.outer_margin);
+    let under = ui.painter().add(Shape::Noop);
+    // The edge keeps its room, so nothing moves from a finish to another.
+    let bare = Frame { fill: Color32::TRANSPARENT, stroke: Stroke::new(stroke.width, Color32::TRANSPARENT), shadow: Default::default(), ..frame };
+    let shown = bare.show(ui, add);
+    let rect = shown.response.rect - out;
+    if ui.is_rect_visible(rect) {
+        let card = ui.layer_id().order == Order::Background;
+        ui.painter().set(under, Shape::Vec(vec![made(rect, radius, tint, amount, ui.opacity(), card), edge(rect, radius, stroke)]));
+    }
+    shown
 }
 
 impl Glazed for Frame {
@@ -146,17 +175,16 @@ impl Glazed for Frame {
         if !worn() {
             return self.show(ui, add);
         }
-        let (fill, stroke, radius, out) = (self.fill, self.stroke, self.corner_radius.nw as f32, self.outer_margin);
-        let under = ui.painter().add(Shape::Noop);
-        // The edge keeps its room, so nothing moves from a finish to another.
-        let bare = Frame { fill: Color32::TRANSPARENT, stroke: Stroke::new(stroke.width, Color32::TRANSPARENT), shadow: Default::default(), ..self };
-        let shown = bare.show(ui, add);
-        let rect = shown.response.rect - out;
-        if ui.is_rect_visible(rect) {
-            let card = ui.layer_id().order == Order::Background;
-            ui.painter().set(under, Shape::Vec(vec![made(rect, radius, fill, CARD, ui.opacity(), card), edge(rect, radius, stroke)]));
+        let fill = self.fill;
+        framed(self, ui, (fill, CARD), add)
+    }
+
+    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        if !worn() {
+            return self.show(ui, add);
         }
-        shown
+        let look = tint.map_or((veil(), if theme::is_light() { 0.38 } else { SAID }), |tint| (tint, 0.34));
+        framed(self, ui, look, add)
     }
 }
 

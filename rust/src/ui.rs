@@ -212,12 +212,16 @@ impl Panes<'_> {
 }
 
 impl egui_tiles::Behavior<Pane> for Panes<'_> {
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> Color32 {
+        if theme::is_glass() { Color32::TRANSPARENT } else if visuals.dark_mode { visuals.extreme_bg_color } else { (egui::Rgba::from(visuals.panel_fill) * egui::Rgba::from_gray(0.8)).into() }
+    }
+
     fn pane_ui(&mut self, ui: &mut egui::Ui, _tile: egui_tiles::TileId, pane: &mut Pane) -> egui_tiles::UiResponse {
         // The tab paints its title without naming it for screen readers.
         let title = self.title(pane);
         ui.allocate_response(egui::Vec2::ZERO, Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
         if theme::is_glass() {
-            glass::pane(ui.painter(), ui.max_rect(), 8.0, theme::PANEL(), 0.78);
+            glass::pane(ui.painter(), ui.max_rect(), 8.0, theme::PANEL(), glass::SESSION);
         }
         egui::Frame::new().inner_margin(4.0).show(ui, |ui| {
             match pane {
@@ -257,7 +261,7 @@ impl egui_tiles::Behavior<Pane> for Panes<'_> {
         let response = ui.interact(rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
         let response = if draggable { response.on_hover_cursor(self.tab_hover_cursor_icon()) } else { response };
         if ui.is_rect_visible(rect) && !state.is_being_dragged {
-            let fill = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);
+            let fill = glass::sunk(self.tab_bg_color(ui.visuals(), tiles, tile_id, state));
             let painter = ui.painter();
             if state.active {
                 let moving = self.app.moving();

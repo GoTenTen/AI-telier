@@ -274,7 +274,9 @@ impl App {
         let elsewhere = alive && menu.is_none() && crate::terminal::asks_the_player(&screen);
         // In the roulette, the card is its frame.
         if !self.shows_roulette() {
-            ui.painter().rect_filled(rect, 8.0, theme::PANEL());
+            if !crate::glass::worn() {
+                ui.painter().rect_filled(rect, 8.0, theme::PANEL());
+            }
             ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         }
         let inner = rect.shrink2(vec2(14.0, 10.0));
@@ -564,7 +566,7 @@ impl App {
     pub(super) fn send_button(&mut self, ui: &mut egui::Ui, terminal: &Terminal) -> bool {
         let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
         let ready = self.chats.entry(terminal.id.clone()).or_default().ready();
-        let fill = if !ready { theme::IDLE() } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
+        let fill = if !ready { if theme::is_glass() { theme::STRONG().gamma_multiply(0.12) } else { theme::IDLE() } } else if response.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() };
         ui.painter().circle_filled(rect.center(), 17.0, fill);
         match theme::icon_font(15.0) {
             Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, '\u{E74A}', font, theme::DEEP()); }
@@ -768,7 +770,7 @@ fn asked_words(text: &str) -> String {
 /// Claude's message, on the left. Where it was drawn.
 fn bubble(ui: &mut egui::Ui, text: &str, width: f32, fill: Color32, ink: Color32) -> egui::Rect {
     let most = (width * BUBBLE_SHARE).max(160.0);
-    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).glazed(ui, |ui| {
+    egui::Frame::new().fill(fill).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).clear(ui, None, |ui| {
         ui.set_max_width(most);
         markdown(ui, text, ink);
     }).response.rect
@@ -804,7 +806,7 @@ fn fitted(ui: &egui::Ui, text: &str, font: FontId, most: f32) -> f32 {
 fn asked_bubble(ui: &mut egui::Ui, text: &str, width: f32, open: bool) -> (bool, egui::Rect) {
     let most = (width * BUBBLE_SHARE).max(160.0);
     let mut toggled = false;
-    let drawn = egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+    let drawn = egui::Frame::new().fill(theme::ACCENT().gamma_multiply(0.28)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(14, 10)).clear(ui, Some(theme::ACCENT()), |ui| {
         // Laid from the right, the bubble would take all the room it may: its width is measured first.
         let pieces = crate::chat::pieces(text);
         let (body, small) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));
@@ -918,7 +920,7 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
             return;
         }
         let format = if code {
-            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: theme::IDLE(), ..Default::default() }
+            TextFormat { font_id: FontId::monospace(13.0), color: ink, background: if theme::is_glass() { theme::STRONG().gamma_multiply(0.12) } else { theme::IDLE() }, ..Default::default() }
         } else if bold {
             TextFormat::simple(theme::bold(body.size), ink)
         } else {
@@ -946,7 +948,7 @@ fn inline(job: &mut LayoutJob, text: &str, body: &FontId, ink: Color32) {
 fn code_block(ui: &mut egui::Ui, code: &str) {
     // Room on the right for its button.
     let margin = egui::Margin { left: 10, right: 34, top: 8, bottom: 8 };
-    let drawn = egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(margin).show(ui, |ui| {
+    let drawn = egui::Frame::new().fill(crate::glass::sunk(theme::DEEP())).corner_radius(6.0).inner_margin(margin).show(ui, |ui| {
         ui.add(egui::Label::new(RichText::new(code).monospace().size(12.5).color(theme::TEXT())).wrap());
     }).response.rect;
     let place = egui::Rect::from_center_size(egui::pos2(drawn.right() - 17.0, drawn.top() + 17.0), vec2(24.0, 24.0));
@@ -972,7 +974,14 @@ fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool 
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let edge = if tools.failed() { BAD.gamma_multiply(0.6) } else if response.hovered() { theme::HOVER() } else { theme::EDGE() };
-    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    if crate::glass::worn() {
+        // A light veil: many of these follow each other, and the card under them is glass already.
+        let clear = if theme::is_light() { Color32::WHITE.gamma_multiply(0.35) } else { theme::STRONG().gamma_multiply(if response.hovered() { 0.13 } else { 0.07 }) };
+        let edge = if tools.failed() { edge } else { theme::STRONG().gamma_multiply(if response.hovered() { 0.30 } else { 0.16 }) };
+        ui.painter().rect(rect, 10.0, clear, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    } else {
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    }
     let mut x = rect.left() + 10.0;
     let y = rect.center().y;
     if let Some(font) = theme::icon_font(13.0) {
@@ -999,7 +1008,7 @@ fn tool_line(ui: &mut egui::Ui, tools: &crate::chat::Tools, open: bool) -> bool 
 
 /// What each tool was asked and what it answered.
 fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
-    egui::Frame::new().fill(theme::DEEP()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+    egui::Frame::new().fill(crate::glass::sunk(theme::DEEP())).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         for call in &tools.calls {
             if !call.detail.is_empty() {
