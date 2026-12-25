@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Maquette Ai-telier : réglages, accueil, Rojo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;margin:0}
+:root{--ink:#eceaf0;--weak:#9a97a3;--acc:#6e8cff;--acc2:#a78bfa;--ok:#6abe78;--wait:#e5b454;--bad:#e66e64;--card:#17161af0;--edge:#ffffff1a}
+body{font:14px/1.4 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:#08080a;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.demo{display:flex;gap:18px;align-items:center;padding:7px 14px;background:#000;font-size:12.5px;color:var(--weak);flex-wrap:wrap}
+.demo span{display:flex;gap:4px;align-items:center}
+.demo button{padding:3px 10px;border-radius:8px;background:#1d1d22}.demo button.on{background:var(--acc);color:#fff}
+.app{flex:1;position:relative;display:flex;gap:18px;padding:10px;min-height:0;background:
+ radial-gradient(60% 60% at 45% 0%,#4a357a99,transparent),radial-gradient(50% 60% at 15% 100%,#1c5c5699,transparent),radial-gradient(50% 60% at 95% 80%,#3a4a9a99,transparent),#0c0b0e}
+/* verre */
+.glass{background:#1a191ea8;backdrop-filter:blur(18px) saturate(1.5);border:1px solid #ffffff2b;border-top-color:#ffffff55;box-shadow:0 8px 26px #0006}
+/* tous les boutons */
+.b{display:inline-flex;align-items:center;gap:9px;padding:8px 15px;border-radius:99px;background:linear-gradient(#ffffff17,#ffffff0b);border:1px solid #ffffff1f;border-top-color:#ffffff3d;transition:.16s;white-space:nowrap}
+.b:hover{background:linear-gradient(#6e8cff40,#a78bfa30);border-color:#8fa6ff99;box-shadow:0 0 16px #6e8cff40;transform:translateY(-1px)}
+.b:active{transform:scale(.97)}
+.b.main{background:linear-gradient(90deg,#5c78f0,#8f6ff0);border-color:#b9c4ff66;color:#fff}
+.b.main:hover{box-shadow:0 0 22px #7b86ff80}
+.b.bad{color:#ff9a92}.b.bad:hover{background:#e66e6430;border-color:#e66e64aa;box-shadow:0 0 16px #e66e6440}
+.b.ok{color:#9be0a8;border-color:#6abe7866}
+/* menu */
+.side{width:284px;border-radius:22px;padding:14px;display:flex;flex-direction:column;gap:3px;flex:none;background:#0f0f12c4}
+.brand{display:flex;align-items:center;font-weight:700;font-size:18px;padding:0 4px 10px}.brand b{color:var(--acc)}.brand i{margin-left:auto;font-style:normal;color:var(--weak);font-size:15px;letter-spacing:12px}
+.proj{display:flex;gap:10px;align-items:center;padding:7px;border-radius:14px;width:100%}.proj:hover,.nav:hover{background:#ffffff10}
+.sq{width:30px;height:30px;border-radius:9px;background:#2b6157;display:grid;place-items:center;font-weight:700;flex:none}
+.proj small{display:block;color:var(--weak)}
+.neon{margin:8px 0 3px;width:100%;border-radius:12px;padding:8px 14px;border:1.5px solid transparent;background:linear-gradient(#1d1a30,#1a2238) padding-box,linear-gradient(90deg,#a78bfa,#6e8cff,#4fb7c4) border-box}
+.nav{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:12px;width:100%;transition:.15s}
+.nav.on{background:linear-gradient(90deg,#6e8cff45,#6e8cff10);box-shadow:inset 3px 0 var(--acc)}
+.nav em{margin-left:auto;font-style:normal;font-size:12px;color:var(--weak)}
+.h{color:var(--weak);font-weight:600;font-size:12.5px;padding:12px 6px 3px}
+.dot{width:8px;height:8px;border-radius:9px;background:var(--ok);flex:none}
+svg.i{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.foot{margin-top:auto}
+/* bas A : anneaux + dock */
+.rings{display:flex;gap:8px;padding:4px 2px 10px}
+.ring{flex:1;display:flex;align-items:center;gap:10px;padding:8px;border-radius:16px;width:50%}.ring:hover{background:#ffffff10}
+.ring u{--p:10;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:700;text-decoration:none;flex:none;background:radial-gradient(#141418 60%,transparent 62%),conic-gradient(var(--c) calc(var(--p)*1%),#ffffff1c 0)}
+.ring small{display:block;color:var(--weak);font-size:11.5px}
+.dock{display:flex;justify-content:space-between;padding:6px;border-radius:20px;background:#ffffff0d;border:1px solid #ffffff18}
+.dock button{width:44px;height:40px;border-radius:14px;display:grid;place-items:center;transition:.16s;position:relative;color:#cfccd6}
+.dock button:hover{background:#6e8cff38;color:#fff;transform:translateY(-3px)}.dock .bad:hover{background:#e66e6440}
+.dock button.on{background:#6e8cff30;color:#fff}
+.dock button::after{content:attr(title);position:absolute;bottom:46px;left:50%;transform:translateX(-50%);background:#000c;padding:3px 9px;border-radius:8px;font-size:12px;opacity:0;pointer-events:none;white-space:nowrap}.dock button:hover::after{opacity:1}
+/* bas B : tuiles */
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.tiles button{padding:9px 11px;border-radius:14px;background:#ffffff0c;border:1px solid #ffffff14;display:flex;gap:9px;align-items:center;transition:.16s;font-size:13px}
+.tiles button:hover{background:#6e8cff2c;border-color:#8fa6ff80}.tiles .wide{grid-column:1/3;display:block}
+.tiles .on{background:#6e8cff30}
+.line{display:flex;align-items:center;gap:9px;font-size:12.5px;padding:3px 0}.line span:first-child{width:78px;color:var(--weak)}.line i{flex:1;height:5px;border-radius:9px;background:#ffffff1a;overflow:hidden}.line i::before{content:"";display:block;height:100%;border-radius:9px;width:var(--p);background:linear-gradient(90deg,#5c78f0,#a78bfa)}
+.bA .tiles,.bB .rings,.bB .dock{display:none}
+/* pages */
+main{flex:1;min-width:0;overflow:auto;padding:12px 16px 24px;container-type:inline-size}
+.page{display:none;max-width:1180px;margin:auto}.page.on{display:block;animation:in .25s}@keyframes in{from{opacity:0;transform:translateY(8px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+h1{font-size:27px;margin-bottom:2px}.sub{color:var(--weak);margin-bottom:18px}
+.crumb{display:flex;align-items:center;gap:12px;margin-bottom:18px}.crumb h1{margin:0}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.tile{border-radius:22px;padding:18px;display:flex;flex-direction:column;gap:10px;min-height:138px;transition:.18s;background:var(--card);border:1px solid var(--edge)}
+.tile:hover{border-color:#8fa6ff90;box-shadow:0 0 26px #6e8cff30;transform:translateY(-3px)}
+.tile .ic{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,var(--a),var(--z));color:#fff}
+.tile b{font-size:16px;display:block}.tile small{color:var(--weak);font-size:13px}.tile .top{display:flex;justify-content:space-between;color:var(--weak)}
+.panels{columns:3 330px;column-gap:14px}
+.panel{break-inside:avoid;margin-bottom:14px;border-radius:22px;padding:17px;background:var(--card);border:1px solid var(--edge)}
+.panel h3{font-size:15px;margin-bottom:3px}.panel p{color:var(--weak);font-size:13px;margin-bottom:12px}
+.pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:9px}
+.pick button{border-radius:15px;padding:6px 6px 8px;border:1.5px solid #ffffff18;text-align:center;font-size:13px;transition:.15s}.pick button:hover{border-color:#8fa6ff80}
+.pick button.on{border-color:var(--acc);background:#6e8cff1f}
+.pv{height:62px;border-radius:10px;margin-bottom:6px;position:relative;overflow:hidden}
+.pv i{position:absolute;border-radius:5px}
+.sw{display:flex;gap:10px;flex-wrap:wrap}.sw button{width:36px;height:36px;border-radius:50%;transition:.15s}.sw button:hover{transform:scale(1.12)}.sw .on{outline:2px solid #fff;outline-offset:3px}
+.row{display:flex;align-items:center;gap:12px;padding:9px 0;width:100%}.row+.row{border-top:1px solid #ffffff10}.row span{flex:1}.row small{display:block;color:var(--weak);font-size:12.5px}
+.tg{width:42px;height:25px;border-radius:99px;background:#ffffff22;position:relative;transition:.2s;flex:none}.tg::after{content:"";position:absolute;width:19px;height:19px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s}
+.on>.tg{background:linear-gradient(90deg,#5c78f0,#8f6ff0)}.on>.tg::after{left:20px}
+.seg{display:inline-flex;padding:4px;border-radius:99px;background:#ffffff0f}.seg button{padding:5px 14px;border-radius:99px}.seg .on{background:#ffffff26}
+.recent{display:flex;align-items:center;gap:13px;padding:13px 16px;border-radius:18px;background:var(--card);border:1px solid var(--edge);width:100%;margin-bottom:9px;transition:.16s}.recent:hover{border-color:#8fa6ff90;box-shadow:0 0 20px #6e8cff28}
+.recent small{display:block;color:var(--weak)}.recent em{margin-left:auto;font-style:normal;color:#9fb0ff}
+.flex{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.rojo{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.pulse{width:10px;height:10px;border-radius:50%;background:#666}.live .pulse{background:var(--ok);box-shadow:0 0 0 5px #6abe7833}
+.mini{display:none}.isgame .mini{display:flex}.nogame{display:block}.isgame .nogame{display:none}.gameonly{display:none}.isgame .gameonly{display:block}
+@media(max-width:900px){.side{width:230px}.dock button{width:36px}.ring{padding:4px}.demo{font-size:11.5px}}
+@media(max-width:680px){.side{display:none}}
+</style></head>
+<body class="bA isgame">
+<div class="demo">Maquette :
+ <span id="dp">Page <button data-p="home" >Accueil</button><button data-p="set" class="on">Paramètres</button><button data-p="look">Apparence</button><button data-p="proj">Projet Roblox</button></span>
+ <span id="db">Bas du menu <button data-b="A" class="on">A · anneaux</button><button data-b="B">B · tuiles</button></span>
+ <span>Clique dans l'app : les tuiles, interrupteurs et boutons marchent. Rétrécis la fenêtre pour voir les panneaux se ranger.</span></div>
+<div class="app">
+<aside class="side glass">
+ <div class="brand"><span><b>Ai</b>-telier</span><i>☼‹</i></div>
+ <button class="proj" data-p="proj"><span class="sq">L</span><span>LaMenace<small>Jeu Roblox</small></span></button>
+ <button class="nav mini" id="mini" style="padding:6px 12px"><span class="pulse"></span><span id="miniT">Lancer Rojo</span><em id="miniE">▶</em></button>
+ <button class="neon">Nouvelle tâche</button>
+ <button class="b" style="border-radius:12px;width:100%">Session libre</button>
+ <div style="height:8px"></div>
+ <button class="nav" data-p="home"><svg class="i" viewBox="0 0 20 20"><path d="M3 9l7-6 7 6v8h-5v-5H8v5H3z"/></svg>Accueil</button>
+ <button class="nav" data-p="work"><svg class="i" viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9M3 5l1 1 2-2M3 10l1 1 2-2M3 15l1 1 2-2"/></svg>Travail<em>2</em></button>
+ <button class="nav"><svg class="i" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/></svg>Mes projets</button>
+ <button class="nav"><svg class="i" viewBox="0 0 20 20"><path d="M10 2l7 4v8l-7 4-7-4V6zM3 6l7 4 7-4M10 10v8"/></svg>Modèles 3D</button>
+ <div class="h">En cours</div>
+ <button class="nav"><span class="dot"></span>Rework LaMenace…<em>12 min</em></button>
+ <button class="nav"><span class="dot"></span>Session libre 5<em>4 min</em></button>
+ <div class="foot">
+  <div class="rings"><button class="ring"><u style="--p:10;--c:#6e8cff">10%</u><span>Claude<small>repart 22:30</small></span></button><button class="ring"><u style="--p:2;--c:#4fb7c4">0%</u><span>Antigrav.<small>tout est libre</small></span></button></div>
+  <div class="dock">
+   <button title="Connexions"><svg class="i" viewBox="0 0 20 20"><path d="M8 12a4 4 0 010-5l2-2a3.500 3.500 0 015 5l-1 1M12 8a4 4 0 010 5l-2 2a3.500 3.500 0 01-5-5l1-1"/></svg></button>
+   <button title="Modèle local"><svg class="i" viewBox="0 0 20 20"><rect x="4" y="7" width="12" height="9" rx="2.500"/><path d="M10 7V4M8 11v1M12 11v1"/></svg></button>
+   <button title="Terminal"><svg class="i" viewBox="0 0 20 20"><rect x="2" y="4" width="16" height="12" rx="2.500"/><path d="M5 8l2 2-2 2M10 12h4"/></svg></button>
+   <button title="Paramètres" data-p="set"><svg class="i" viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
+   <button title="Arrêter" class="bad" style="color:#ff9a92"><svg class="i" viewBox="0 0 20 20"><path d="M10 3v6M6 5a7 7 0 108 0"/></svg></button></div>
+  <div class="tiles">
+   <button class="wide"><div class="line"><span>Claude</span><i style="--p:10%"></i>10 %</div><div class="line"><span>Antigravity</span><i style="--p:0%"></i>0 %</div></button>
+   <button>Connexions</button><button>Modèle local</button><button>Terminal</button><button data-p="set">Paramètres</button>
+   <button class="wide" style="color:#ff9a92;text-align:center">Arrêter</button></div>
+ </div>
+</aside>
+<main>
+ <section class="page" id="home"><h1>On reprend où ?</h1><div class="sub">2 sessions ouvertes, elles continuent pendant que tu es ici.</div>
+  <div class="flex" style="margin-bottom:20px"><button class="b main">Nouvelle tâche</button><button class="b">Session libre</button><button class="b">Nouveau super agent</button><button class="b">Nouvel agent local</button></div>
+  <button class="recent"><span class="dot"></span><span><b>Rework LaMenace opening cinematic</b><small>LaMenace · ouverte</small></span><em>Y aller</em></button>
+  <button class="recent"><span class="dot"></span><span><b>Session libre 5</b><small>LaMenace · ouverte</small></span><em>Y aller</em></button>
+  <button class="recent"><span class="dot" style="background:#666"></span><span><b>Boutique : menu de gauche</b><small>LaMenace · hier</small></span><em>Reprendre</em></button>
+ </section>
+ <section class="page on" id="set"><h1>Paramètres</h1><div class="sub">Choisis un sujet : il s'ouvre en grand.</div><div class="grid" id="tiles"></div></section>
+ <section class="page" id="look"><div class="crumb"><button class="b" data-p="set">‹ Paramètres</button><h1>Apparence</h1></div>
+  <div class="panels">
+   <div class="panel"><h3>Style</h3><p>L'allure de toute l'app.</p><div class="pick">
+     <button><div class="pv" style="background:#121114"><i style="left:6px;top:6px;width:22px;bottom:6px;background:#26242a"></i><i style="left:36px;top:12px;right:8px;bottom:12px;background:#1f1d22;border:1px solid #6e8cff"></i></div>Actuel</button>
+     <button class="on"><div class="pv" style="background:linear-gradient(120deg,#1c5c56,#4a357a,#3a4a9a)"><i style="left:6px;top:6px;width:22px;bottom:6px;background:#0008;border:1px solid #fff6"></i><i style="left:36px;bottom:8px;right:8px;height:16px;border-radius:9px;background:#fff2;border:1px solid #fff8"></i></div>Verre</button>
+     <button><div class="pv" style="background:#0e0e10"><i style="left:6px;top:6px;width:22px;bottom:6px;background:#1b1b1e"></i><i style="left:36px;top:12px;right:8px;bottom:12px;background:#1b1b1e"></i></div>Performance</button></div></div>
+   <div class="panel"><h3>Thème</h3><p>Sombre, ou clair et doux.</p><div class="pick">
+     <button class="on"><div class="pv" style="background:#111014"><i style="left:8px;top:10px;width:50%;height:9px;background:#4a4852"></i><i style="right:8px;bottom:10px;width:45%;height:12px;background:#33406f"></i></div>Sombre</button>
+     <button><div class="pv" style="background:#d8d5cf"><i style="left:8px;top:10px;width:50%;height:9px;background:#f0ede8"></i><i style="right:8px;bottom:10px;width:45%;height:12px;background:#b0b6d4"></i></div>Clair et doux</button></div></div>
+   <div class="panel"><h3>Couleur principale</h3><p>Celle des boutons et des lumières.</p><div class="sw" id="sw"></div></div>
+   <div class="panel"><h3>Roulette</h3><p>Les icônes et la discussion.</p><div class="pick" style="margin-bottom:8px">
+     <button><div class="pv" style="background:#16151a"><i style="left:24%;bottom:8px;width:12px;height:12px;border-radius:9px;background:#d97757"></i><i style="left:44%;bottom:14px;width:16px;height:16px;border-radius:9px;background:#d97757"></i><i style="left:68%;bottom:8px;width:12px;height:12px;border-radius:9px;background:#d97757"></i></div>Comme avant</button>
+     <button class="on"><div class="pv" style="background:#16151a"><i style="left:16%;right:16%;bottom:8px;height:22px;border-radius:12px;background:#fff2;border:1px solid #fff6"></i><i style="left:45%;bottom:13px;width:12px;height:12px;border-radius:9px;background:#d97757"></i></div>Dans une barre</button></div>
+     <button class="row on"><span>Discussion derrière les commandes</span><i class="tg"></i></button></div>
+   <div class="panel"><h3>Mouvement</h3><p>Éteins ce qui te gêne.</p>
+     <button class="row on"><span>Fond animé</span><i class="tg"></i></button><button class="row on"><span>Trait d'avancement<small>Où en est chaque agent</small></span><i class="tg"></i></button></div>
+   <div class="panel"><h3>Discussions</h3><p>Comment les sessions s'affichent.</p>
+     <button class="row on"><span>Mode esthétique<small>Un chat au lieu du terminal</small></span><i class="tg"></i></button>
+     <div class="row"><span>Vue</span><div class="seg"><button class="on">Roulette</button><button>Grille</button></div></div>
+     <div class="row"><span>Pour</span><div class="seg"><button class="on">Les deux</button><button>Claude</button><button>Antigrav.</button></div></div></div>
+  </div></section>
+ <section class="page" id="proj"><div class="crumb"><span class="sq" style="width:46px;height:46px;font-size:20px">L</span><div><h1>LaMenace</h1><small style="color:var(--weak)">C:/Dev/LaMenace</small></div></div>
+  <div class="panels">
+   <div class="panel"><h3>Type de projet</h3><p>Change ce que l'app te propose ici.</p><button class="row on" id="game"><span>C'est un jeu Roblox<small>Fait apparaître Rojo et Studio</small></span><i class="tg"></i></button></div>
+   <div class="panel gameonly" id="rj"><h3>Serveur Rojo</h3><p id="rjS">Arrêté. Studio ne reçoit pas les fichiers du projet.</p><div class="rojo"><span class="pulse"></span><button class="b main" id="rjB">▶ Lancer Rojo</button></div></div>
+   <div class="panel"><h3>Travail</h3><p>main · propre · 5 discussions</p><div class="flex"><button class="b main">Nouvelle tâche ici</button><button class="b">Dossier</button></div></div>
+  </div></section>
+ <section class="page" id="work"><h1>Travail</h1><div class="sub">La roulette, comme aujourd'hui.</div></section>
+</main></div>
+<script>
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
+const T=[["Apparence","Verre · Sombre · Bleu","#6e8cff","#a78bfa","look","M10 3a7 7 0 100 14c2 0 1-2 1-3s1-2 3-2h2c1 0 1-2 1-3a7 7 0 00-7-6zM6 9h.1M9 6h.1M13 7h.1"],["Comptes","Claude connecté · Antigravity connecté","#4fb7c4","#6abe78","","M10 10a3 3 0 100-6 3 3 0 000 6zM4 17c0-4 3-5 6-5s6 1 6 5"],["Agents","2 super agents au plus · Effort moyen","#d97757","#e5b454","","M6 3v14M6 4h9l-2 3 2 3H6"],["Sons et alertes","Volume 100 % · Icône qui clignote","#e06a9a","#a78bfa","","M4 8v4h3l4 3V5L7 8zM14 7c1 2 1 4 0 6"],["Skills","Ce que Claude et Antigravity savent faire","#8f6ff0","#5c78f0","","M4 3h4v14H4zM10 3h4v14h-4M16 4l2 13"],["Mises à jour","Ai-telier · Claude Code · Antigravity","#6abe78","#4fb7c4","","M4 10a6 6 0 0110-4l2 2M16 4v4h-4M16 10a6 6 0 01-10 4l-2-2M4 16v-4h4"]];
+$("#tiles").innerHTML=T.map(t=>`<button class="tile" ${t[4]?`data-p="${t[4]}"`:""}><span class="top"><span class="ic" style="--a:${t[2]};--z:${t[3]}"><svg class="i" viewBox="0 0 20 20"><path d="${t[5]}"/></svg></span>›</span><span><b>${t[0]}</b><small>${t[1]}</small></span></button>`).join("");
+$("#sw").innerHTML=["#ff8a5c,#f0604f","#6e8cff,#a78bfa","#a26bff,#f06ad0","#ff6a88,#ff99ac","#f0503c,#ff9a4a","#f0b33c,#e08a3c","#3cb88a,#4fc7a4","#3c9cf0,#4fc7d4"].map((c,i)=>`<button aria-label="Couleur ${i+1}" class="${i==1?"on":""}" style="background:linear-gradient(135deg,${c})"></button>`).join("");
+function go(p){all(".page").forEach(x=>x.classList.toggle("on",x.id==p));all(".nav[data-p],#dp button").forEach(x=>x.classList.toggle("on",x.dataset.p==p));all(".dock [data-p],.tiles [data-p]").forEach(x=>x.classList.toggle("on",p=="set"||p=="look"))}
+let live=false;function rojo(){live=!live;$("#rj").classList.toggle("live",live);$("#mini").classList.toggle("live",live);$("#rjB").textContent=live?"■ Arrêter Rojo":"▶ Lancer Rojo";$("#rjB").className=live?"b bad":"b main";$("#rjS").textContent=live?"En marche. Dans Studio : Plugins, Rojo, puis Connect.":"Arrêté. Studio ne reçoit pas les fichiers du projet.";$("#miniT").textContent=live?"Rojo en marche":"Lancer Rojo";$("#miniE").textContent=live?"■":"▶"}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.p)return go(b.dataset.p);
+ if(b.dataset.b){document.body.classList.remove("bA","bB");document.body.classList.add("b"+b.dataset.b);all("#db button").forEach(x=>x.classList.toggle("on",x==b));return}
+ if(b.id=="rjB"||b.id=="mini")return rojo();
+ if(b.id=="game"){b.classList.toggle("on");document.body.classList.toggle("isgame");return}
+ if(b.classList.contains("row"))b.classList.toggle("on");
+ else if(b.closest(".pick,.seg,.sw"))[...b.parentNode.children].forEach(x=>x.classList.toggle("on",x==b))});
+const h=new URLSearchParams(location.search);if(h.get("p"))go(h.get("p"));if(h.get("b"))$(`[data-b="${h.get("b")}"]`).click();if(h.get("r"))rojo();
+</script></body></html>

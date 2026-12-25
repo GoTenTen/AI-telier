@@ -509,10 +509,8 @@ Paramètres.
    dans un terminal. À commencer par là. Reste à demander : son accord pour
    installer le programme en ligne de commande, et si Codex peut être chef
    d'orchestre ou seulement agent.
-2. **Bouton « Lancer Rojo » dans les discussions**, noté le 2026-12-20 : un petit
-   bouton dans chaque discussion d'un projet Roblox, pour lancer le serveur
-   Rojo (`rojo serve`) sans quitter la discussion. `Atelier::start_rojo` et
-   `rojo_running` existent déjà : il manque surtout le bouton.
+2. ~~Bouton « Lancer Rojo »~~ : fait le 2026-12-25, sous le nom du projet dans le
+   menu, donc à portée depuis chaque discussion.
 
 ## Idées pour la suite (non commencées)
 
@@ -687,3 +685,31 @@ question : `opus` répond avec `claude-opus-5-6`, `sonnet` avec `claude-sonnet-5
 `claude/opus-5-6` : un commit, repris dans `claude/glass`,
 fusionné le 2026-12-25.
 Fable 5.2 existe aussi ; la liste en est à `claude-fable-5-1`, pas changé.
+
+## Accueil, réglages par sujets, jeu Roblox (2026-12-25)
+
+Demandé par le joueur, maquette validée : `docs/maquettes/reglages.html` (bas du
+menu en version A, les anneaux). Branche `claude/settings-rework`.
+
+- **Accueil** : `Tab::Home`, page `App::welcome`. Rien à montrer : quatre grandes
+  cartes ; sinon `App::home`, avec les sessions ouvertes (« Y aller ») puis les
+  dernières discussions (« Reprendre »).
+- **Paramètres** (`ui/settings.rs`) : des tuiles (`SUBJECTS`), et chaque sujet en
+  panneaux (`Panel`), sur une à trois colonnes selon la place (`in_columns`). Le
+  sujet ouvert est dans `project_open`, comme un projet : retour et Échap marchent.
+  Un réglage nouveau va dans un panneau, avec `switch`, `segments` ou `previews`.
+- **Bas du menu**, sauf style Actuel : anneaux (`rings`, un clic déplie le détail)
+  puis rangée d'icônes (`dock`).
+- **Boutons** : `push`, `push_as`, `push_if`, `tiny`, `tick` au lieu de
+  `ui.button`, `ui.small_button` et `ui.checkbox`. Ils restent ceux d'egui dans
+  le style Actuel et dans les menus, et prennent la forme de pilule ailleurs.
+- **Jeu Roblox** : interrupteur sur la page du projet (`set_project_roblox`, qui
+  garde une commande `serve` personnelle dans `serve_before`). Rojo se lance et
+  s'arrête là et sous le nom du projet dans le menu (`rojo_line`). Un Rojo qui
+  s'arrête seul est dit avec sa dernière ligne (`rojo_gone`). L'arrêt passe par
+  `taskkill /T` : le `rojo.exe` de Rokit lance le vrai Rojo, qui restait sinon.
+- **Menu replié** : il se réduit en diagonale vers la bulle, et le survol en suit
+  la forme. La lumière de la barre d'écriture tourne toujours, en 8 s.
+
+Photos : `ATELIER_PROBE_TAB=home|project|settings`, `ATELIER_PROBE_SUBJECT=look`…,
+`ATELIER_PROBE_FOLD=0.6`, `GAME=0` pour un projet qui n'est pas un jeu.

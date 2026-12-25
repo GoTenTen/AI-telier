@@ -768,14 +768,14 @@ impl App {
                 ui.style_mut().visuals.button_frame = true;
                 ui.spacing_mut().button_padding = vec2(6.0, 3.0);
                 if let Some(aside) = aside {
-                    if ui.button("Échanger les deux places").clicked() {
+                    if push(ui, "Échanger les deux places").clicked() {
                         self.roulette.at = Some(aside.pane.clone());
                         self.roulette.offset = 0.0;
                         self.roulette.on_aside = false;
                         chosen = Some(Some(face.pane.clone()));
                         ui.close();
                     }
-                    if ui.button("Revenir à une seule").clicked() {
+                    if push(ui, "Revenir à une seule").clicked() {
                         chosen = Some(None);
                         ui.close();
                     }
@@ -788,7 +788,7 @@ impl App {
                 }
                 for other in others {
                     let (name, _) = elide_plain(&other.name, 40);
-                    let button = ui.button(name);
+                    let button = push(ui, name);
                     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Mettre à côté : {}", other.name)));
                     if button.clicked() {
                         chosen = Some(Some(other.pane.clone()));
@@ -963,13 +963,13 @@ impl App {
                         let (plus, _) = ui.allocate_exact_size(vec2(TOOLS.y, TOOLS.y), Sense::hover());
                         ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| self.bar_images_menu(ui, to));
                         let (shown, _) = elide_plain(&aim, 34);
-                        let text = RichText::new(format!("À : {shown}")).color(theme::TEXT());
+                        let text = format!("À : {shown}");
                         if other.is_some() {
-                            let chip = ui.add(egui::Button::new(text));
+                            let chip = push(ui, text);
                             chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Destinataire : {aim}")));
                             turn = chip.on_hover_text(if own { "Écrire plutôt au chef" } else { "Écrire directement à cet agent" }).clicked();
                         } else {
-                            let chip = ui.add(egui::Label::new(text).selectable(false));
+                            let chip = ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT())).selectable(false));
                             chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Destinataire : {aim}")));
                         }
                     });
@@ -1113,7 +1113,7 @@ fn model_chip(ui: &mut egui::Ui, to: &Arc<Terminal>, model: &str) {
             for (title, command, options) in [("Modèle", "/model", &CLAUDE_MODELS[1..]), ("Réflexion", "/effort", &CLAUDE_EFFORTS[1..])] {
                 ui.label(RichText::new(title).small().color(theme::WEAK()));
                 for (value, label) in options {
-                    if ui.button(capitalised(label)).clicked() {
+                    if push(ui, capitalised(label)).clicked() {
                         to.write(format!("{command} {value}\r").into_bytes());
                         ui.close();
                     }

@@ -134,7 +134,7 @@ impl App {
             if elsewhere {
                 ui.label(RichText::new("Sa question ne peut s'afficher que dans son terminal.").color(wait_ink()));
                 ui.add_space(6.0);
-                if ui.button("Répondre dans le terminal").clicked() {
+                if push(ui, "Répondre dans le terminal").clicked() {
                     self.chats.entry(terminal.id.clone()).or_default().terminal = true;
                     whole_talk = true;
                 }

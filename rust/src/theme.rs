@@ -63,6 +63,11 @@ pub fn lasts(seconds: f32) -> f32 {
     if is_plain() { 0.0 } else { seconds }
 }
 
+/// How round a button is: as it always was, or a pill in the other finishes.
+pub fn pill(rect: egui::Rect, usual: f32) -> f32 {
+    if finish() == Finish::Usual { usual } else { rect.height() / 2.0 }
+}
+
 /// A shadow, or none without effects.
 pub fn shadow(shadow: egui::Shadow) -> egui::Shadow {
     if is_plain() { egui::Shadow::NONE } else { shadow }
@@ -185,6 +190,9 @@ colour!(/// The text under the pointer or chosen: brighter than TEXT in the dark
 /// Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10: the same code points.
 pub mod icon {
     pub const FOLDER: char = '\u{E8B7}';
+    pub const HOME: char = '\u{E80F}';
+    pub const PALETTE: char = '\u{E790}';
+    pub const PERSON: char = '\u{E77B}';
     pub const TASK: char = '\u{E9D5}';
     pub const CHAT: char = '\u{E8BD}';
     pub const FLAG: char = '\u{E7C1}';
@@ -331,7 +339,7 @@ fn style(style: &mut egui::Style) {
     visuals.selection.stroke = Stroke::new(1.0, ACCENT());
     visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
     visuals.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) };
-    let radius = CornerRadius::same(7);
+    let radius = CornerRadius::same(if finish() == Finish::Usual { 7 } else { 12 });
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = CARD();
     widgets.noninteractive.weak_bg_fill = CARD();
@@ -565,7 +573,31 @@ pub fn button_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f
     let base = if held { HELD() } else { mix(IDLE(), HOVER(), lit) };
     gradient_box(painter, rect, radius, mix(base, ACCENT(), 0.03 + 0.05 * lit), mix(base, ACCENT2(), 0.07 + 0.07 * lit));
     let (from, to) = (mix(base, ACCENT(), 0.20 + 0.60 * lit), mix(base, ACCENT2(), 0.20 + 0.60 * lit));
-    ring(painter, rect, radius, 1.0, |at| mix(from, to, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)));
+    // Glass has light on its upper edge.
+    let shine = if is_glass() { if is_light() { 0.55 } else { 0.24 } } else { 0.0 };
+    ring(painter, rect, radius, 1.0, |at| {
+        let edge = mix(from, to, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+        mix(edge, Color32::WHITE, shine * (1.0 - (at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0))
+    });
+}
+
+/// A button filled with colour, for the one thing to do or for what takes something
+/// away: from `left` to `right`, brighter and glowing under the pointer.
+pub fn full_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, (left, right): (Color32, Color32), lit: f32, held: bool) {
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
+    let shade = |colour: Color32| if held { mix(colour, Color32::BLACK, 0.18) } else { mix(colour, Color32::WHITE, 0.10 * lit) };
+    if is_plain() {
+        painter.rect_filled(rect, radius, shade(left));
+        return;
+    }
+    if lit > 0.0 {
+        painter.add(egui::Shadow { offset: [0, 0], blur: (16.0 * lit) as u8, spread: 0, color: left.gamma_multiply(0.45 * lit) }.as_shape(rect, radius));
+    }
+    gradient_box(painter, rect, radius, shade(left), shade(right));
+    ring(painter, rect, radius, 1.0, |at| {
+        let down = ((at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        mix(mix(left, right, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)), Color32::WHITE, 0.45 - 0.33 * down)
+    });
 }
 
 /// A box over a dark fill tinted with the accent, under a thin edge. `edge` from

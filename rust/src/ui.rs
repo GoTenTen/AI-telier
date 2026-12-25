@@ -27,8 +27,10 @@ mod pages;
 mod pictures;
 mod progress;
 mod roulette;
+mod settings;
 mod team;
 use pages::Library;
+use settings::tick;
 
 const PANE_MIN: f32 = 160.0;
 /// How long a page takes to show when it changes, in seconds.
@@ -400,12 +402,60 @@ impl Clock {
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Home,
     Work,
     Projects,
     Models,
     Links,
     Model,
     Settings,
+}
+
+/// The four ways to start, on the home page.
+const STARTS: [(char, &str, &str); 4] = [
+    (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
+    (icon::CHAT, "Session libre", "Une IA chef d'orchestre, qui lance et relit le travail des autres."),
+    (icon::FLAG, "Nouveau super agent", "Antigravity ou Claude, seul sur une grosse tâche."),
+    (icon::ROBOT, "Nouvel agent local", "Un petit modèle gratuit, sur ta carte graphique, pour une petite tâche."),
+];
+
+/// A session open now, as the home page lists it.
+struct Opened {
+    pane: Pane,
+    name: String,
+    words: String,
+    colour: Color32,
+}
+
+/// A line of the home page: what a click does is written at its right.
+struct HomeRow<'a> {
+    label: String,
+    name: &'a str,
+    words: &'a str,
+    does: &'a str,
+    when: String,
+}
+
+fn home_row(ui: &mut egui::Ui, rect: egui::Rect, id: (&str, usize), row: &HomeRow, mark: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
+    let response = ui.interact(rect, egui::Id::new(("home row", id)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &row.label));
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+    let painter = ui.painter();
+    theme::button_box(painter, rect, theme::round(10.0), lit, response.is_pointer_button_down_on());
+    let (above, below) = (rect.top() + 20.0, rect.top() + 40.0);
+    mark(painter, egui::pos2(rect.left() + 22.0, above));
+    let (text, font) = (rect.left() + 42.0, egui::FontId::proportional(12.0));
+    let ink = theme::mix(theme::WEAK(), theme::ACCENT(), 0.35 + 0.65 * lit);
+    let end = painter.text(egui::pos2(rect.right() - 16.0, if row.when.is_empty() { rect.center().y } else { above }), egui::Align2::RIGHT_CENTER, row.does, egui::FontId::proportional(13.0), ink);
+    let then = painter.text(egui::pos2(rect.right() - 16.0, below), egui::Align2::RIGHT_CENTER, &row.when, font.clone(), theme::WEAK());
+    let (shown, _) = elide(ui, row.name, &theme::bold(14.0), end.left() - text - 12.0);
+    painter.text(egui::pos2(text, above), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
+    if let Some(font) = theme::icon_font(12.0) {
+        painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, theme::WEAK());
+    }
+    let (shown, _) = elide(ui, row.words, &font, then.left().min(end.left()) - text - 32.0);
+    painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, theme::WEAK());
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The big card shown while a game is being linked to Roblox Studio.
@@ -427,7 +477,7 @@ struct Signing {
     /// When its panel was first seen ended: Claude's closes by itself once signed in.
     ended: Option<Instant>,
     /// The page it was started from, to go back to once done.
-    back: Tab,
+    back: (Tab, Option<String>),
 }
 
 /// A project's open branch and all its branches, once git has listed them.
@@ -496,7 +546,12 @@ pub struct App {
     /// The category the projects page shows, or all.
     project_filter: String,
     /// The project whose page is open, in the projects page.
+    /// What is open in its page: a project, or a subject of the settings.
     project_open: Option<String>,
+    /// Rojo started out of the Ai-telier answers, and when that was asked.
+    rojo_answers: Arc<AtomicBool>,
+    rojo_reading: Arc<AtomicBool>,
+    rojo_read: Option<Instant>,
     /// The pages seen before, to go back to; and when the page last changed.
     history: Vec<(Tab, Option<String>)>,
     page_since: Instant,
@@ -782,7 +837,8 @@ fn slide(ui: &mut egui::Ui, id: egui::Id, open: bool, add: impl FnOnce(&mut egui
 /// The button that brings a program up to date, and what came of it. True when clicked.
 fn update_part(ui: &mut egui::Ui, label: &str, running: &str, update: &Value) -> bool {
     if update["running"] == true {
-        ui.add_enabled(false, egui::Button::new(running).min_size(vec2(ui.available_width(), 0.0)));
+        let width = ui.available_width();
+        ui.add_enabled_ui(false, |ui| icon_button(ui, Some(icon::SYNC), running, Look::Plain, Some(width)));
         return false;
     }
     let clicked = wide_with(ui, icon::SYNC, label, Look::Plain);
@@ -888,16 +944,34 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, a
     }
 }
 
-/// One figure in one line: a name, a thin bar, how much.
-fn gauge(ui: &mut egui::Ui, name: &str, percent: f64) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
-    let (painter, y, font) = (ui.painter(), row.center().y, egui::FontId::proportional(12.0));
-    painter.text(egui::pos2(row.left() + 8.0, y), egui::Align2::LEFT_CENTER, name, font.clone(), theme::WEAK());
-    painter.text(egui::pos2(row.right() - 8.0, y), egui::Align2::RIGHT_CENTER, format!("{percent:.0} %"), font, theme::TEXT());
-    let track = egui::Rect::from_min_max(egui::pos2(row.left() + 84.0, y - 1.5), egui::pos2(row.right() - 48.0, y + 1.5));
-    painter.rect_filled(track, 1.5, theme::HELD());
-    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { theme::ACCENT() };
-    painter.rect_filled(track.with_max_x(track.left() + track.width() * (percent / 100.0).clamp(0.0, 1.0) as f32), 1.5, colour);
+/// A plan's use as a ring that fills, its name and when it starts again beside it.
+fn use_ring(ui: &egui::Ui, place: egui::Rect, name: &str, percent: f64, words: &str) {
+    let painter = ui.painter();
+    let middle = egui::pos2(place.left() + 27.0, place.center().y);
+    let (round, thick) = (18.0, 4.0);
+    painter.circle_stroke(middle, round, egui::Stroke::new(thick, theme::HELD()));
+    let shown = ui.ctx().animate_value_with_time(egui::Id::new(("use ring", name)), percent.clamp(0.0, 100.0) as f32 / 100.0, theme::lasts(0.5));
+    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else if name == "Claude" { theme::ACCENT() } else { theme::GLOW3() };
+    if shown > 0.004 {
+        let turn = |part: f32| middle + round * egui::Vec2::angled(std::f32::consts::TAU * (part - 0.25));
+        let steps = (shown * 64.0).ceil().max(2.0);
+        painter.add(egui::Shape::line((0..=steps as usize).map(|at| turn(shown * at as f32 / steps)).collect(), egui::Stroke::new(thick, colour)));
+        // Round ends.
+        for end in [0.0, shown] {
+            painter.circle_filled(turn(end), thick / 2.0, colour);
+        }
+    }
+    painter.text(middle, egui::Align2::CENTER_CENTER, format!("{percent:.0}%"), theme::bold(10.5), theme::TEXT());
+    let left = middle.x + round + 9.0;
+    for (text, font, ink, y) in [(name, egui::FontId::proportional(12.5), theme::TEXT(), -8.0), (words, egui::FontId::proportional(10.5), theme::WEAK(), 8.0)] {
+        let (text, _) = elide(ui, text, &font, place.right() - left - 1.0);
+        painter.text(egui::pos2(left, middle.y + y), egui::Align2::LEFT_CENTER, text, font, ink);
+    }
+}
+
+/// "Repart à 22:30" in the little room beside a ring.
+fn shortly(again: Option<String>, otherwise: &str) -> String {
+    again.map_or_else(|| otherwise.to_owned(), |said| said.replace("Repart demain à", "demain").replace("Repart à", "repart"))
 }
 
 /// The top of a link's card: its icon in a circle, its name and what it says, and a dot of the same colour.
@@ -1024,7 +1098,7 @@ fn foot_link(ui: &mut egui::Ui, text: &str) -> bool {
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
+    egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(theme::round(10.0)).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -1162,11 +1236,18 @@ fn spin(ui: &egui::Ui, id: egui::Id, hovered: bool, held: bool) -> f32 {
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, width: Option<f32>) -> egui::Response {
+    sized_button(ui, icon, label, look, width, 30.0)
+}
+
+fn sized_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, width: Option<f32>, height: f32) -> egui::Response {
     let icon_font = icon.and(theme::icon_font(15.0));
     let lead = if icon_font.is_some() { 24.0 } else { 0.0 };
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut font = egui::TextStyle::Button.resolve(ui.style());
+    if height < 28.0 {
+        font.size = 12.0;
+    }
     let words = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT()).size();
-    let size = vec2(width.unwrap_or(words.x + lead + 24.0), 30.0);
+    let size = vec2(width.unwrap_or(words.x + lead + 24.0), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
@@ -1184,25 +1265,35 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.45) };
         let painter = ui.painter();
-        let ink = if matches!(look, Look::Main | Look::Living(_)) && enabled { theme::NEON_INK() } else { ink };
+        let dressed = theme::finish() != Finish::Usual;
+        let round = theme::pill(rect, 7.0);
+        let ink = if matches!(look, Look::Main | Look::Living(_)) && enabled { if dressed && look == Look::Main { Color32::WHITE } else { theme::NEON_INK() } } else { ink };
         if let (Look::Living(time), true) = (look, enabled) {
             let spin = spin(ui, response.id, hovered, held);
-            theme::living_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15)), time, spin);
+            theme::living_box(painter, rect, round, ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15)), time, spin);
+        } else if dressed && enabled && look != Look::Plain {
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
+            if look == Look::Main {
+                // A little darker than the accent: white is read on it.
+                theme::full_box(painter, rect, round, (theme::mix(theme::ACCENT(), Color32::BLACK, 0.16), theme::mix(theme::ACCENT2(), Color32::BLACK, 0.16)), lit, held);
+            } else {
+                painter.rect_filled(rect, round, BAD.gamma_multiply(0.09 + 0.14 * lit));
+            }
         } else if look == Look::Main && enabled {
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
             let turn = spin(ui, response.id, hovered, held);
-            theme::neon_box(painter, rect, 7.0, if held { 1.0 } else { lit * 0.8 }, lit, turn);
+            theme::neon_box(painter, rect, round, if held { 1.0 } else { lit * 0.8 }, lit, turn);
         } else {
             match look {
                 Look::Plain if enabled => {
                     let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered || held, theme::lasts(0.15));
-                    theme::button_box(painter, rect, 7.0, lit, held);
+                    theme::button_box(painter, rect, round, lit, held);
                 }
-                _ => { painter.rect_filled(rect, 7.0, fill); }
+                _ => { painter.rect_filled(rect, round, fill); }
             }
         }
         if look == Look::Danger {
-            painter.rect_stroke(rect, 7.0, egui::Stroke::new(1.0, BAD.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect, round, egui::Stroke::new(1.0, BAD.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         }
         // Words in the middle of a button sized to them, from the left in a wide one.
         let start = if width.is_some() { rect.left() + 12.0 } else { rect.center().x - (lead + words.x) / 2.0 };
@@ -1212,6 +1303,47 @@ fn icon_button(ui: &mut egui::Ui, icon: Option<char>, label: &str, look: Look, w
         painter.text(egui::pos2(start + lead, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, ink);
     }
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
+
+/// A button with only words, for a dialog or a card: as egui draws it in a menu
+/// and in the usual window, as every other button in the other finishes.
+fn push(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    push_as(ui, label, Look::Plain)
+}
+
+fn push_as(ui: &mut egui::Ui, label: impl Into<String>, look: Look) -> egui::Response {
+    let label = label.into();
+    if theme::finish() == Finish::Usual || egui::containers::menu::is_in_menu(ui) {
+        let words = RichText::new(&label);
+        return ui.button(if look == Look::Danger { words.color(BAD) } else { words });
+    }
+    icon_button(ui, None, &label, look, None)
+}
+
+/// The same, when it can be pushed.
+fn push_if(ui: &mut egui::Ui, can: bool, label: impl Into<String>, look: Look) -> egui::Response {
+    ui.add_enabled_ui(can, |ui| push_as(ui, label, look)).inner
+}
+
+/// Around a dialog: with room about it when the window is not dressed as usual.
+fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.global_style();
+    let frame = egui::Frame::popup(&style);
+    if theme::finish() == Finish::Usual { frame } else { frame.inner_margin(18).corner_radius(theme::round(12.0)) }
+}
+
+/// A small one, in a line of words.
+fn tiny(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    tiny_as(ui, label, Look::Plain)
+}
+
+fn tiny_as(ui: &mut egui::Ui, label: impl Into<String>, look: Look) -> egui::Response {
+    let label = label.into();
+    if theme::finish() == Finish::Usual || egui::containers::menu::is_in_menu(ui) {
+        let words = RichText::new(&label);
+        return ui.add(egui::Button::new(if look == Look::Danger { words.color(BAD) } else { words }).small());
+    }
+    sized_button(ui, None, &label, look, None, 22.0)
 }
 
 /// A text cut at `count` characters with "…", and whether it was.
@@ -1402,6 +1534,7 @@ impl App {
         // A probe shows the page it is told; else the one left last time.
         let kept = state["settings"]["page"].as_str().map(str::to_owned);
         let tab = match probe.as_ref().map_or(kept.as_deref(), |p| p.tab.as_deref()) {
+            Some("home") => Tab::Home,
             Some("projects") => Tab::Projects,
             Some("models") => Tab::Models,
             Some("project") => Tab::Projects,
@@ -1429,7 +1562,7 @@ impl App {
         // The card of an account signing in, the same way.
         let signing = (probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("signing"))
             .then(|| Signing { id: "claude".into(), name: "Claude Code".into(), provider: "claude".into(), terminal: String::new(),
-                               hidden: false, read_at: Instant::now(), ended: None, back: Tab::Links });
+                               hidden: false, read_at: Instant::now(), ended: None, back: (Tab::Links, None) });
         // A probe can show one tab of the project's page.
         let mut insights = insight::Insights::default();
         insights.shown = probe.as_ref().and_then(|_| std::env::var("ATELIER_PROBE_INSIGHT").ok()).and_then(|n| insight::Shown::named(&n)).unwrap_or_default();
@@ -1457,14 +1590,18 @@ impl App {
             _ => Dialog::None,
         };
         let project_open = if probe.is_some() {
-            (std::env::var("ATELIER_PROBE_TAB").as_deref() == Ok("project")).then(|| state["project"].as_str().unwrap_or("").to_owned())
+            match tab {
+                // A subject of the settings.
+                Tab::Settings => std::env::var("ATELIER_PROBE_SUBJECT").ok(),
+                _ => (std::env::var("ATELIER_PROBE_TAB").as_deref() == Ok("project")).then(|| state["project"].as_str().unwrap_or("").to_owned()),
+            }
         } else {
             state["settings"]["page_project"].as_str().filter(|p| !p.is_empty() && tab == Tab::Projects).map(str::to_owned)
         };
         Self { atelier, state, opening: None, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
-               project_open, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
     }
@@ -1583,6 +1720,7 @@ impl App {
         ui.add_space(2.0);
         block(ui, |ui| {
             self.project_switch(ui);
+            self.rojo_line(ui);
             block_rule(ui);
             self.search_line(ui);
         });
@@ -1592,7 +1730,7 @@ impl App {
             ui.set_max_width(width);
             block(ui, |ui| self.start_area(ui));
             // Dressed otherwise, what is set once waits at the foot with the figures.
-            let places = if self.finish() == Finish::Usual { 0..6 } else { 0..3 };
+            let places = if self.finish() == Finish::Usual { 0..7 } else { 0..4 };
             block(ui, |ui| self.nav(ui, places));
             self.running(ui);
         });
@@ -1618,7 +1756,7 @@ impl App {
             let (rect, more) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
             more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Autres façons de commencer"));
             let lit = ui.ctx().animate_bool_with_time(more.id.with("lit"), more.hovered(), theme::lasts(0.15));
-            theme::button_box(ui.painter(), rect, 7.0, lit, more.is_pointer_button_down_on());
+            theme::button_box(ui.painter(), rect, theme::pill(rect, 7.0), lit, more.is_pointer_button_down_on());
             // Drawn, not written: a letter sits too low in its line.
             let (middle, arm) = (egui::emath::GuiRounding::round_to_pixels(rect.center(), ui.ctx().pixels_per_point()), 5.5);
             for out in [vec2(arm, 0.0), vec2(0.0, arm)] {
@@ -1737,57 +1875,6 @@ impl App {
         }
     }
 
-    /// The super agents' and the local agents' settings, in the settings page.
-    fn agents_settings(&mut self, ui: &mut egui::Ui) {
-        let settings = self.state["settings"].clone();
-        card(ui, |ui| {
-            title(ui, "Super agents", "Une IA seule sur une grosse tâche, dans sa propre branche, qui demande au chef ce qu'elle ne peut pas faire seule. Elle peut lancer des sub agents, qui eux ne lancent personne. Antigravity par défaut (le calcul se fait chez Google), ou un de tes comptes Claude (sur ton forfait Claude).");
-            let engine = self.atelier.super_account();
-            labelled(ui, "IA", |ui| {
-                if let Some(value) = pick(ui, "super_account", &engine, &self.account_options()) {
-                    self.setting("super_account", &value);
-                }
-            });
-            if engine == "antigravity" {
-                self.agy_pickers(ui, &settings, "super");
-            }
-            let limits: Vec<(String, String)> = SUPER_LIMITS.iter().map(|limit| (limit.to_string(), limit.to_string())).collect();
-            labelled(ui, "À la fois, au plus", |ui| {
-                if let Some(value) = pick(ui, "super_limit", settings["super_limit"].as_str().unwrap_or("2"), &limits) {
-                    self.setting("super_limit", &value);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.weak(format!("En cours : {} / {}", self.atelier.supers_running(), self.atelier.super_limit()));
-                if ui.button("Leurs demandes").on_hover_text("Ce qu'ils ont demandé à leur chef, et ce que tu autorises pour de bon").clicked() {
-                    self.dialog = Dialog::Requests;
-                }
-            });
-            let named = |id: &str| self.state["terminals"].as_array().and_then(|all| all.iter().find(|v| v["id"] == id)?["title"].as_str().map(str::to_owned));
-            let chiefs: Vec<(String, String)> = self.atelier.chief_candidates().iter().map(|t| (t.id.clone(), named(&t.id).unwrap_or_else(|| t.spec.title.clone()))).collect();
-            if chiefs.is_empty() {
-                ui.colored_label(WAIT, "Pas de chef : ouvre une session libre (Claude ou Antigravity)");
-            } else {
-                let current = self.state["chief_id"].as_str().unwrap_or("").to_owned();
-                labelled(ui, "Chef", |ui| {
-                    if let Some(id) = pick(ui, "chief", &current, &chiefs) {
-                        self.atelier.choose_chief(&id);
-                        self.read_state();
-                    }
-                });
-            }
-        });
-        card(ui, |ui| {
-            title(ui, "Agents locaux", "Gratuits, sur ta carte graphique. Les tâches s'en servent d'elles-mêmes.");
-            let efforts: Vec<(String, String)> = AGENT_EFFORTS.iter().map(|(k, l, m)| ((*k).to_owned(), format!("{l} ({m} min)"))).collect();
-            labelled(ui, "Effort", |ui| {
-                if let Some(value) = pick(ui, "agent_effort", settings["agent_effort"].as_str().unwrap_or("medium"), &efforts) {
-                    self.setting("agent_effort", &value);
-                }
-            });
-        });
-    }
-
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         ui.painter().text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "En cours", theme::bold(12.5), theme::WEAK());
@@ -1859,7 +1946,7 @@ impl App {
             let (rect, link) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{words} ›")));
             let painter = ui.painter();
-            theme::button_box(painter, rect, 7.0, ui.ctx().animate_bool_with_time(link.id.with("lit"), link.hovered(), theme::lasts(0.15)), link.is_pointer_button_down_on());
+            theme::button_box(painter, rect, theme::pill(rect, 7.0), ui.ctx().animate_bool_with_time(link.id.with("lit"), link.hovered(), theme::lasts(0.15)), link.is_pointer_button_down_on());
             // Two bars: paused.
             for side in [-2.5, 2.5] {
                 painter.rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0 + side, rect.center().y), vec2(2.5, 10.0)), 1.0, theme::WEAK());
@@ -1923,11 +2010,11 @@ impl App {
     fn task_menu(&mut self, row: &egui::Response, task: &Value) {
         row.context_menu(|ui| {
             let finished = !task["finished"].is_null();
-            if ui.button(if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
+            if push(ui, if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
                 self.finish_task(task, !finished);
                 ui.close();
             }
-            if ui.button("Renommer…").clicked() {
+            if push(ui, "Renommer…").clicked() {
                 self.dialog = Dialog::RenameTask { ident: task["id"].as_str().unwrap_or("").to_owned(), name: task["title"].as_str().unwrap_or("").to_owned() };
                 ui.close();
             }
@@ -1977,23 +2064,23 @@ impl App {
         let ident = free["id"].as_str().unwrap_or("").to_owned();
         let name = free["name"].as_str().unwrap_or("").to_owned();
         row.context_menu(|ui| {
-            if free["running"] != true && ui.button("Reprendre").clicked() {
+            if free["running"] != true && push(ui, "Reprendre").clicked() {
                 self.resume_free(&ident);
                 ui.close();
             }
-            if ui.button("Renommer…").clicked() {
+            if push(ui, "Renommer…").clicked() {
                 self.dialog = Dialog::RenameSession { ident: ident.clone(), name: name.clone() };
                 ui.close();
             }
             let finished = !free["finished"].is_null();
-            if ui.button(if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
+            if push(ui, if finished { "Remettre en cours" } else { "Marquer comme terminée" }).clicked() {
                 if let Err(problem) = self.atelier.finish_free_session(&ident, !finished) {
                     self.notice = problem.to_string();
                 }
                 self.read_state();
                 ui.close();
             }
-            if ui.button("Retirer de la liste").on_hover_text("La session s'arrête et quitte la liste ; sa conversation reste dans l'historique de Claude ou d'Antigravity").clicked() {
+            if push(ui, "Retirer de la liste").on_hover_text("La session s'arrête et quitte la liste ; sa conversation reste dans l'historique de Claude ou d'Antigravity").clicked() {
                 if let Err(problem) = self.atelier.remove_free_session(&ident) {
                     self.notice = problem.to_string();
                 }
@@ -2049,6 +2136,10 @@ impl App {
             }).inner
         });
         response.inner
+    }
+
+    pub fn open_project(&mut self, name: &str) {
+        self.go(Tab::Projects, Some(name.to_owned()));
     }
 
     pub fn show_terminal(&mut self, id: &str) {
@@ -2117,7 +2208,7 @@ impl App {
                         self.dialog = Dialog::Text { title: "Tests".to_owned(), text: self.atelier.projects.output_of(&current) };
                     }
                 });
-                if !test.is_empty() && ui.add_enabled(tests["state"] != "running", egui::Button::new("Tester")).clicked() {
+                if !test.is_empty() && push_if(ui, tests["state"] != "running", "Tester", Look::Plain).clicked() {
                     if let Err(problem) = self.atelier.run_project_tests(&current) {
                         self.notice = problem.to_string();
                     }
@@ -2125,18 +2216,18 @@ impl App {
                 }
                 let mut trusted = self.atelier.config()["projects"][current.as_str()]["trust_missions"] == true;
                 let hint = "Chaque super agent travaille dans sa propre copie du projet, sur sa branche. Sans cette case, Antigravity demande s'il peut faire confiance à cette copie. Ses règles ne changent pas : push, merge et les autres commandes passent toujours par le chef.";
-                if ui.checkbox(&mut trusted, "Super agents : faire confiance à leur copie").on_hover_text(hint).changed()
+                if tick(ui, &mut trusted, "Super agents : faire confiance à leur copie").on_hover_text(hint).changed()
                     && let Err(problem) = self.atelier.set_project_trust(&current, trusted) {
                     self.notice = problem.to_string();
                 }
                 let mut confined = self.atelier.config()["projects"][current.as_str()]["confined_code"] == true;
                 let hint = "Les super agents lancent eux-mêmes du Python et des scripts Blender, sans demander, avec des droits réduits : ils lisent comme toi, mais n'écrivent que dans art/3d (leur copie et ce projet), et s'arrêtent au bout de 5 minutes. Ils peuvent quand même lire tes fichiers et aller sur Internet.";
-                if ui.checkbox(&mut confined, "Super agents : Python et Blender, enfermés dans art/3d").on_hover_text(hint).changed()
+                if tick(ui, &mut confined, "Super agents : Python et Blender, enfermés dans art/3d").on_hover_text(hint).changed()
                     && let Err(problem) = self.atelier.set_confined_code(&current, confined) {
                     self.notice = problem.to_string();
                 }
                 let count = self.atelier.always_allowed(&current).len();
-                if ui.button(format!("Commandes toujours autorisées ({count})")).on_hover_text("Ce que les super agents de ce projet lancent sans rien demander").clicked() {
+                if push(ui, format!("Commandes toujours autorisées ({count})")).on_hover_text("Ce que les super agents de ce projet lancent sans rien demander").clicked() {
                     self.dialog = Dialog::Allowed { project: current.clone(), rule: String::new(), request: None };
                 }
                 if view["roblox"] == true {
@@ -2145,7 +2236,7 @@ impl App {
                     ui.horizontal(|ui| {
                         dot(ui, if running { OK } else { OFF });
                         ui.label(format!("Rojo : {}", if !running { "arrêté" } else if ours { "en marche" } else { "lancé ailleurs" }));
-                        if (!running || ours) && ui.button(if running { "Arrêter" } else { "Lancer" }).clicked() {
+                        if (!running || ours) && push(ui, if running { "Arrêter" } else { "Lancer" }).clicked() {
                             if running {
                                 self.atelier.projects.stop_rojo(&current);
                             } else {
@@ -2429,7 +2520,7 @@ impl App {
             dot(ui, colour);
             // The buttons first, from the right: the words take the room left, cut if need be.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Fermer").clicked() {
+                if tiny(ui, "Fermer").clicked() {
                     self.blender_view.texture = None;
                     self.in_background(ui.ctx(), |atelier| {
                         atelier.hide_blender();
@@ -2437,20 +2528,20 @@ impl App {
                     });
                 }
                 if ready {
-                    if ui.small_button("Ouvrir dans Blender").on_hover_text("La scène passe dans la fenêtre de Blender, pour y travailler toi-même.").clicked() {
+                    if tiny(ui, "Ouvrir dans Blender").on_hover_text("La scène passe dans la fenêtre de Blender, pour y travailler toi-même.").clicked() {
                         self.open_blender();
                     }
-                    if ui.small_button("Nouvelle scène").clicked() {
+                    if tiny(ui, "Nouvelle scène").clicked() {
                         self.dialog = Dialog::Confirm {
                             text: "Repartir d'une scène neuve ? Tout ce qui est dans la scène de Blender sera effacé.".to_owned(),
                             yes: Box::new(|atelier| atelier.new_blender_scene().map_err(|p| p.to_string())),
                         };
                     }
-                    if eye != crate::blender::Eye::default() && ui.small_button("Recentrer").clicked() {
+                    if eye != crate::blender::Eye::default() && tiny(ui, "Recentrer").clicked() {
                         self.blender_view.shared.lock().unwrap().eye = crate::blender::Eye::default();
                     }
                 }
-                if matches!(status.as_str(), "closed" | "window") && ui.small_button("Voir ici").clicked() {
+                if matches!(status.as_str(), "closed" | "window") && tiny(ui, "Voir ici").clicked() {
                     self.show_blender();
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2595,7 +2686,7 @@ impl App {
         let Some(account) = self.atelier.accounts().into_iter().find(|a| a.id == ident) else { return };
         match self.atelier.open_login(ident) {
             Ok(terminal) => {
-                let back = self.signing.as_ref().map_or(self.tab, |s| s.back);
+                let back = self.signing.as_ref().map_or((self.tab, self.project_open.clone()), |s| s.back.clone());
                 self.reveal_terminal(&terminal.id);
                 self.signing = Some(Signing { id: account.id, name: account.name, provider: account.provider, terminal: terminal.id.clone(),
                                               hidden: false, read_at: Instant::now(), ended: None, back });
@@ -2690,7 +2781,7 @@ impl App {
         } else if close || modal.should_close() {
             self.signing = None;
             self.links_read_at = None;
-            self.tab = signing.back;
+            (self.tab, self.project_open) = signing.back;
         }
     }
 
@@ -2698,266 +2789,61 @@ impl App {
     pub(crate) fn update_card(&mut self, ui: &mut egui::Ui) {
         let source = self.atelier.app_source();
         let state = self.atelier.app_update_state();
-        // Looked for once, when the settings are first opened.
-        if source.is_some() && state.is_null() {
-            self.atelier.check_app_update();
-        }
-        card(ui, |ui| {
-            title(ui, "Mise à jour de l'Ai-telier", "");
-            if source.is_none() {
-                ui.weak("Cet Ai-telier n'a pas été compilé sur ce PC : il ne peut pas se mettre à jour lui-même.");
-                return;
-            }
-            let said = state["said"].as_str().unwrap_or("");
-            let mut letters = said.chars();
-            let said = &letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-            match state["step"].as_str().unwrap_or("") {
-                "checking" => { ui.weak("Recherche des nouveautés sur GitHub…"); }
-                "installing" => {
-                    ui.horizontal(|ui| {
-                        busy(ui);
-                        ui.label("Téléchargement et compilation… (une à quelques minutes)");
-                    });
-                    ui.weak("Tu peux continuer à utiliser l'Ai-telier pendant ce temps.");
-                }
-                "news" => {
-                    let commits = state["commits"].as_array().cloned().unwrap_or_default();
-                    ui.label(RichText::new(format!("{} nouveauté{} sur GitHub :", commits.len(), if commits.len() > 1 { "s" } else { "" })).color(OK));
-                    for commit in commits.iter().take(8) {
-                        ui.add(egui::Label::new(RichText::new(format!("• {}", commit.as_str().unwrap_or(""))).small()).wrap());
-                    }
-                    if commits.len() > 8 {
-                        ui.weak(format!("… et {} autres", commits.len() - 8));
-                    }
-                    ui.add_space(4.0);
-                    if wide_with(ui, icon::SYNC, "Mettre à jour l'Ai-telier", Look::Main) {
-                        self.atelier.install_app_update();
-                    }
-                }
-                "ready" => {
-                    ui.label(RichText::new("Nouvelle version prête.").color(OK));
-                    if wide_with(ui, icon::POWER, "Redémarrer l'Ai-telier", Look::Main) {
-                        self.dialog = Dialog::Confirm {
-                            text: "Redémarrer l'Ai-telier sur la nouvelle version ? Les sessions ouvertes seront fermées ; leur travail est gardé.".to_owned(),
-                            yes: Box::new(|atelier| atelier.restart_app().map_err(|p| p.to_string())),
-                        };
-                    }
-                }
-                step => {
-                    if step == "failed" {
-                        ui.add(egui::Label::new(RichText::new(said).color(egui::Color32::from_rgb(230, 120, 100)).small()).wrap());
-                    } else if !said.is_empty() {
-                        ui.label(RichText::new(said).color(OK));
-                    }
-                    if state["retry"] == true {
-                        if wide_with(ui, icon::SYNC, "Réessayer la compilation", Look::Main) {
-                            self.atelier.install_app_update();
-                        }
-                    } else if wide_with(ui, icon::SYNC, "Chercher une mise à jour", Look::Plain) {
-                        self.atelier.check_app_update();
-                    }
-                }
-            }
-        });
-    }
-
-    /// How the window is dressed; with glass, how the roulette's controls sit.
-    fn finish_choice(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.label(RichText::new("Style").small().color(theme::WEAK()));
-        ui.horizontal(|ui| {
-            for (id, label, finish) in theme::FINISHES {
-                let chosen = self.finish() == finish;
-                let hint = match finish {
-                    Finish::Usual => "Comme l'Ai-telier a toujours été",
-                    Finish::Glass => "Les commandes sont en verre : ce qui passe derrière se voit à travers, flou",
-                    Finish::Plain => "Ni lueur, ni ombre, ni animation : l'app travaille le moins possible",
-                };
-                if pages::chip(ui, label, chosen).on_hover_text(hint).clicked() && !chosen {
-                    self.setting("finish", id);
-                }
-            }
-        });
-        if self.finish() != Finish::Glass {
+        title(ui, "Mise à jour de l'Ai-telier", "");
+        if source.is_none() {
+            ui.weak("Cet Ai-telier n'a pas été compilé sur ce PC : il ne peut pas se mettre à jour lui-même.");
             return;
         }
-        ui.add_space(4.0);
-        ui.label(RichText::new("Icônes de la roulette").small().color(theme::WEAK()));
-        ui.horizontal(|ui| {
-            for (id, label) in [("free", "Comme avant"), ("bar", "Dans une barre")] {
-                let chosen = self.medals_in_bar() == (id == "bar");
-                if pages::chip(ui, label, chosen).clicked() && !chosen {
-                    self.setting("medals", id);
+        let said = state["said"].as_str().unwrap_or("");
+        let mut letters = said.chars();
+        let said = &letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
+        match state["step"].as_str().unwrap_or("") {
+            "checking" => { ui.weak("Recherche des nouveautés sur GitHub…"); }
+            "installing" => {
+                ui.horizontal(|ui| {
+                    busy(ui);
+                    ui.label("Téléchargement et compilation… (une à quelques minutes)");
+                });
+                ui.weak("Tu peux continuer à utiliser l'Ai-telier pendant ce temps.");
+            }
+            "news" => {
+                let commits = state["commits"].as_array().cloned().unwrap_or_default();
+                ui.label(RichText::new(format!("{} nouveauté{} sur GitHub :", commits.len(), if commits.len() > 1 { "s" } else { "" })).color(OK));
+                for commit in commits.iter().take(8) {
+                    ui.add(egui::Label::new(RichText::new(format!("• {}", commit.as_str().unwrap_or(""))).small()).wrap());
+                }
+                if commits.len() > 8 {
+                    ui.weak(format!("… et {} autres", commits.len() - 8));
+                }
+                ui.add_space(4.0);
+                if wide_with(ui, icon::SYNC, "Mettre à jour l'Ai-telier", Look::Main) {
+                    self.atelier.install_app_update();
                 }
             }
-            let mut over = self.wants_overlap();
-            if ui.checkbox(&mut over, "Discussion derrière les commandes").on_hover_text("Le petit bouton rond à droite des icônes fait la même chose").changed() {
-                self.setting("overlap", if over { "on" } else { "off" });
-            }
-        });
-    }
-
-    fn settings_tab(&mut self, ui: &mut egui::Ui) {
-        // While the tab is open, a login finished in a panel shows by itself.
-        if self.logins_read_at.is_none_or(|at| at.elapsed().as_secs() >= 15) {
-            self.logins_read_at = Some(Instant::now());
-            let atelier = self.atelier.clone();
-            std::thread::spawn(move || atelier.refresh_logins());
-        }
-        card(ui, |ui| {
-            title(ui, "Apparence", "");
-            ui.horizontal(|ui| {
-                for (value, label) in [("dark", "Sombre"), ("light", "Clair et doux")] {
-                    let chosen = self.state["settings"]["theme"].as_str().unwrap_or("dark") == value;
-                    if pages::chip(ui, label, chosen).clicked() && !chosen {
-                        self.setting("theme", value);
-                    }
-                }
-            });
-            self.finish_choice(ui);
-            ui.add_space(4.0);
-            ui.label(RichText::new("Couleur principale").small().color(theme::WEAK()));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for accent in &theme::ACCENTS {
-                    let chosen = theme::accent_id() == accent.id;
-                    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Couleur : {}", accent.label)));
-                    let (main, neighbour) = theme::swatch(accent.id);
-                    theme::gradient_box(ui.painter(), rect.shrink(4.0), 11.0, main, neighbour);
-                    if chosen {
-                        ui.painter().circle_stroke(rect.center(), 14.0, egui::Stroke::new(2.0, theme::TEXT()));
-                    } else if response.hovered() {
-                        ui.painter().circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.0, theme::WEAK()));
-                    }
-                    if response.on_hover_text(accent.label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !chosen {
-                        self.setting("accent", accent.id);
-                    }
-                }
-            });
-            // Side by side: the settings page stays short.
-            ui.horizontal(|ui| {
-                let mut aesthetic = self.state["settings"]["aesthetic"] == "on";
-                if ui.checkbox(&mut aesthetic, "Mode esthétique").on_hover_text("Montre les sessions comme un chat. Le terminal tourne toujours derrière : « Voir le terminal » en haut de chaque session.").changed() {
-                    self.setting("aesthetic", if aesthetic { "on" } else { "off" });
-                }
-                if aesthetic {
-                    let choices = [("both".to_owned(), "Claude et Antigravity".to_owned()), ("claude".to_owned(), "Claude seul".to_owned()), ("antigravity".to_owned(), "Antigravity seul".to_owned())];
-                    if let Some(value) = pick(ui, "aesthetic_for", self.state["settings"]["aesthetic_for"].as_str().unwrap_or("both"), &choices) {
-                        self.setting("aesthetic_for", &value);
-                    }
-                }
-                let layouts = [("roulette".to_owned(), "Sessions en roulette".to_owned()), ("grid".to_owned(), "Sessions en grille".to_owned())];
-                if let Some(value) = pick(ui, "layout", if self.shows_roulette() { "roulette" } else { "grid" }, &layouts) {
-                    self.setting("layout", &value);
-                }
-                let mut moving = self.state["settings"]["motion"] != "off";
-                if ui.add_enabled(self.finish() != Finish::Plain, egui::Checkbox::new(&mut moving, "Fond animé")).on_hover_text("De douces lueurs qui bougent lentement derrière les pages. Sans lui, l'app se redessine moins souvent.").changed() {
-                    self.setting("motion", if moving { "on" } else { "off" });
-                }
-            });
-            self.progress_choice(ui);
-        });
-        card(ui, |ui| {
-            title(ui, "Comptes", "La connexion se fait sur la page du service : l'Ai-telier ne voit jamais ton mot de passe.");
-        });
-        for (account, login) in self.atelier.logins() {
-            card(ui, |ui| {
-                title(ui, &account.name, "");
-                if account.provider == "antigravity" {
-                    ui.weak("Un seul compte Google à la fois sur ce PC. Pour en changer : déconnecte-toi, puis reconnecte-toi avec l'autre.");
-                    if update_part(ui, "Mettre à jour Antigravity", "Mise à jour d'Antigravity…", &self.atelier.agy_update_state()) {
-                        self.atelier.update_antigravity();
-                    }
-                } else if account.home.is_some() {
-                    ui.weak("Compte Claude");
-                } else if account.provider == "claude"
-                    && update_part(ui, "Mettre à jour Claude Code", "Mise à jour de Claude Code…", &self.atelier.claude_update_state()) {
-                    self.atelier.update_claude();
-                }
-                match login["connected"].as_bool() {
-                    None => { ui.weak("Vérification…"); }
-                    Some(false) => { ui.weak("Pas connecté"); }
-                    Some(true) => {
-                        let email = login["email"].as_str().unwrap_or("");
-                        ui.add(egui::Label::new(RichText::new(if email.is_empty() { "Connecté".to_owned() } else { format!("Connecté : {email}") }).color(OK)).truncate());
-                    }
-                }
-                if login["connected"] == true {
-                    if wide_with(ui, icon::SIGN_OUT, &format!("Se déconnecter de {}", account.name), Look::Plain) {
-                        let warning = if account.home.is_some() { String::new() } else if account.provider == "claude" {
-                            " Claude Code sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
-                        } else {
-                            " Antigravity sera déconnecté partout sur ce PC, aussi hors de l'Ai-telier.".to_owned()
-                        };
-                        let ident = account.id.clone();
-                        self.dialog = Dialog::Confirm {
-                            text: format!("Te déconnecter de {} ?{warning}", account.name),
-                            yes: Box::new(move |atelier| atelier.logout(&ident).map_err(|p| p.to_string())),
-                        };
-                    }
-                } else if login["connected"] == false && wide_with(ui, icon::SIGN_IN, &format!("Se connecter à {}", account.name), Look::Main) {
-                    self.sign_in(&account.id);
-                }
-                if account.home.is_some() && wide_with(ui, icon::DELETE, &format!("Retirer {}", account.name), Look::Danger) {
-                    let (ident, name) = (account.id.clone(), account.name.clone());
+            "ready" => {
+                ui.label(RichText::new("Nouvelle version prête.").color(OK));
+                if wide_with(ui, icon::POWER, "Redémarrer l'Ai-telier", Look::Main) {
                     self.dialog = Dialog::Confirm {
-                        text: format!("Retirer le compte « {name} » et son dossier de connexion ?"),
-                        yes: Box::new(move |atelier| atelier.remove_account(&ident).map_err(|p| p.to_string())),
+                        text: "Redémarrer l'Ai-telier sur la nouvelle version ? Les sessions ouvertes seront fermées ; leur travail est gardé.".to_owned(),
+                        yes: Box::new(|atelier| atelier.restart_app().map_err(|p| p.to_string())),
                     };
                 }
-            });
-        }
-        if wide_with(ui, icon::PERSON_ADD, "Ajouter un compte", Look::Plain) {
-            self.dialog = Dialog::AddAccount { name: String::new(), provider: "claude".to_owned() };
-        }
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            title(ui, "Skills", "");
-            let count = self.atelier.skills().len();
-            if wide_with(ui, icon::LIBRARY, &format!("Skills de Claude et d'Antigravity ({count})"), Look::Plain) {
-                self.dialog = Dialog::Skills { list: self.atelier.skills(), said: String::new() };
             }
-        });
-        card(ui, |ui| {
-            title(ui, "Sons", "");
-            let playing = *self.playing.lock().unwrap();
-            for (number, sound) in sounds::ORDER.iter().enumerate() {
-                let name = RichText::new(format!("{}. {}", number + 1, sound.name())).strong();
-                ui.horizontal(|ui| {
-                    dot(ui, sound_colour(*sound));
-                    ui.label(if playing == Some(*sound) { name.color(RUN) } else { name });
-                });
-                ui.weak(sound.meaning());
-            }
-            let mut volume: f32 = self.state["settings"]["sound_volume"].as_str().and_then(|v| v.parse().ok()).unwrap_or(100.0);
-            ui.add_space(4.0);
-            let slider = labelled(ui, "Volume", |ui| {
-                ui.add(egui::Slider::new(&mut volume, 0.0..=100.0).step_by(5.0).suffix(" %"))
-            });
-            if slider.changed() {
-                let value = (volume.round() as u8).to_string();
-                self.setting("sound_volume", &value);
-                self.state["settings"]["sound_volume"] = Value::String(value);
-            }
-            // Hear it when letting go, not at each step of the way.
-            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                self.atelier.play_sound(Sound::Done);
-            }
-            let mut flashing = self.state["settings"]["flash"] != "off";
-            if ui.checkbox(&mut flashing, "Icône qui clignote").on_hover_text("Dans la barre de Windows, quand une session a fini ou t'attend. Sans ça, il reste le son et le nombre dans le titre.").changed() {
-                let value = if flashing { "on" } else { "off" };
-                self.setting("flash", value);
-                self.state["settings"]["flash"] = Value::String(value.to_owned());
-                if !flashing {
-                    // One already flashing stops at once.
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Reset));
+            step => {
+                if step == "failed" {
+                    ui.add(egui::Label::new(RichText::new(said).color(egui::Color32::from_rgb(230, 120, 100)).small()).wrap());
+                } else if !said.is_empty() {
+                    ui.label(RichText::new(said).color(OK));
+                }
+                if state["retry"] == true {
+                    if wide_with(ui, icon::SYNC, "Réessayer la compilation", Look::Main) {
+                        self.atelier.install_app_update();
+                    }
+                } else if wide_with(ui, icon::SYNC, "Chercher une mise à jour", Look::Plain) {
+                    self.atelier.check_app_update();
                 }
             }
-            if ui.add_enabled(playing.is_none(), egui::Button::new("Écouter les sons").min_size(vec2(ui.available_width(), 26.0))).clicked() {
-                self.play_all_sounds(ui.ctx());
-            }
-        });
+        }
     }
 
     fn model_tab(&mut self, ui: &mut egui::Ui) {
@@ -3023,6 +2909,11 @@ impl App {
     }
 
     fn footer_block(&mut self, ui: &mut egui::Ui) {
+        if self.finish() != Finish::Usual {
+            self.rings(ui);
+            self.dock(ui);
+            return;
+        }
         let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
         let id = egui::Id::new("consumption");
         let mut open = self.consumption_open(ui.ctx());
@@ -3039,8 +2930,7 @@ impl App {
             None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "▾" } else { "▴" }, egui::FontId::proportional(12.0), theme::WEAK()),
         };
         // Folded, the plan's highest figure says enough.
-        let gauges = self.finish() != Finish::Usual;
-        if let Some(most) = most.filter(|_| !open && !gauges) {
+        if let Some(most) = most.filter(|_| !open) {
             let colour = if most >= 90.0 { BAD } else if most >= 70.0 { WAIT } else { OK };
             let said = painter.text(egui::pos2(rect.right() - 28.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("Claude {most:.0} %"), egui::FontId::proportional(12.0), theme::TEXT());
             painter.circle_filled(egui::pos2(said.left() - 9.0, rect.center().y), 3.0, colour);
@@ -3057,18 +2947,7 @@ impl App {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
         }
-        if gauges {
-            let agy = self.state["agy_usage"].as_array().into_iter().flatten().filter_map(|l| l["used"].as_f64()).reduce(f64::max);
-            for (name, percent) in [("Claude", most), ("Antigravity", agy)] {
-                if let Some(percent) = percent {
-                    gauge(ui, name, percent);
-                }
-            }
-        }
         slide(ui, id, open, |ui| self.meters(ui));
-        if gauges {
-            self.nav(ui, 3..6);
-        }
         block_rule(ui);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -3082,6 +2961,112 @@ impl App {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+    }
+
+    /// Each plan's use, as rings: a click unfolds the figures under them.
+    fn rings(&mut self, ui: &mut egui::Ui) {
+        let id = egui::Id::new("consumption");
+        let mut open = self.consumption_open(ui.ctx());
+        let today = crate::system::local_day();
+        let highest = |list: &Value, key: &str| list.as_array().into_iter().flatten().filter(|l| l[key].is_number())
+            .max_by(|a, b| a[key].as_f64().unwrap_or(0.0).total_cmp(&b[key].as_f64().unwrap_or(0.0))).cloned();
+        let mut plans = Vec::new();
+        // The limit the nearest to its end tells for its plan.
+        if let Some(limit) = highest(&self.state["usage"]["limits"], "percent") {
+            let percent = limit["percent"].as_f64().unwrap_or(0.0);
+            let again = if limit["name"] == "Session" { session_reset(limit["resets"].as_str().unwrap_or(""), today) } else { None };
+            let name = limit["name"].as_str().unwrap_or("").to_lowercase();
+            plans.push(("Claude", percent, if percent == 0.0 { "tout est libre".to_owned() } else { shortly(again, &name) }));
+        }
+        if let Some(limit) = highest(&self.state["agy_usage"], "used") {
+            let percent = limit["used"].as_f64().unwrap_or(0.0);
+            let resets = limit["resets"].as_str().unwrap_or("");
+            let (again, window) = if limit["window"] == "5 h" { (utc_reset(resets, today), "5 h") } else { (None, "semaine") };
+            plans.push(("Antigravity", percent, if percent == 0.0 { "tout est libre".to_owned() } else { shortly(again, window) }));
+        }
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), if plans.is_empty() { 28.0 } else { 54.0 }), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
+        let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+        if lit > 0.0 {
+            ui.painter().rect_filled(rect, 14.0, theme::IDLE().gamma_multiply(lit));
+        }
+        if plans.is_empty() {
+            ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
+        }
+        let half = rect.width() / plans.len().max(1) as f32;
+        for (at, (name, percent, words)) in plans.iter().enumerate() {
+            let place = egui::Rect::from_min_size(rect.min + vec2(at as f32 * half, 0.0), vec2(half, rect.height()));
+            use_ring(ui, place, name, *percent, words);
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Replier le détail" } else { "Voir le détail de la consommation" }).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        let known = !plans.is_empty();
+        slide(ui, id, open, |ui| {
+            if known {
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                ui.painter().text(line.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "En détail", theme::bold(12.0), theme::WEAK());
+                let place = egui::Rect::from_center_size(egui::pos2(line.right() - 14.0, line.center().y), vec2(24.0, 22.0));
+                if pages::row_tool(ui, ("consumption", icon::SYNC), place, "⟳", "Actualiser", theme::TEXT()).on_hover_text("Relire les chiffres").clicked() {
+                    self.atelier.refresh_usage();
+                }
+            }
+            self.meters(ui);
+        });
+    }
+
+    /// What is set once, the terminal and the way out: icons in a row, their names under the pointer.
+    fn dock(&mut self, ui: &mut egui::Ui) {
+        const PLACES: [(Option<Tab>, char, &str, &str); 5] = [
+            (Some(Tab::Links), icon::LINK, "Connexions", ""),
+            (Some(Tab::Model), icon::ROBOT, "Modèle local", ""),
+            (None, icon::TERMINAL, "Terminal", ""),
+            (Some(Tab::Settings), icon::SETTINGS, "Paramètres", ""),
+            (None, icon::POWER, "Arrêter", " : ferme l'Ai-telier et tout ce qui tourne dedans"),
+        ];
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        ui.painter().rect(bar, theme::round(11.0), theme::STRONG().gamma_multiply(0.05), egui::Stroke::new(1.0, theme::STRONG().gamma_multiply(0.09)), egui::StrokeKind::Inside);
+        let inside = bar.shrink(4.0);
+        let wide = inside.width() / PLACES.len() as f32;
+        for (at, (tab, glyph, name, more)) in PLACES.into_iter().enumerate() {
+            let place = egui::Rect::from_min_size(inside.min + vec2(at as f32 * wide, 0.0), vec2(wide, inside.height())).shrink2(vec2(2.0, 0.0));
+            let response = ui.interact(place, ui.id().with(("dock", name)), Sense::click());
+            let chosen = tab == Some(self.tab);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, name));
+            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.14));
+            let on = ui.ctx().animate_bool_with_time(response.id.with("on"), chosen, theme::lasts(0.18));
+            let (light, ink) = if name == "Arrêter" { (BAD, BAD) } else { (theme::ACCENT(), theme::mix(theme::TEXT(), theme::STRONG(), lit.max(on))) };
+            let raised = place.translate(vec2(0.0, -2.0 * lit));
+            let strength = (0.24 * on).max(0.20 * lit);
+            if strength > 0.0 {
+                ui.painter().rect_filled(raised, theme::round(8.0), light.gamma_multiply(strength));
+            }
+            match theme::icon_font(16.0) {
+                Some(font) => { ui.painter().text(raised.center(), egui::Align2::CENTER_CENTER, glyph, font, ink); }
+                None => { ui.painter().text(raised.center(), egui::Align2::CENTER_CENTER, &name[..1], egui::FontId::proportional(15.0), ink); }
+            }
+            // The local model's state on its icon: nothing while it is off.
+            if tab == Some(Tab::Model) && let Some(state) = self.model_light() {
+                ui.painter().circle_filled(raised.center() + vec2(11.0, -9.0), 3.5, state);
+            }
+            if !response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}{more}")).clicked() {
+                continue;
+            }
+            match (tab, name) {
+                (Some(tab), _) => self.go(tab, None),
+                (None, "Terminal") => match self.atelier.open_shell() {
+                    Ok(terminal) => self.reveal_terminal(&terminal.id),
+                    Err(problem) => self.notice = problem.to_string(),
+                },
+                _ => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
+    /// The colour of the local model's state; none while it is off.
+    fn model_light(&self) -> Option<Color32> {
+        match self.state["model"]["kind"].as_str().unwrap_or("off") { "off" => None, "none" => Some(BAD), "starting" => Some(WAIT), _ => Some(OK) }
     }
 
     /// What is used, by whom: a card for each plan, then one for this PC.
@@ -3209,107 +3194,43 @@ impl App {
         (words, format!("Sa copie du projet : {}\nSa branche : {}", entry["folder"].as_str().unwrap_or("").replace('/', "\\"), entry["branch"].as_str().unwrap_or("")))
     }
 
-    /// With nothing open: the logo, the last discussions to take up again, and the four ways to start.
+    /// The home page, also shown in place of the sessions with nothing open: the logo, the ways
+    /// to start, what is open and the last discussions to take up again.
     fn welcome(&mut self, ui: &mut egui::Ui) {
-        let cards = [
-            (icon::TASK, "Nouvelle tâche", "Une IA sur une tâche, dans sa propre copie du projet et sa branche."),
-            (icon::CHAT, "Session libre", "Une IA chef d'orchestre, qui lance et relit le travail des autres."),
-            (icon::FLAG, "Nouveau super agent", "Antigravity ou Claude, seul sur une grosse tâche."),
-            (icon::ROBOT, "Nouvel agent local", "Un petit modèle gratuit, sur ta carte graphique, pour une petite tâche."),
-        ];
-        let lately = self.lately();
-        // With discussions to show, the ways to start are only small buttons.
-        let small = !lately.is_empty();
+        let (open, lately) = (self.opened(), self.lately());
+        if !open.is_empty() || !lately.is_empty() {
+            return self.home(ui, open, lately);
+        }
         let room = ui.max_rect();
-        let gap = if small { 10.0 } else { 14.0 };
-        let size = if small { vec2(158.0, 40.0) } else { vec2(250.0, 118.0) };
-        let most = if small { 4.0 } else { 2.0 };
-        let columns = if room.width() >= most * size.x + (most - 1.0) * gap { most } else if room.width() >= 2.0 * size.x + gap { 2.0 } else { 1.0 };
-        let rows = (cards.len() as f32 / columns).ceil();
-        let wide = columns * size.x + (columns - 1.0) * gap;
-        let row = 54.0;
-        let list = if small { lately.len() as f32 * (row + 8.0) + 18.0 } else { 0.0 };
-        let below = 62.0 + list + rows * size.y + (rows - 1.0) * gap;
-        // The logo only where there is room for it.
+        let (size, gap) = (vec2(250.0, 118.0), 14.0);
+        let columns = if room.width() >= 2.0 * size.x + gap { 2.0 } else { 1.0 };
+        let rows = (STARTS.len() as f32 / columns).ceil();
+        let below = 62.0 + rows * size.y + (rows - 1.0) * gap;
         let logo = if room.height() >= below + 150.0 { 132.0 } else { 0.0 };
         let top = (room.center().y - (below + logo) / 2.0).max(room.top() + 4.0);
         let middle = room.center().x;
         if logo > 0.0 {
-            // It turns, slowly, and floats a little. Its straight edges show every
-            // step: it is drawn far more often than the lights.
-            let time = self.drift(ui.ctx());
-            if self.moving() {
-                Clock::of(ui.ctx()).again(ui.ctx(), LOGO_FRAME);
-            }
-            let wave = |every: f64| (time / every * std::f64::consts::TAU).sin() as f32;
-            let turn = (time / LOGO_TURN * std::f64::consts::TAU) as f32 % std::f32::consts::TAU + 0.1 * wave(7.0);
-            let ink = if theme::is_light() { Color32::from_rgb(38, 36, 34) } else { Color32::from_rgb(244, 243, 241) };
-            opening::logo(ui.painter(), egui::pos2(middle, top + 50.0 + 4.0 * wave(7.0)), 92.0, turn, ink);
+            self.floating_logo(ui, egui::pos2(middle, top + 50.0));
         }
         let top = top + logo;
-        let (title, words) = if small { ("On reprend où ?", "Tes dernières discussions, dans leur dossier de travail.") } else { ("Par quoi commencer ?", "Rien d'ouvert pour l'instant.") };
-        ui.painter().text(egui::pos2(middle, top), egui::Align2::CENTER_TOP, title, theme::bold(22.0), theme::TEXT());
-        ui.put(egui::Rect::from_center_size(egui::pos2(middle, top + 42.0), vec2(wide.max(340.0).min(room.width()), 20.0)),
-               egui::Label::new(RichText::new(words).color(theme::WEAK())));
-        let mut again = None;
-        for (at, (task, entry)) in lately.iter().enumerate() {
-            let rect = egui::Rect::from_min_size(egui::pos2(middle - 330.0_f32.min(room.width() / 2.0 - 4.0), top + 64.0 + at as f32 * (row + 8.0)), vec2(660.0_f32.min(room.width() - 8.0), row));
-            let name = entry[if *task { "title" } else { "name" }].as_str().unwrap_or("").to_owned();
-            let (folder, more) = self.works_in(*task, entry);
-            let response = ui.interact(rect, egui::Id::new(("lately", at)), Sense::click());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Reprendre : {name}, dans {folder}")));
-            let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
-            let painter = ui.painter();
-            theme::button_box(painter, rect, 10.0, lit, response.is_pointer_button_down_on());
-            painter.extend(if *task { Mark::of(entry) } else { Mark::Dot }.shapes(egui::pos2(rect.left() + 20.0, rect.top() + 18.0), 5.0, theme::ACCENT()));
-            let (text, below) = (rect.left() + 38.0, rect.top() + 37.0);
-            let when = pages::day_of(entry["used"].as_f64().unwrap_or(0.0));
-            let font = egui::FontId::proportional(12.0);
-            let ink = theme::mix(theme::WEAK(), theme::ACCENT(), 0.35 + 0.65 * lit);
-            let end = painter.text(egui::pos2(rect.right() - 14.0, rect.top() + 18.0), egui::Align2::RIGHT_CENTER, "Reprendre", egui::FontId::proportional(13.0), ink);
-            let then = painter.text(egui::pos2(rect.right() - 14.0, below), egui::Align2::RIGHT_CENTER, when, font.clone(), theme::WEAK());
-            let (shown, _) = elide(ui, &name, &theme::bold(14.0), end.left() - text - 12.0);
-            painter.text(egui::pos2(text, rect.top() + 18.0), egui::Align2::LEFT_CENTER, shown, theme::bold(14.0), theme::TEXT());
-            if let Some(font) = theme::icon_font(12.0) {
-                painter.text(egui::pos2(text, below), egui::Align2::LEFT_CENTER, icon::FOLDER, font, theme::WEAK());
-            }
-            let (shown, _) = elide(ui, &folder, &font, then.left() - text - 32.0);
-            painter.text(egui::pos2(text + 20.0, below), egui::Align2::LEFT_CENTER, shown, font, theme::WEAK());
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(more).clicked() {
-                again = Some((*task, entry.clone()));
-            }
-        }
-        match again {
-            Some((true, task)) => return self.open_task(&task),
-            Some((false, free)) => return self.resume_free(free["id"].as_str().unwrap_or("")),
-            None => {}
-        }
+        ui.painter().text(egui::pos2(middle, top), egui::Align2::CENTER_TOP, "Par quoi commencer ?", theme::bold(22.0), theme::TEXT());
+        ui.put(egui::Rect::from_center_size(egui::pos2(middle, top + 42.0), vec2(340.0_f32.min(room.width()), 20.0)),
+               egui::Label::new(RichText::new("Rien d'ouvert pour l'instant.").color(theme::WEAK())));
+        let corner = egui::pos2(middle - (columns * size.x + (columns - 1.0) * gap) / 2.0, top + 62.0);
         let mut chosen = None;
-        let corner = egui::pos2(middle - wide / 2.0, top + 62.0 + list);
-        for (at, (glyph, name, words)) in cards.iter().enumerate() {
+        for (at, (glyph, name, words)) in STARTS.iter().enumerate() {
             let (column, line) = ((at as f32) % columns, (at as f32 / columns).floor());
             let rect = egui::Rect::from_min_size(corner + vec2(column * (size.x + gap), line * (size.y + gap)), size);
             let response = ui.interact(rect, egui::Id::new(("welcome", at)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
             let painter = ui.painter();
-            if small {
-                theme::button_box(painter, rect, 9.0, lit, response.is_pointer_button_down_on());
-                if let Some(font) = theme::icon_font(14.0) {
-                    painter.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, font, theme::ACCENT());
-                }
-                painter.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), theme::TEXT());
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*words).clicked() {
-                    chosen = Some(at);
-                }
-                continue;
-            }
             let rect = rect.translate(vec2(0.0, -3.0 * lit));
             if lit > 0.0 {
-                theme::neon_box(painter, rect, 12.0, lit, lit, 0.0);
-                painter.rect_filled(rect.shrink(1.5), 10.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
+                theme::neon_box(painter, rect, theme::round(12.0), lit, lit, 0.0);
+                painter.rect_filled(rect.shrink(1.5), theme::round(12.0) - 1.5, theme::CARD().gamma_multiply(1.0 - 0.25 * lit));
             } else {
-                painter.rect(rect, 12.0, theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+                painter.rect(rect, theme::round(12.0), theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
             }
             let inside = rect.shrink(16.0);
             if let Some(font) = theme::icon_font(22.0) {
@@ -3322,16 +3243,120 @@ impl App {
                 chosen = Some(at);
             }
         }
-        match chosen {
-            Some(0) => self.dialog = Dialog::NewTask { project: self.current_project(), account: self.chosen_account(), task: String::new(), images: Vec::new() },
-            Some(1) => match self.atelier.open_free_session(&self.chosen_account()) {
+        if let Some(at) = chosen {
+            self.start(ui.ctx(), at);
+        }
+    }
+
+    /// The logo turning slowly and floating a little. Its straight edges show every
+    /// step: it is drawn far more often than the lights.
+    fn floating_logo(&self, ui: &egui::Ui, middle: egui::Pos2) {
+        let time = self.drift(ui.ctx());
+        if self.moving() {
+            Clock::of(ui.ctx()).again(ui.ctx(), LOGO_FRAME);
+        }
+        let wave = |every: f64| (time / every * std::f64::consts::TAU).sin() as f32;
+        let turn = (time / LOGO_TURN * std::f64::consts::TAU) as f32 % std::f32::consts::TAU + 0.1 * wave(7.0);
+        let ink = if theme::is_light() { Color32::from_rgb(38, 36, 34) } else { Color32::from_rgb(244, 243, 241) };
+        opening::logo(ui.painter(), middle + vec2(0.0, 4.0 * wave(7.0)), 92.0, turn, ink);
+    }
+
+    /// One of the ways to start.
+    fn start(&mut self, ctx: &egui::Context, which: usize) {
+        match which {
+            0 => self.dialog = Dialog::NewTask { project: self.current_project(), account: self.chosen_account(), task: String::new(), images: Vec::new() },
+            1 => match self.atelier.open_free_session(&self.chosen_account()) {
                 Ok(terminal) => self.reveal_terminal(&terminal.id),
                 Err(problem) => self.notice = problem.to_string(),
             },
-            Some(2) => self.new_mission(ui.ctx()),
-            Some(_) => self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() },
-            None => {}
+            2 => self.new_mission(ctx),
+            _ => self.dialog = Dialog::NewAgent { project: self.current_project(), title: String::new(), task: String::new() },
         }
+    }
+
+    /// The sessions and local agents open now, for the home page.
+    fn opened(&self) -> Vec<Opened> {
+        let (terminals, agents) = (self.atelier.terminals(), self.atelier.agents());
+        let views = self.state["terminals"].as_array();
+        let sessions = terminals.iter().filter(|t| t.spec.kind != "login").map(|t| {
+            let view = views.and_then(|all| all.iter().find(|v| v["id"] == t.id.as_str())).unwrap_or(&Value::Null);
+            let project = t.spec.task.as_deref().and_then(|id| self.state["tasks"].as_array()?.iter().find(|x| x["id"] == id)?["project"].as_str());
+            let says = if view["asking"] == true || view["waiting"] == true { "t'attend" } else if view["alive"] == false { "finie" } else { "ouverte" };
+            let place = match (project, t.spec.kind.as_str()) { (Some(project), _) => project, (None, "shell") => "Terminal", _ => "Tous les projets" };
+            Opened { pane: Pane::Terminal(t.id.clone()), name: self.pane_name(&Pane::Terminal(t.id.clone()), &terminals, &agents), words: format!("{place} · {says}"), colour: session_colour(view) }
+        });
+        let local = agents.iter().map(|a| {
+            let pane = Pane::Agent(a.setup.ident.clone());
+            Opened { name: self.pane_name(&pane, &terminals, &agents), pane, words: format!("{} · agent local, {}", a.setup.project, status_label(&a.status()).to_lowercase()), colour: status_colour(&a.status()) }
+        });
+        sessions.chain(local).collect()
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui, open: Vec<Opened>, lately: Vec<(bool, Value)>) {
+        let room = ui.max_rect();
+        let wide = (room.width() - 24.0).min(760.0);
+        let gap = 10.0;
+        let columns = if wide >= 740.0 { 4 } else { 2 };
+        let starts = STARTS.len().div_ceil(columns) as f32 * (34.0 + gap);
+        let row = 58.0;
+        let below = 66.0 + starts + 8.0 + (open.len() + lately.len()) as f32 * (row + 8.0);
+        // The logo only where there is room for it.
+        let logo = if room.height() >= below + 150.0 { 132.0 } else { 0.0 };
+        egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), (below + logo + 12.0).max(room.height() - 4.0)), Sense::hover());
+            let middle = area.center().x;
+            let mut y = area.top() + ((area.height() - below - logo) / 2.0).max(6.0);
+            if logo > 0.0 {
+                self.floating_logo(ui, egui::pos2(middle, y + 50.0));
+                y += logo;
+            }
+            ui.painter().text(egui::pos2(middle, y), egui::Align2::CENTER_TOP, "On reprend où ?", theme::bold(24.0), theme::TEXT());
+            let words = match open.len() {
+                0 => "Tes dernières discussions, dans leur dossier de travail.".to_owned(),
+                1 => "1 session ouverte, elle continue pendant que tu es ici.".to_owned(),
+                n => format!("{n} sessions ouvertes, elles continuent pendant que tu es ici."),
+            };
+            ui.put(egui::Rect::from_center_size(egui::pos2(middle, y + 44.0), vec2(wide, 20.0)), egui::Label::new(RichText::new(words).color(theme::WEAK())));
+            y += 66.0;
+            let left = middle - wide / 2.0;
+            let width = (wide - gap * (columns as f32 - 1.0)) / columns as f32;
+            for (at, (glyph, name, hint)) in STARTS.iter().enumerate() {
+                let place = egui::Rect::from_min_size(egui::pos2(left + (at % columns) as f32 * (width + gap), y + (at / columns) as f32 * (34.0 + gap)), vec2(width, 34.0));
+                let look = if at == 0 { Look::Main } else { Look::Plain };
+                let button = ui.scope_builder(egui::UiBuilder::new().id_salt(("start", at)).max_rect(place), |ui| sized_button(ui, Some(*glyph), name, look, Some(width), 34.0)).inner;
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commencer : {name}")));
+                if button.on_hover_text(*hint).clicked() {
+                    self.start(ui.ctx(), at);
+                }
+            }
+            y += starts + 8.0;
+            let place = |at: usize| egui::Rect::from_min_size(egui::pos2(left, y + at as f32 * (row + 8.0)), vec2(wide, row));
+            for (at, session) in open.iter().enumerate() {
+                let line = HomeRow { label: format!("Y aller : {}", session.name), name: &session.name, words: &session.words, does: "Y aller", when: String::new() };
+                let response = home_row(ui, place(at), ("open", at), &line, |painter, at| { painter.circle_filled(at, 4.5, session.colour); });
+                if response.clicked() {
+                    match &session.pane {
+                        Pane::Terminal(id) => self.reveal_terminal(id),
+                        Pane::Agent(id) => {
+                            self.go(Tab::Work, None);
+                            self.reveal = Some(format!("a-{id}"));
+                        }
+                        Pane::Blender => {}
+                    }
+                }
+            }
+            for (at, (task, entry)) in lately.iter().enumerate() {
+                let name = entry[if *task { "title" } else { "name" }].as_str().unwrap_or("");
+                let (folder, more) = self.works_in(*task, entry);
+                let when = pages::day_of(entry["used"].as_f64().unwrap_or(0.0));
+                let line = HomeRow { label: format!("Reprendre : {name}, dans {folder}"), name, words: &folder, does: "Reprendre", when };
+                let mark = if *task { Mark::of(entry) } else { Mark::Dot };
+                let response = home_row(ui, place(open.len() + at), ("lately", at), &line, |painter, at| { painter.extend(mark.shapes(at, 5.0, if *task { theme::ACCENT() } else { OFF })); });
+                if response.on_hover_text(more).clicked() {
+                    if *task { self.open_task(entry) } else { self.resume_free(entry["id"].as_str().unwrap_or("")) }
+                }
+            }
+        });
     }
 
     /// The account the next sessions use.
@@ -3497,11 +3522,11 @@ impl App {
         if let Some(task) = task {
             let ident = task["id"].as_str().unwrap_or("").to_owned();
             ui.small(task["branch"].as_str().unwrap_or(""));
-            if ui.small_button("Changements").clicked() {
+            if tiny(ui, "Changements").clicked() {
                 self.open_changes(ui.ctx(), &ident, Whose::Task, task["title"].as_str().unwrap_or(""));
             }
             let state = task["tests"]["state"].as_str().unwrap_or("");
-            if ui.add_enabled(state != "running", egui::Button::new("Tester").small()).clicked() {
+            if ui.add_enabled_ui(state != "running", |ui| tiny(ui, "Tester")).inner.clicked() {
                 if let Err(problem) = self.atelier.run_task_tests(&ident) {
                     self.notice = problem.to_string();
                 }
@@ -3510,19 +3535,19 @@ impl App {
             if self.finish() == Finish::Usual {
                 self.tests_state(ui, task);
             }
-            if ui.small_button("Pause").clicked() {
+            if tiny(ui, "Pause").clicked() {
                 self.atelier.close_terminal(&terminal.id);
                 self.read_state();
                 return;
             }
-            if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
+            if tiny_as(ui, "Supprimer", Look::Danger).clicked() {
                 let target = ident.clone();
                 self.dialog = Dialog::Confirm {
                     text: "Supprimer cette tâche, sa copie et sa branche ? Son travail est perdu s'il n'a pas été fusionné.".to_owned(),
                     yes: Box::new(move |atelier| atelier.discard_task(&target).map_err(|p| p.to_string())),
                 };
             }
-        } else if ui.small_button("Fermer").clicked() {
+        } else if tiny(ui, "Fermer").clicked() {
             self.atelier.close_terminal(&terminal.id);
             self.read_state();
         }
@@ -3612,7 +3637,7 @@ impl App {
         let menu = ui.menu_button(plus, |ui| {
             ui.style_mut().visuals.button_frame = true;
             ui.spacing_mut().button_padding = vec2(6.0, 3.0);
-            if ui.button("Coller une image").clicked() {
+            if push(ui, "Coller une image").clicked() {
                 match (self.atelier.clipboard)().image {
                     Some(image) => self.attach_image(terminal, &image),
                     None => self.notice = NO_IMAGE.to_owned(),
@@ -3620,7 +3645,7 @@ impl App {
                 self.focused = Some(terminal.id.clone());
                 ui.close();
             }
-            if ui.button("Choisir une image…").clicked() {
+            if push(ui, "Choisir une image…").clicked() {
                 if let Some(files) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]).pick_files() {
                     for file in files {
                         match std::fs::read(&file) {
@@ -3785,14 +3810,14 @@ impl App {
                              duration(view["elapsed"].as_i64().unwrap_or(0)), view["speed"], view["limit"], view["helps"], view["max_helps"]));
         });
         ui.horizontal(|ui| {
-            if ui.small_button("Changements").clicked() {
+            if tiny(ui, "Changements").clicked() {
                 self.open_changes(ui.ctx(), &ident, Whose::Agent, &agent.setup.title);
             }
-            if ui.small_button("Arrêter").clicked() {
+            if tiny(ui, "Arrêter").clicked() {
                 let working = agent.clone();
                 std::thread::spawn(move || working.stop());
             }
-            if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD)).small()).clicked() {
+            if tiny_as(ui, "Supprimer", Look::Danger).clicked() {
                 let target = ident.clone();
                 self.dialog = Dialog::Confirm {
                     text: "Supprimer cet agent, sa copie de travail et sa branche ?".to_owned(),
@@ -3826,7 +3851,7 @@ impl App {
         let projects = self.project_options();
         let accounts = self.account_options();
         let searching = matches!(dialog, Dialog::Search { .. });
-        let modal = egui::Modal::new(egui::Id::new("dialog"));
+        let modal = egui::Modal::new(egui::Id::new("dialog")).frame(dialog_frame(ctx));
         // The search sits high, as one expects it.
         let modal = if searching { modal.area(egui::Modal::default_area(egui::Id::new("dialog-area")).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0))) } else { modal };
         let shown = modal.show(ctx, |ui| {
@@ -3844,10 +3869,10 @@ impl App {
                     ui.add(egui::TextEdit::multiline(task).desired_rows(9).desired_width(f32::INFINITY).hint_text("Ce que l'agent doit faire, les fichiers concernés, comment savoir que c'est réussi…"));
                     let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.add_enabled(!dictating, egui::Button::new("Lancer")).clicked() {
+                        if push_if(ui, !dictating, "Lancer", Look::Main).clicked() {
                             let (task, project, title) = (task.clone(), project.clone(), title.clone());
                             self.in_background(ctx, move |atelier| {
                                 atelier.spawn(&task, Some(&project), None, Some(&title)).map(|_| ()).map_err(|p| p.to_string())
@@ -3871,11 +3896,11 @@ impl App {
                     let dictating = self.text_microphone(ui);
                     ui.label("Images (facultatif) : glisse-les dans la fenêtre, ou :");
                     ui.horizontal(|ui| {
-                        if ui.button("Choisir…").clicked()
+                        if push(ui, "Choisir…").clicked()
                             && let Some(files) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]).pick_files() {
                             add_images(images, &files, &mut self.notice);
                         }
-                        if ui.button("Coller").clicked() {
+                        if push(ui, "Coller").clicked() {
                             match (self.atelier.clipboard)().image {
                                 Some(png) if images.len() < IMAGE_COUNT => images.push(("image collée".to_owned(), png)),
                                 Some(_) => self.notice = format!("{IMAGE_COUNT} images au plus par tâche."),
@@ -3888,7 +3913,7 @@ impl App {
                     for (index, (name, _)) in images.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.small(name);
-                            if ui.small_button("×").clicked() {
+                            if tiny(ui, "×").clicked() {
                                 gone = Some(index);
                             }
                         });
@@ -3897,10 +3922,10 @@ impl App {
                         images.remove(index);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.add_enabled(!dictating, egui::Button::new("Lancer")).clicked() {
+                        if push_if(ui, !dictating, "Lancer", Look::Main).clicked() {
                             let (task, project, account) = (task.clone(), project.clone(), account.clone());
                             let raw: Vec<Vec<u8>> = images.iter().map(|i| i.1.clone()).collect();
                             self.in_background(ctx, move |atelier| {
@@ -3933,11 +3958,11 @@ impl App {
                     ui.add(egui::TextEdit::multiline(mission).desired_rows(9).desired_width(f32::INFINITY).hint_text("Sa tâche : le but, les fichiers, ce qu'il ne faut pas toucher."));
                     let dictating = self.text_microphone(ui);
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
                         // Not before its branch is known: it would start from one it was not given.
-                        if ui.add_enabled(reading.is_none() && !dictating, egui::Button::new("Lancer")).clicked() {
+                        if push_if(ui, reading.is_none() && !dictating, "Lancer", Look::Main).clicked() {
                             let (mission, project, from) = (mission.clone(), project.clone(), from.clone());
                             self.in_background(ctx, move |atelier| {
                                 atelier.start_mission(&mission, Some(&project), Some(&from)).map(|_| ()).map_err(|p| p.to_string())
@@ -3952,7 +3977,7 @@ impl App {
                     labelled(ui, "Dossier", |ui| {
                         let edited = ui.add(egui::TextEdit::singleline(path).hint_text(r"C:\Dev\MonProjet").desired_width(440.0)).changed();
                         let mut picked = false;
-                        if ui.button("Choisir…").clicked()
+                        if push(ui, "Choisir…").clicked()
                             && let Some(folder) = rfd::FileDialog::new().pick_folder() {
                             *path = folder.to_string_lossy().into_owned();
                             picked = true;
@@ -3969,13 +3994,13 @@ impl App {
                     labelled(ui, "Commande de test (facultatif)", |ui| {
                         ui.add(egui::TextEdit::singleline(test).hint_text("bash ./tools/test.sh"));
                     });
-                    ui.checkbox(roblox, "Projet Roblox (Rojo et Studio)");
+                    tick(ui, roblox, "Projet Roblox (Rojo et Studio)");
                     let mut next = None;
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Ajouter").clicked() {
+                        if push_as(ui, "Ajouter", Look::Main).clicked() {
                             match self.atelier.add_project(name, path, test, *roblox, false) {
                                 Ok(()) => keep = false,
                                 Err(Problem::NeedsGit(_)) => next = Some(Dialog::OfferGit { path: path.clone(), name: name.clone(), test: test.clone(), roblox: *roblox }),
@@ -3991,10 +4016,10 @@ impl App {
                     ui.heading("Préparer ce dossier ?");
                     ui.label("Ce dossier n'est pas encore suivi par git, dont les tâches ont besoin pour travailler chacune sur sa copie.\n\nLe préparer ? (git init, puis un premier commit de ce qu'il contient ; rien n'est supprimé)");
                     ui.horizontal(|ui| {
-                        if ui.button("Non").clicked() {
+                        if push(ui, "Non").clicked() {
                             keep = false;
                         }
-                        if ui.button("Oui, le préparer").clicked() {
+                        if push_as(ui, "Oui, le préparer", Look::Main).clicked() {
                             if let Err(problem) = self.atelier.add_project(name, path, test, *roblox, true) {
                                 self.notice = problem.to_string();
                             }
@@ -4011,7 +4036,7 @@ impl App {
                             let room = ui.available_width() - if pick.is_some() { 90.0 } else { 0.0 };
                             ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(room));
                             if let Some((kind, extensions)) = pick
-                                && ui.button("Choisir…").clicked()
+                                && push(ui, "Choisir…").clicked()
                                 && let Some(chosen) = rfd::FileDialog::new().add_filter(kind, extensions).pick_file() {
                                 *value = chosen.to_string_lossy().into_owned();
                             }
@@ -4023,10 +4048,10 @@ impl App {
                     row(ui, "Ollama", ollama, "sans fichier : ex. qwen3:14b", None);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Enregistrer").clicked() {
+                        if push_as(ui, "Enregistrer", Look::Main).clicked() {
                             match self.atelier.set_local_model(file, server, ollama) {
                                 Ok(()) => keep = false,
                                 Err(problem) => self.notice = problem.to_string(),
@@ -4054,10 +4079,10 @@ impl App {
                         ui.label("Pour deux comptes en même temps : un sur ce PC, l'autre sur ton laptop.");
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if provider == "claude" && ui.button("Créer le compte Claude").clicked() {
+                        if provider == "claude" && push_as(ui, "Créer le compte Claude", Look::Main).clicked() {
                             match self.atelier.add_account(name, provider) {
                                 Ok(_) => keep = false,
                                 Err(problem) => self.notice = problem.to_string(),
@@ -4073,10 +4098,10 @@ impl App {
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Nom de la session"));
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Renommer").clicked() || entered {
+                        if push_as(ui, "Renommer", Look::Main).clicked() || entered {
                             let renamed = if task { self.atelier.rename_task(ident, name) } else { self.atelier.rename_free_session(ident, name) };
                             match renamed {
                                 Ok(()) => {
@@ -4095,17 +4120,17 @@ impl App {
                         ui.colored_label(BAD, if *unsaved > 1 { format!("{unsaved} fichiers modifiés sans commit seront perdus.") } else { "1 fichier modifié sans commit sera perdu.".to_owned() });
                     }
                     let held = match *commits { 0 => String::new(), 1 => " (1 commit)".to_owned(), n => format!(" ({n} commits)") };
-                    ui.checkbox(branch, format!("Supprimer aussi sa branche{held}"));
+                    tick(ui, branch, &format!("Supprimer aussi sa branche{held}"));
                     if *branch && *commits > 0 {
                         ui.colored_label(BAD, "Ce qui n'a pas été fusionné sera perdu.");
                     } else if !*branch {
                         ui.weak("Sa branche reste dans le projet, avec ses commits.");
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.add(egui::Button::new(RichText::new("Supprimer").color(BAD))).clicked() {
+                        if push_as(ui, "Supprimer", Look::Danger).clicked() {
                             keep = false;
                             let (target, whole) = (ident.clone(), *branch);
                             self.in_background(ctx, Box::new(move |atelier: &Arc<Atelier>| {
@@ -4128,10 +4153,10 @@ impl App {
                     }
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Créer")).clicked() || (enter && !name.trim().is_empty()) {
+                        if push_if(ui, !name.trim().is_empty(), "Créer", Look::Main).clicked() || (enter && !name.trim().is_empty()) {
                             match self.atelier.set_project_category(project, name) {
                                 Ok(_) => keep = false,
                                 Err(problem) => self.notice = problem.to_string(),
@@ -4181,7 +4206,7 @@ impl App {
                                         }
                                         let mut on = skill.on;
                                         let label = if tool == Tool::Claude { format!("Skill : {}", skill.name) } else { format!("Skill Antigravity : {}", skill.name) };
-                                        let toggle = ui.checkbox(&mut on, RichText::new(&skill.name).strong());
+                                        let toggle = tick(ui, &mut on, &skill.name);
                                         toggle.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label.clone()));
                                         if toggle.changed() {
                                             match self.atelier.set_skill(&folder, on) {
@@ -4195,7 +4220,7 @@ impl App {
                                                     ui.label(RichText::new("déjà dans Antigravity").small().color(theme::WEAK()));
                                                     return;
                                                 }
-                                                let copy = ui.small_button("Copier vers Antigravity")
+                                                let copy = tiny(ui, "Copier vers Antigravity")
                                                     .on_hover_text("Le même skill pour Antigravity, adapté comme il le demande : nommé d'après son dossier, avec sa description. L'original ne change pas.");
                                                 copy.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Copier vers Antigravity : {}", skill.name)));
                                                 if copy.clicked() {
@@ -4229,7 +4254,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(said.as_str()).small().color(theme::ACCENT())).wrap());
                     }
                     ui.add_space(6.0);
-                    if ui.button("Fermer").clicked() {
+                    if push(ui, "Fermer").clicked() {
                         keep = false;
                     }
                 }
@@ -4267,22 +4292,22 @@ impl App {
                                     ui.label(RichText::new(request["reason"].as_str().unwrap_or("")).small().color(theme::WEAK()));
                                 }
                                 ui.horizontal(|ui| {
-                                    if waiting && ui.button("Autoriser une fois").clicked()
+                                    if waiting && push_as(ui, "Autoriser une fois", Look::Main).clicked()
                                         && let Err(problem) = self.atelier.answer_request(&ident, true, "allowed by the player") {
                                         self.notice = problem.to_string();
                                     }
-                                    if waiting && ui.button("Refuser").clicked()
+                                    if waiting && push(ui, "Refuser").clicked()
                                         && let Err(problem) = self.atelier.answer_request(&ident, false, "refused by the player") {
                                         self.notice = problem.to_string();
                                     }
                                     let already = !project.is_empty() && crate::atelier::allowed_by(&self.atelier.always_allowed(&project), &command);
                                     if already {
                                         ui.label(RichText::new("déjà toujours autorisée").small().color(theme::WEAK()));
-                                        if ui.small_button("Voir la liste").clicked() {
+                                        if tiny(ui, "Voir la liste").clicked() {
                                             self.dialog = Dialog::Allowed { project: project.clone(), rule: String::new(), request: None };
                                             keep = false;
                                         }
-                                    } else if !project.is_empty() && ui.button("Toujours autoriser…").clicked() {
+                                    } else if !project.is_empty() && push(ui, "Toujours autoriser…").clicked() {
                                         self.dialog = Dialog::Allowed { project: project.clone(), rule: command.clone(), request: waiting.then(|| ident.clone()) };
                                         keep = false;
                                     }
@@ -4290,7 +4315,7 @@ impl App {
                             });
                         }
                     });
-                    if ui.button("Fermer").clicked() {
+                    if push(ui, "Fermer").clicked() {
                         keep = false;
                     }
                 }
@@ -4316,7 +4341,7 @@ impl App {
                                     ui.add(egui::Label::new(RichText::new(format!("Dernière : {}", elide_plain(example, 200).0)).small().color(theme::WEAK())).wrap());
                                 }
                                 ui.horizontal(|ui| {
-                                    let allow = ui.button("Toujours autoriser");
+                                    let allow = push_as(ui, "Toujours autoriser", Look::Main);
                                     allow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Toujours autoriser : {family}")));
                                     if allow.clicked() {
                                         match self.atelier.always_allow(&project, &family) {
@@ -4324,7 +4349,7 @@ impl App {
                                             Err(problem) => self.notice = problem.to_string(),
                                         }
                                     }
-                                    let ignore = ui.button("Ne plus proposer");
+                                    let ignore = push(ui, "Ne plus proposer");
                                     ignore.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ne plus proposer : {family}")));
                                     if ignore.clicked() {
                                         self.atelier.ignore_often_asked(&project, &family);
@@ -4336,7 +4361,7 @@ impl App {
                     if !self.notice.is_empty() {
                         ui.add(egui::Label::new(RichText::new(self.notice.as_str()).small().color(theme::ACCENT())).wrap());
                     }
-                    if ui.button("Fermer").clicked() {
+                    if push(ui, "Fermer").clicked() {
                         keep = false;
                     }
                 }
@@ -4351,7 +4376,7 @@ impl App {
                     for known in &rules {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(known.as_str()).monospace());
-                            let remove = ui.small_button("Retirer");
+                            let remove = tiny(ui, "Retirer");
                             remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Retirer : {known}")));
                             if remove.clicked()
                                 && let Err(problem) = self.atelier.forget_allowed(project, known) {
@@ -4364,7 +4389,7 @@ impl App {
                     let field = ui.add(egui::TextEdit::multiline(rule).desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Commande à toujours autoriser"));
                     ui.horizontal(|ui| {
-                        if ui.button("Fermer").clicked() {
+                        if push(ui, "Fermer").clicked() {
                             keep = false;
                         }
                         let listed = crate::atelier::allowed_by(&rules, rule);
@@ -4372,7 +4397,7 @@ impl App {
                         if listed && !empty {
                             ui.label(RichText::new("déjà dans la liste : rien à faire, tu peux fermer").color(theme::WEAK()));
                         }
-                        if ui.add_enabled(!empty && !listed, egui::Button::new("Toujours autoriser")).clicked() {
+                        if push_if(ui, !empty && !listed, "Toujours autoriser", Look::Main).clicked() {
                             match self.atelier.always_allow(project, rule) {
                                 Ok(kept) => {
                                     // The request it came from goes on at once, if its command is now allowed.
@@ -4396,7 +4421,7 @@ impl App {
                     egui::ScrollArea::both().max_height(520.0).stick_to_bottom(title.contains("Tests")).show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().small()).extend());
                     });
-                    if ui.button("Fermer").clicked() {
+                    if push(ui, "Fermer").clicked() {
                         keep = false;
                     }
                 }
@@ -4480,10 +4505,10 @@ impl App {
                 Dialog::Confirm { text, .. } => {
                     ui.label(text.as_str());
                     ui.horizontal(|ui| {
-                        if ui.button("Annuler").clicked() {
+                        if push(ui, "Annuler").clicked() {
                             keep = false;
                         }
-                        if ui.button("Oui").clicked() {
+                        if push_as(ui, "Oui", Look::Main).clicked() {
                             keep = false;
                             if let Dialog::Confirm { yes, .. } = std::mem::replace(&mut dialog, Dialog::None) {
                                 self.in_background(ctx, yes);
@@ -4843,7 +4868,7 @@ impl App {
                                 ui.label(RichText::new(icon::WARNING.to_string()).font(font).color(BAD));
                             }
                             ui.add(egui::Label::new(RichText::new(&self.notice).color(theme::TEXT())).wrap());
-                            if ui.small_button("×").clicked() {
+                            if tiny(ui, "×").clicked() {
                                 self.notice.clear();
                             }
                         });
@@ -4988,7 +5013,9 @@ impl App {
             }
             // Only its picture moves: what is clicked is already in its place.
             ui.with_visual_transform(egui::emath::TSTransform::from_translation(vec2(0.0, rise)), |ui| match self.tab {
+                Tab::Home => self.welcome(ui),
                 Tab::Work => self.panels(ui),
+                Tab::Settings => self.settings_page(ui),
                 Tab::Projects => self.projects_page(ui),
                 Tab::Models => self.models_page(ui),
                 _ => self.column_page(ui),

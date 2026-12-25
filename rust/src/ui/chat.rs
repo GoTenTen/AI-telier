@@ -258,7 +258,7 @@ impl App {
         }
         let chat = self.chats.entry(terminal.id.clone()).or_default();
         let label = if chat.terminal { "Voir le chat" } else { "Voir le terminal" };
-        if ui.small_button(label).on_hover_text("Le terminal tourne toujours derrière le chat").clicked() {
+        if tiny(ui, label).on_hover_text("Le terminal tourne toujours derrière le chat").clicked() {
             chat.terminal = !chat.terminal;
         }
     }
@@ -303,7 +303,7 @@ impl App {
                 egui::Frame::new().fill(theme::CARD()).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} attend ta réponse dans le terminal.", who(terminal)));
-                        go = ui.button("Répondre dans le terminal").clicked();
+                        go = push(ui, "Répondre dans le terminal").clicked();
                     });
                 });
                 if go {
@@ -486,7 +486,7 @@ impl App {
         let first = items.len().saturating_sub(chat.shown);
         if first > 0 {
             ui.vertical_centered(|ui| {
-                if ui.small_button(format!("Messages précédents ({first})")).clicked() {
+                if tiny(ui, format!("Messages précédents ({first})")).clicked() {
                     chat.shown += SHOWN;
                 }
             });
@@ -1033,12 +1033,12 @@ pub(super) fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) -> bo
                 for (at, option) in menu.options.iter().enumerate() {
                     let said = french_option(option);
                     let shown = if said.chars().count() > 60 { format!("{}…", said.chars().take(60).collect::<String>()) } else { said };
-                    if ui.button(shown).on_hover_text(option).clicked() {
+                    if push(ui, shown).on_hover_text(option).clicked() {
                         terminal.write((at + 1).to_string().into_bytes());
                         chosen = true;
                     }
                 }
-                if ui.button("Annuler").on_hover_text("Échap").clicked() {
+                if push(ui, "Annuler").on_hover_text("Échap").clicked() {
                     terminal.write(b"\x1b".to_vec());
                     chosen = true;
                 }
