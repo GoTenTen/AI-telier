@@ -83,11 +83,13 @@ fn places(leaders: &[Option<usize>], width: f32) -> Vec<Pos2> {
     let most = (((width + APART.x) / step).floor() as usize).clamp(1, ROW);
     let mut found = vec![pos2(width / 2.0, 0.0); leaders.len()];
     let mut level: Vec<usize> = (0..leaders.len()).filter(|at| leaders[*at].is_none()).collect();
+    // Several at the top: each has its own right under it.
+    let several = level.len() > 1;
     let (mut top, mut depth) = (0.0, 0);
     while !level.is_empty() {
         for (number, row) in level.chunks(most).enumerate() {
             let wished = |at: usize, place: usize| {
-                if depth >= 2 {
+                if depth >= 2 || (several && depth == 1) {
                     // Under its leader, beside the others of the same one.
                     let same: Vec<usize> = row.iter().copied().filter(|other| leaders[*other] == leaders[at]).collect();
                     let rank = same.iter().position(|other| *other == at).unwrap_or(0) as f32;
@@ -114,7 +116,7 @@ fn places(leaders: &[Option<usize>], width: f32) -> Vec<Pos2> {
         }
         depth += 1;
         let mut next: Vec<usize> = (0..leaders.len()).filter(|at| leaders[*at].is_some_and(|leader| level.contains(&leader))).collect();
-        if depth == 1 {
+        if depth == 1 && !several {
             next.sort_by_key(|at| leaders.contains(&Some(*at)));
         } else {
             let place = |at: usize| leaders[at].map_or((0.0, 0), |leader| (found[leader].x, leader));
@@ -168,9 +170,9 @@ impl App {
             Pane::Terminal(id) => open.terminals.iter().find(|t| t.id == *id),
             _ => None,
         };
-        let owners: Vec<Option<String>> = faces.iter().map(|face| terminal(&face.pane).and_then(|t| t.spec.task.clone())).collect();
+        let owners: Vec<Option<String>> = faces.iter().map(|face| terminal(&face.pane).and_then(|t| self.atelier.lasting_id(t))).collect();
         let at_chief = chief.and_then(|chief| faces.iter().position(|face| face.pane == chief));
-        faces.into_iter().enumerate().map(|(at, face)| {
+        let mut members: Vec<Member> = faces.into_iter().enumerate().map(|(at, face)| {
             let mut member = Member { role: "", doing: face.state.clone(), finished: false, worked: 0, spent: None, lines: None, leader: None, face };
             let mut parent = None;
             if let Some(view) = terminal(&member.face.pane).map(|t| t.view()) {
@@ -181,7 +183,7 @@ impl App {
                     _ if at_chief == Some(at) => CHIEF,
                     _ => "",
                 };
-                parent = task.and_then(|task| task["parent"].as_str().map(str::to_owned));
+                parent = task.and_then(|task| task["parent"].as_str().or(task["asked_by"].as_str()).map(str::to_owned));
                 member.finished = view["waiting"] == true && view["asking"] != true;
                 member.worked = task.map(|t| &t["worked"]).unwrap_or(&view["worked"]).as_i64().unwrap_or(0);
                 let count = |value: &Value| value.as_u64().unwrap_or(0);
@@ -222,7 +224,15 @@ impl App {
             let led = [SUPER, SUB, LOCAL].contains(&member.role);
             member.leader = own.or(at_chief).filter(|leader| led && *leader != at);
             member
-        }).collect()
+        }).collect();
+        // Any session that started agents leads them: it is in the team too.
+        let leading: Vec<usize> = members.iter().filter_map(|m| m.leader).collect();
+        for at in leading {
+            if members[at].role.is_empty() {
+                members[at].role = CHIEF;
+            }
+        }
+        members
     }
 
     /// The whole work area as the team.

@@ -260,6 +260,29 @@ fn console_line(text: &str, limit: usize) -> String {
 
 /// Super agents allowed at once: 2 by default, 3 at most, so the accounts are not overused.
 pub const SUPER_LIMITS: [usize; 2] = [2, 3];
+/// What tells a free session's tools which one they are in.
+pub const SESSION_VAR: &str = "ATELIER_SESSION";
+
+/// Whether a session runs with an account's environment, its own name aside.
+fn same_account(session: &HashMap<String, String>, account: &HashMap<String, String>) -> bool {
+    session.iter().filter(|(key, _)| *key != SESSION_VAR).count() == account.len() && account.iter().all(|(key, value)| session.get(key) == Some(value))
+}
+
+/// A Claude model as the sessions' list has it, or none for the usual one.
+fn known_model(model: Option<&str>) -> Answer<Option<&str>> {
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else { return Ok(None) };
+    if CLAUDE_MODELS.iter().any(|(id, _)| *id == model) {
+        return Ok(Some(model));
+    }
+    let known: Vec<&str> = CLAUDE_MODELS.iter().map(|(id, _)| *id).filter(|id| !id.is_empty()).collect();
+    bad(format!("unknown model: {model}. Known: {}", known.join(", ")))
+}
+
+/// Which session an agent answers to: the super agent it works for, or the session that asked for it.
+fn led_by(task: &Value) -> String {
+    task["parent"].as_str().or(task["asked_by"].as_str()).unwrap_or("").to_owned()
+}
+
 /// Sub agents one super agent may have at work at once: they spend the Claude quota.
 const SUBAGENTS_OF_ONE: usize = 3;
 
@@ -1179,7 +1202,7 @@ impl Atelier {
     pub fn logout(&self, ident: &str) -> Answer<()> {
         let account = self.accounts().into_iter().find(|a| a.id == ident).ok_or(Problem::NotFound)?;
         let env = account.env();
-        if self.terminals().iter().any(|t| t.alive() && t.spec.env == env && (t.spec.kind == account.provider || t.spec.kind == "login")) {
+        if self.terminals().iter().any(|t| t.alive() && same_account(&t.spec.env, &env) && (t.spec.kind == account.provider || t.spec.kind == "login")) {
             return bad(format!("Ferme d'abord les sessions ouvertes avec {}.", account.name));
         }
         if account.provider == "claude" {
@@ -1200,14 +1223,17 @@ impl Atelier {
     }
 
     fn claude_argv(&self, extra: &[String]) -> Answer<Vec<String>> {
+        self.claude_argv_on(self.config()["settings"]["claude_model"].as_str().unwrap_or(""), extra)
+    }
+
+    fn claude_argv_on(&self, model: &str, extra: &[String]) -> Answer<Vec<String>> {
         let config = self.config();
         let claude = config["claude"].as_str().unwrap_or("");
         if !Path::new(claude).is_file() {
             return bad(format!("Claude Code is not installed at {claude}"));
         }
         let mut argv = vec![claude.to_owned()];
-        for (flag, key) in [("--model", "claude_model"), ("--effort", "claude_effort")] {
-            let value = config["settings"][key].as_str().unwrap_or("");
+        for (flag, value) in [("--model", model), ("--effort", config["settings"]["claude_effort"].as_str().unwrap_or(""))] {
             if !value.is_empty() {
                 argv.extend([flag.to_owned(), value.to_owned()]);
             }
@@ -1555,11 +1581,14 @@ impl Atelier {
             (folder, self.agy_argv(&extra)?)
         };
         let config = self.config();
+        let mut env = self.session_env(&account);
+        // Its tools say who asks: the free sessions share one folder, and one list of tools.
+        env.insert(SESSION_VAR.to_owned(), entry["id"].as_str().unwrap_or("").to_owned());
         let terminal = self.open(Spec {
             title: name,
             argv,
             folder,
-            env: self.session_env(&account),
+            env,
             kind: account.provider.clone(),
             task: None,
             model: config["settings"][if is_claude { "claude_model" } else { "agy_model" }].as_str().unwrap_or("").to_owned(),
@@ -2035,8 +2064,9 @@ impl Atelier {
             } else {
                 extra.extend(["--".to_owned(), message]); // "--add-dir" takes several folders: it would swallow the task
             }
-            spec.argv = self.claude_argv(&extra)?;
-            spec.model = config["settings"]["claude_model"].as_str().unwrap_or("").to_owned();
+            // Its own model when it was started on one, picked up again too.
+            spec.model = task["model"].as_str().or(config["settings"]["claude_model"].as_str()).unwrap_or("").to_owned();
+            spec.argv = self.claude_argv_on(&spec.model, &extra)?;
             spec.effort = config["settings"]["claude_effort"].as_str().unwrap_or("").to_owned();
         } else {
             // Antigravity gets its tools from files in the copy, kept out of git.
@@ -2099,12 +2129,35 @@ impl Atelier {
     }
 
     pub fn start_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>) -> Answer {
-        self.begin_task(task, project, images, account, None, None, None)
+        self.begin_task(task, project, images, account, None, None, None, None)
     }
 
     /// A chief's Claude session on one task, in parallel: always Claude, whichever account new tasks use.
     pub fn start_subagent(&self, task: &str, project: Option<&str>, from_branch: Option<&str>) -> Answer {
-        self.begin_task(task, project, Vec::new(), Some(&self.subagent_account()), Some("subagent"), from_branch.filter(|b| !b.is_empty()), None)
+        self.begin_task(task, project, Vec::new(), Some(&self.subagent_account()), Some("subagent"), from_branch.filter(|b| !b.is_empty()), None, None)
+    }
+
+    /// The same on a model of its own, whatever new sessions use: a lighter one spares the quota.
+    pub fn start_subagent_on(&self, model: Option<&str>, task: &str, project: Option<&str>, from_branch: Option<&str>) -> Answer {
+        let model = known_model(model)?;
+        self.begin_task(task, project, Vec::new(), Some(&self.subagent_account()), Some("subagent"), from_branch.filter(|b| !b.is_empty()), None, model)
+    }
+
+    /// Keeps which session asked for this agent: what the agent says goes to it. One that
+    /// cannot lead (another agent, a session the Ai-telier does not know) is left out.
+    fn asked_by(&self, started: Answer, asker: Option<&str>) -> Answer {
+        let mut started = started?;
+        let Some(asker) = asker else { return Ok(started) };
+        let leads = self.task(asker).map(|t| t["super"] != true && t["subagent"] != true).unwrap_or_else(|_| self.free_entry(asker).is_ok());
+        if leads {
+            started["asked_by"] = json!(asker);
+            if let Some(entry) = self.tasks.lock().unwrap().iter_mut().find(|t| t["id"] == started["id"]) {
+                entry["asked_by"] = json!(asker);
+            }
+            self.save_tasks();
+            self.wake();
+        }
+        Ok(started)
     }
 
     fn subagent_account(&self) -> String {
@@ -2115,6 +2168,11 @@ impl Atelier {
     /// The same for a super agent: from its own branch, and reporting to it. A sub
     /// agent starts nobody.
     pub fn start_subagent_of(&self, parent: &str, task: &str) -> Answer {
+        self.start_subagent_of_on(None, parent, task)
+    }
+
+    pub fn start_subagent_of_on(&self, model: Option<&str>, parent: &str, task: &str) -> Answer {
+        let model = known_model(model)?;
         let leader = self.task(parent)?;
         if leader["super"] != true {
             return bad("only the chief and the super agents start sub agents");
@@ -2123,16 +2181,18 @@ impl Atelier {
         if at_work >= SUBAGENTS_OF_ONE {
             return bad(format!("{at_work} sub agents already work for you: wait for one, then merge_task, close_task or remove_task it"));
         }
-        self.begin_task(task, leader["project"].as_str(), Vec::new(), Some(&self.subagent_account()), Some("subagent"), leader["branch"].as_str(), Some(parent))
+        self.begin_task(task, leader["project"].as_str(), Vec::new(), Some(&self.subagent_account()), Some("subagent"), leader["branch"].as_str(), Some(parent), model)
     }
 
     fn subagents_of(&self, parent: &str) -> Vec<Value> {
         self.tasks.lock().unwrap().iter().filter(|t| t["parent"] == parent).cloned().collect()
     }
 
-    /// Who leads an agent now: the super agent that started it, while it runs, else the chief.
+    /// Who leads an agent now: the session that started it, while it runs, else the chief.
     fn leader(&self, parent: &str) -> Option<Arc<Terminal>> {
-        self.task(parent).ok().and_then(|task| self.running_terminal(&task)).or_else(|| self.chief())
+        self.task(parent).ok().and_then(|task| self.running_terminal(&task))
+            .or_else(|| self.free_entry(parent).ok().and_then(|entry| self.free_terminal(&entry)))
+            .or_else(|| self.chief())
     }
 
     /// How many super agents may run at once, as the player set it.
@@ -2174,7 +2234,8 @@ impl Atelier {
 
     /// Writes a request in the chief's console. An idle session only wakes up on a message.
     fn tell_chief(&self, request: &mut Value) {
-        let Some(chief) = self.chief() else { return };
+        let task = self.task(request["task"].as_str().unwrap_or("")).unwrap_or_default();
+        let Some(chief) = self.leader(&led_by(&task)) else { return };
         let line = format!(
             "[Ai-telier] Demande {} du super agent « {} » : lancer `{}` dans sa copie. Sa raison, donnée par lui : {}. Applique tes règles sur les demandes, puis réponds avec answer_request.",
             request["id"].as_str().unwrap_or(""), console_line(request["title"].as_str().unwrap_or(""), 80),
@@ -2197,7 +2258,7 @@ impl Atelier {
         let line = format!("[Ai-telier] Message du {who} « {} » ({}, branche {}) : {}",
                            console_line(task["title"].as_str().unwrap_or(""), 80), ident, task["branch"].as_str().unwrap_or(""), console_line(message, 3000));
         let mut waiting = self.unread_reports.lock().unwrap();
-        waiting.push((task["parent"].as_str().unwrap_or("").to_owned(), line.clone()));
+        waiting.push((led_by(&task), line.clone()));
         self.deliver_reports(&mut waiting);
         let told = !waiting.iter().any(|(_, kept)| *kept == line);
         Ok(json!({"told": told, "note": if told { "your chief has it" } else { "your chief cannot read now: it will get this as soon as it can" }}))
@@ -2270,7 +2331,7 @@ impl Atelier {
             let who = if task["subagent"] == true { "sub agent" } else { "super agent" };
             let line = format!("[Ai-telier] Résultat du {who} « {} » ({ident}, branche {}), envoyé automatiquement à la fin de son travail : {}",
                                console_line(task["title"].as_str().unwrap_or(""), 80), task["branch"].as_str().unwrap_or(""), console_line(&result.words, 3000));
-            self.unread_reports.lock().unwrap().push((task["parent"].as_str().unwrap_or("").to_owned(), line));
+            self.unread_reports.lock().unwrap().push((led_by(&task), line));
         }
     }
 
@@ -2484,7 +2545,7 @@ impl Atelier {
     pub fn start_mission(&self, mission: &str, project: Option<&str>, from_branch: Option<&str>) -> Answer {
         self.room_for_a_super()?;
         let account = self.super_account();
-        self.begin_task(mission, project, Vec::new(), Some(&account), Some("super"), from_branch.filter(|b| !b.is_empty()), None)
+        self.begin_task(mission, project, Vec::new(), Some(&account), Some("super"), from_branch.filter(|b| !b.is_empty()), None, None)
     }
 
     /// The account the super agents run on.
@@ -2508,7 +2569,7 @@ impl Atelier {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, role: Option<&str>, from_branch: Option<&str>, parent: Option<&str>) -> Answer {
+    fn begin_task(&self, task: &str, project: Option<&str>, images: Vec<Vec<u8>>, account: Option<&str>, role: Option<&str>, from_branch: Option<&str>, parent: Option<&str>, model: Option<&str>) -> Answer {
         let Some(project) = project.filter(|p| !p.is_empty()).map(str::to_owned).or_else(|| self.active_project()) else {
             return bad("unknown project: none");
         };
@@ -2551,6 +2612,9 @@ impl Atelier {
         }
         if let Some(parent) = parent {
             entry["parent"] = json!(parent);
+        }
+        if let Some(model) = model {
+            entry["model"] = json!(model);
         }
         if !images.is_empty() {
             let place = self.images_folder(&ident);
@@ -2849,7 +2913,7 @@ impl Atelier {
         json!({"id": ident, "project": task["project"], "task": task["task"], "title": task["title"],
                "branch": task["branch"], "base_branch": task["base_branch"], "running": running, "account": task["account"], "super": task["super"] == true, "subagent": task["subagent"] == true,
                "terminal": if running { task["terminal"].clone() } else { Value::Null },
-               "parent": task["parent"], "commits": stats.commits, "changes": stats.changes, "added": stats.lines.0, "removed": stats.lines.1,
+               "parent": task["parent"], "asked_by": task["asked_by"], "commits": stats.commits, "changes": stats.changes, "added": stats.lines.0, "removed": stats.lines.1,
                "tests": self.projects.run_view(&format!("task:{ident}")),
                "worked": worked.round() as i64, "elapsed": (now() - task["created"].as_f64().unwrap_or(0.0)).round() as i64,
                "created": task["created"], "finished": task["finished"], "folder": task["folder"],
@@ -3762,9 +3826,9 @@ impl Atelier {
                 json!({"ok": true})
             }),
             ("POST", ["api", "agent", id, "discard"]) => self.discard(id).map(|_| json!({"ok": true})),
-            ("POST", ["api", "missions"]) => self.start_mission(&text("mission").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()),
-            ("POST", ["api", "subagents"]) if body["parent"].is_string() => self.start_subagent_of(body["parent"].as_str().unwrap_or(""), &text("task").unwrap_or_default()),
-            ("POST", ["api", "subagents"]) => self.start_subagent(&text("task").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()),
+            ("POST", ["api", "missions"]) => self.asked_by(self.start_mission(&text("mission").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()), text("asked_by").as_deref()),
+            ("POST", ["api", "subagents"]) if body["parent"].is_string() => self.start_subagent_of_on(text("model").as_deref(), body["parent"].as_str().unwrap_or(""), &text("task").unwrap_or_default()),
+            ("POST", ["api", "subagents"]) => self.asked_by(self.start_subagent_on(text("model").as_deref(), &text("task").unwrap_or_default(), text("project").as_deref(), text("from_branch").as_deref()), text("asked_by").as_deref()),
             ("POST", ["api", "branches"]) => self.project_branches(text("project").as_deref()),
             ("POST", ["api", "mission", id, "report"]) => self.report_to_chief(id, &text("message").unwrap_or_default()),
             ("POST", ["api", "mission", id, "run", kind]) => self.run_confined(id, kind, &text("code").unwrap_or_default()),

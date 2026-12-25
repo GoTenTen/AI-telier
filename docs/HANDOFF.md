@@ -577,8 +577,12 @@ Paramètres.
   la fois (`SUBAGENTS_OF_ONE`). Chaque lancement est demandé au joueur : il
   dépense le forfait Claude. Le sub agent part de la branche du super agent, et
   `merge_task` le fusionne dans cette branche, dans la copie du super agent.
-- Messages et résultats d'un sub agent vont à son `parent` tant qu'il tourne,
-  sinon au chef (`Atelier::leader`). Le résultat d'un super agent attend la fin
+- Messages et résultats d'un agent vont à qui l'a lancé tant qu'il tourne, sinon
+  au chef (`Atelier::leader`) : son `parent` (un super agent) ou `asked_by` (la
+  discussion qui l'a demandé, chef ou non ; 2026-12-25). Avant, tout allait au
+  chef. Une session libre se nomme à ses outils par `ATELIER_SESSION`.
+- `start_subagent` prend un `model` (`CLAUDE_MODELS`), gardé dans la tâche ; sans
+  lui, le modèle des réglages. Le résultat d'un super agent attend la fin
   de ses sub agents.
 - Tokens : `Conversation::tokens`, relus toutes les 2 s (`read_spent`) dans
   `spent` de chaque session. Claude Code écrit une réponse sur plusieurs lignes
@@ -587,8 +591,8 @@ Paramètres.
 - `src/ui/team.rs` : troisième vue, pas gardée au redémarrage (`App::team`).
   Toute demande d'ouvrir une session (`reveal`) la quitte. Les liens passent sous
   les cartes, la lueur des boules est redessinée par-dessus. Sonde :
-  `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
-  sub agent du dernier super agent.
+  `ATELIER_PROBE_TEAM=1`, et dans `ATELIER_PROBE_SESSIONS` `under:titre` pour un
+  sub agent du dernier super agent, `own:titre` pour un de la dernière session libre.
 
 ## Lire et répondre depuis l'équipe (2026-12-20)
 
