@@ -4662,6 +4662,7 @@ impl eframe::App for App {
             }
         }
         self.draw(ui);
+        self.signs_sheet(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
