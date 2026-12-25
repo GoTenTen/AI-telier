@@ -42,6 +42,8 @@ const SIDE: f32 = 300.0;
 const RAIL: f32 = 44.0;
 /// How long the side panel takes to fold or unfold, in seconds.
 const SLIDE: f32 = 0.2;
+/// The same with glass, where it shrinks into its bubble.
+const SHRINK: f32 = 0.34;
 /// How long a part that folds takes to slide, in seconds.
 const UNFOLD: f32 = 0.28;
 const OK: Color32 = Color32::from_rgb(106, 190, 120);
@@ -1065,10 +1067,14 @@ fn fold_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let hovered = response.hovered();
-    if hovered {
+    // Only the arrow answers the pointer, leaning to where the panel goes; the usual look has its square.
+    let usual = theme::finish() == Finish::Usual;
+    if hovered && usual {
         ui.painter().rect_filled(rect, 6.0, theme::HOVER());
     }
-    let ink = if hovered { theme::TEXT() } else { theme::WEAK() };
+    let ink = if !hovered { theme::WEAK() } else if usual { theme::TEXT() } else { theme::ACCENT() };
+    let lean = if usual { 0.0 } else { 3.0 * ui.ctx().animate_bool_with_time(response.id.with("lit"), hovered, theme::lasts(0.12)) };
+    let rect = rect.translate(vec2(-lean, 0.0));
     match theme::icon_font(14.0) {
         Some(font) => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_LEFT } else { icon::CHEVRON_RIGHT }, font, ink); }
         None => { ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if open { "«" } else { "»" }, egui::FontId::proportional(18.0), ink); }
@@ -4758,8 +4764,10 @@ impl App {
 
     /// The side panel folded away: a button to bring it back, and how many sessions wait.
     fn rail(&mut self, ui: &mut egui::Ui) {
-        let under = ui.painter().add(egui::Shape::Noop);
-        let drawn = ui.vertical_centered(|ui| {
+        if self.finish() != Finish::Usual {
+            return self.rail_bubble(ui);
+        }
+        ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             if fold_button(ui, false).clicked() {
                 self.setting("side", "open");
@@ -4769,15 +4777,51 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new(waiting.to_string()).font(theme::bold(14.0)).color(WAIT))
                     .on_hover_text(format!("{waiting} session(s) t'attendent"));
-            } else if self.finish() != Finish::Usual {
-                let open = self.atelier.terminals().len() + self.atelier.agents().len();
-                if open > 0 {
-                    ui.label(RichText::new(open.to_string()).color(theme::WEAK())).on_hover_text(format!("{open} session(s) ouverte(s)"));
-                }
             }
-        }).response.rect;
+        });
+    }
+
+    /// Where that bubble is: taller with a number under its arrow.
+    fn rail_place(&self, ctx: &egui::Context) -> egui::Rect {
+        let number = !self.waiting.is_empty() || !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty();
+        egui::Rect::from_min_size(ctx.content_rect().min + vec2(6.0, 8.0), vec2(36.0, if number { 60.0 } else { 36.0 }))
+    }
+
+    /// The side panel folded into one bubble, which is all of it the button that brings it
+    /// back: an arrow, and under it how many sessions wait, or are open.
+    fn rail_bubble(&mut self, ui: &mut egui::Ui) {
+        let waiting = self.waiting.len();
+        let open = self.atelier.terminals().len() + self.atelier.agents().len();
+        let (number, ink, more) = if waiting > 0 { (waiting, WAIT, "session(s) t'attendent") } else { (open, theme::WEAK(), "session(s) ouverte(s)") };
+        let place = self.rail_place(ui.ctx());
+        let response = ui.interact(place, ui.id().with("rail"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Déplier le menu"));
+        let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(ui.ctx().content_rect());
+        let fill = theme::mix(theme::SIDE(), theme::ACCENT(), 0.30 * lit);
         if theme::is_glass() {
-            ui.painter().set(under, glass::shape(drawn.expand2(vec2(2.0, 4.0)), 18.0, theme::SIDE(), 0.5, 1.0));
+            glass::pane(&painter, place, 18.0, fill, 0.5);
+        } else {
+            painter.rect(place, theme::round(18.0), fill, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        }
+        if lit > 0.0 {
+            // Its light goes round the bubble itself.
+            painter.rect_stroke(place, if theme::is_glass() { 18.0 } else { theme::round(18.0) }, egui::Stroke::new(1.2, theme::ACCENT().gamma_multiply(0.8 * lit)), egui::StrokeKind::Inside);
+        }
+        let arrow = egui::pos2(place.center().x + 2.0 * lit, place.top() + 18.0);
+        let bright = theme::mix(theme::WEAK(), theme::STRONG(), lit);
+        match theme::icon_font(14.0) {
+            Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, icon::CHEVRON_RIGHT, font, bright),
+            None => painter.text(arrow, egui::Align2::CENTER_CENTER, "»", egui::FontId::proportional(18.0), bright),
+        };
+        let mut hint = "Déplier le menu".to_owned();
+        if number > 0 {
+            painter.text(egui::pos2(place.center().x, place.top() + 42.0), egui::Align2::CENTER_CENTER, number.to_string(), theme::bold(13.0), ink);
+            hint += &format!(" · {number} {more}");
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+            self.setting("side", "open");
         }
     }
 
@@ -4868,14 +4912,22 @@ impl App {
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.
         let open = self.state["settings"]["side"] != "closed";
-        let shown = ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, theme::lasts(SLIDE), egui::emath::easing::cubic_out);
         let glass = theme::is_glass();
+        let shown = if glass {
+            // As soft at both ends, whichever way it goes.
+            ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, SHRINK, |t| t * t * (3.0 - 2.0 * t))
+        } else {
+            ctx.animate_bool_with_time_and_easing(egui::Id::new("side-open"), open, theme::lasts(SLIDE), egui::emath::easing::cubic_out)
+        };
         if glass {
             // One background under it all: the side bar floats over it.
             let window = ctx.content_rect();
             ui.painter().rect_filled(window, 0.0, theme::DEEP());
             theme::aurora(ui.painter(), window, self.drift(&ctx));
         }
+        // A probe shows one moment of it folding: ATELIER_PROBE_FOLD=0.6.
+        let moment = std::env::var("ATELIER_PROBE_FOLD").ok().filter(|_| self.probe.is_some()).and_then(|at| at.parse().ok());
+        let shown = moment.unwrap_or(shown);
         // Glass keeps a little room around it.
         let off = if glass { 8.0 } else { 0.0 };
         let margin = (6.0 + (6.0 + off) * shown).round() as i8;
@@ -4885,11 +4937,25 @@ impl App {
             let place = ui.max_rect().expand(margin as f32);
             if glass {
                 if shown > 0.0 {
-                    let place = egui::Rect::from_min_max(place.min + vec2(off, off), place.max - vec2(0.0, off));
+                    // Folding, it goes to its bubble in a diagonal, what is in it fading on the way.
+                    let window = ctx.content_rect();
+                    let (whole, bubble) = (egui::Rect::from_min_max(window.min + vec2(off, off), egui::pos2(window.left() + SIDE + off, window.bottom() - off)), self.rail_place(&ctx));
+                    let place = egui::Rect::from_min_max(bubble.min.lerp(whole.min, shown), bubble.max.lerp(whole.max, shown));
                     // Its shadow goes on past the side bar.
                     let mut painter = ui.painter().clone();
-                    painter.set_clip_rect(ctx.content_rect());
-                    glass::pane(&painter, place, 22.0, theme::SIDE(), 0.76);
+                    painter.set_clip_rect(window);
+                    glass::pane(&painter, place, egui::lerp(18.0..=22.0, shown), theme::SIDE(), egui::lerp(0.5..=0.76, shown));
+                    let clear = ((shown - 0.45) / 0.55).clamp(0.0, 1.0);
+                    if shown < 1.0 && clear > 0.0 {
+                        // Laid out as when it is open: only its picture shrinks with the glass, and fades.
+                        let room = whole.expand(off).shrink(6.0 + 6.0 + off);
+                        let mut inside = ui.new_child(egui::UiBuilder::new().id_salt("side-folding").max_rect(room).layout(Layout::top_down(Align::Min)));
+                        inside.set_clip_rect(whole);
+                        inside.set_opacity(clear * clear);
+                        let scale = (place.width() / whole.width()).min(place.height() / whole.height());
+                        let shrunk = egui::emath::TSTransform::new(place.min.to_vec2() - whole.min.to_vec2() * scale, scale);
+                        inside.with_visual_transform(shrunk, |ui| self.side(ui));
+                    }
                 }
             } else {
                 let time = self.drift(&ctx);

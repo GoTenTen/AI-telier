@@ -520,15 +520,17 @@ pub fn way_round(rect: egui::Rect, point: egui::Pos2) -> f32 {
 pub const ROUND: f64 = 24.0;
 /// The same round the living button: quicker, it is small.
 const BUTTON_ROUND: f64 = 7.0;
+/// And round a box to write in.
+const EDGE_ROUND: f64 = 8.0;
 
 /// The edge of a box to write in: the main colour's three lights going slowly round it,
-/// or a soft rainbow when what is written goes to an agent.
+/// or a soft rainbow when what is written goes to an agent. Quick enough to be seen moving.
 pub fn living_edge(painter: &egui::Painter, rect: egui::Rect, radius: f32, time: f64, agent: bool) {
     if is_plain() {
         painter.rect_stroke(rect, radius, Stroke::new(1.0, if agent { ACCENT2() } else { HELD() }), egui::StrokeKind::Inside);
         return;
     }
-    let turn = (time / ROUND).rem_euclid(1.0) as f32;
+    let turn = (time / EDGE_ROUND).rem_euclid(1.0) as f32;
     ring(painter, rect, radius, 1.4, |at| {
         let share = way_round(rect, at) - turn;
         if agent { rainbow(share) } else { lights_at(share).gamma_multiply(0.8) }

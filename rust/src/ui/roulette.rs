@@ -981,10 +981,7 @@ impl App {
         if glass {
             ui.painter().set(under, glass::shape(drawn, 24.0, theme::CARD(), 0.45, 1.0));
         }
-        // Glass has its own light round it.
-        if !glass || led {
-            theme::living_edge(ui.painter(), drawn, if glass { 24.0 } else { 16.0 }, time, led);
-        }
+        theme::living_edge(ui.painter(), drawn, if glass { 24.0 } else { 16.0 }, time, led);
         let tall = drawn.height() + 4.0;
         if (self.roulette.bar - tall).abs() > 0.5 {
             self.roulette.bar = tall;
