@@ -4,6 +4,7 @@
 //! from its fonts folder: nothing to ship. On a PC without one of them, egui's own
 //! font takes its place and the icons are left out.
 
+use crate::glass;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, vec2};
@@ -330,7 +331,7 @@ fn style(style: &mut egui::Style) {
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.faint_bg_color = CARD();
-    visuals.extreme_bg_color = DEEP();
+    visuals.extreme_bg_color = glass::sunk(DEEP());
     visuals.code_bg_color = DEEP();
     visuals.override_text_color = None;
     visuals.weak_text_color = Some(WEAK());
@@ -347,9 +348,11 @@ fn style(style: &mut egui::Style) {
     widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT());
     widgets.noninteractive.corner_radius = radius;
     for (state, fill, text) in [(&mut widgets.inactive, IDLE(), TEXT()), (&mut widgets.hovered, HOVER(), STRONG()), (&mut widgets.active, HELD(), STRONG()), (&mut widgets.open, HOVER(), STRONG())] {
+        // In glass, fields and lists let what is behind through.
+        let fill = if is_glass() { STRONG().gamma_multiply(if fill == IDLE() { 0.09 } else if fill == HOVER() { 0.15 } else { 0.21 }) } else { fill };
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, mix(fill, ACCENT(), 0.22));
+        state.bg_stroke = Stroke::new(1.0, if is_glass() { STRONG().gamma_multiply(0.20) } else { mix(fill, ACCENT(), 0.22) });
         state.fg_stroke = Stroke::new(1.0, text);
         state.corner_radius = radius;
         state.expansion = 0.0;
@@ -447,7 +450,13 @@ pub fn living_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f
     painter.add(glow.as_shape(rect, radius));
     let base = if is_light() { CARD() } else { DEEP() };
     let amount = if is_light() { 0.14 } else { 0.26 } + 0.10 * lit;
-    gradient_box(painter, rect, radius, mix(base, drifting(time, 0.0), amount), mix(base, drifting(time, 9.0), amount));
+    let through = if glass::worn() {
+        glass::pane(painter, rect, radius, base, 0.10);
+        0.45
+    } else {
+        1.0
+    };
+    gradient_box(painter, rect, radius, mix(base, drifting(time, 0.0), amount).gamma_multiply(through), mix(base, drifting(time, 9.0), amount).gamma_multiply(through));
     let turn = (time / BUTTON_ROUND).rem_euclid(1.0) as f32 + spin;
     ring(painter, rect, radius, 1.5 + 0.3 * lit, |at| lights_at(way_round(rect, at) - turn));
 }
@@ -570,15 +579,20 @@ pub fn button_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f
         let glow = egui::Shadow { offset: [0, 0], blur: (10.0 * lit) as u8, spread: 0, color: ACCENT().gamma_multiply(lit * if is_light() { 0.16 } else { 0.22 }) };
         painter.add(glow.as_shape(rect, radius));
     }
+    if glass::worn() {
+        // Clear glass that takes the accent under the pointer.
+        let clear = if is_light() { Color32::WHITE } else { STRONG() };
+        let amount = if is_light() { 0.38 } else { 0.11 } + 0.20 * lit + if held { 0.12 } else { 0.0 };
+        glass::pane(painter, rect, radius, mix(clear, ACCENT(), lit), amount);
+        if lit > 0.0 {
+            ring(painter, rect, radius, 1.0, |_| ACCENT().gamma_multiply(0.7 * lit));
+        }
+        return;
+    }
     let base = if held { HELD() } else { mix(IDLE(), HOVER(), lit) };
     gradient_box(painter, rect, radius, mix(base, ACCENT(), 0.03 + 0.05 * lit), mix(base, ACCENT2(), 0.07 + 0.07 * lit));
     let (from, to) = (mix(base, ACCENT(), 0.20 + 0.60 * lit), mix(base, ACCENT2(), 0.20 + 0.60 * lit));
-    // Glass has light on its upper edge.
-    let shine = if is_glass() { if is_light() { 0.55 } else { 0.24 } } else { 0.0 };
-    ring(painter, rect, radius, 1.0, |at| {
-        let edge = mix(from, to, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
-        mix(edge, Color32::WHITE, shine * (1.0 - (at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0))
-    });
+    ring(painter, rect, radius, 1.0, |at| mix(from, to, ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)));
 }
 
 /// A button filled with colour, for the one thing to do or for what takes something
@@ -592,6 +606,12 @@ pub fn full_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, (left, r
     }
     if lit > 0.0 {
         painter.add(egui::Shadow { offset: [0, 0], blur: (16.0 * lit) as u8, spread: 0, color: left.gamma_multiply(0.45 * lit) }.as_shape(rect, radius));
+    }
+    if glass::worn() {
+        // The same colours in the glass: what is behind still lights it.
+        glass::pane(painter, rect, radius, shade(mix(left, right, 0.5)), 0.30);
+        gradient_box(painter, rect, radius, shade(left).gamma_multiply(0.66), shade(right).gamma_multiply(0.66));
+        return;
     }
     gradient_box(painter, rect, radius, shade(left), shade(right));
     ring(painter, rect, radius, 1.0, |at| {
@@ -618,7 +638,11 @@ pub fn neon_box(painter: &egui::Painter, rect: egui::Rect, radius: f32, lit: f32
     }
     let base = if is_light() { CARD() } else { DEEP() };
     let amount = if is_light() { 0.10 + 0.06 * lit } else { 0.17 + 0.08 * lit };
-    painter.rect_filled(rect, radius, mix(base, ACCENT(), amount));
+    if glass::worn() {
+        glass::pane(painter, rect, radius, mix(base, ACCENT(), 2.0 * amount), 0.5);
+    } else {
+        painter.rect_filled(rect, radius, mix(base, ACCENT(), amount));
+    }
     let quiet = mix(base, ACCENT(), if is_light() { 0.55 } else { 0.5 });
     let centre = rect.center();
     let (half_w, half_h) = (rect.width() / 2.0, rect.height() / 2.0);

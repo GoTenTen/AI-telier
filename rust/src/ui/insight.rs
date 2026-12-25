@@ -398,7 +398,7 @@ fn number_card(ui: &mut egui::Ui, width: f32, number: &str, label: &str, under: 
     let (rect, response) = ui.allocate_exact_size(vec2(width, 86.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} : {number}")));
     let painter = ui.painter();
-    painter.rect(rect, 10.0, theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+    glass::slab(painter, rect, 10.0, theme::CARD(), egui::Stroke::new(1.0, theme::EDGE()));
     painter.text(rect.left_top() + vec2(14.0, 12.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), theme::WEAK());
     painter.text(rect.left_top() + vec2(14.0, 32.0), egui::Align2::LEFT_TOP, number, theme::bold(24.0), theme::TEXT());
     if !under.is_empty() {
@@ -595,7 +595,7 @@ impl App {
             ui.label(RichText::new("Aucune commande de tests pour ce projet.").color(theme::WEAK()));
             ui.add_space(6.0);
         }
-        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(14).show(ui, |ui| {
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(14).glazed(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (colour, words) = match state {
@@ -721,7 +721,7 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Commit : {subject}")));
         let painter = ui.painter();
         let fill = if open { theme::HOVER() } else if response.hovered() { theme::IDLE() } else { theme::CARD() };
-        painter.rect(rect, 8.0, fill, egui::Stroke::new(1.0, if open { theme::ACCENT().gamma_multiply(0.7) } else { theme::EDGE() }), egui::StrokeKind::Inside);
+        glass::slab(painter, rect, 8.0, fill, egui::Stroke::new(1.0, if open { theme::ACCENT().gamma_multiply(0.7) } else { theme::EDGE() }));
         let mark = egui::pos2(rect.left() + 18.0, rect.center().y);
         if commit["merge"] == true {
             painter.circle(mark, 5.5, theme::ACCENT(), egui::Stroke::new(2.0, theme::ACCENT().gamma_multiply(0.4)));
@@ -852,7 +852,7 @@ impl App {
         }
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(page).layout(Layout::top_down(Align::Min)));
         let Some(place) = self.insights.doc.clone() else { return };
-        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(18).show(ui, |ui| {
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(18).glazed(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(page.height() - 38.0);
             ui.horizontal(|ui| {
@@ -1208,7 +1208,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)), |ui| {
             egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12)
                 .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if theme::is_light() { 30 } else { 90 }) })
-                .show(ui, |ui| {
+                .glazed(ui, |ui| {
                     ui.set_width(card.width() - 24.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(node["name"].as_str().unwrap_or("")).font(theme::bold(16.0)).color(theme::TEXT()));
@@ -1312,7 +1312,7 @@ impl App {
         let rise = ui.ctx().animate_bool_with_time(response.id.with("rise"), response.hovered(), 0.12);
         let rect = rect.translate(vec2(0.0, -2.0 * rise));
         let edge = if lit { theme::ACCENT() } else { Color32::from(egui::lerp(egui::Rgba::from(theme::EDGE())..=egui::Rgba::from(theme::ACCENT()), rise * 0.7)) };
-        ui.painter().rect(rect, 10.0, theme::CARD(), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+        glass::slab(ui.painter(), rect, 10.0, theme::CARD(), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge));
         let frame = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(size - 12.0, size - 12.0));
         ui.painter().rect_filled(frame, 7.0, theme::IDLE());
         let picture = piece["preview"].as_str().and_then(|p| self.insights.pictures.get(ui.ctx(), p, piece["updated"].as_f64().unwrap_or(0.0)));
@@ -1336,7 +1336,7 @@ impl App {
     }
 
     fn art_detail(&mut self, ui: &mut egui::Ui, piece: &Value, kind: &str) {
-        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).glazed(ui, |ui| {
             ui.set_width(ui.available_width());
             let side = ui.available_width();
             let (frame, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());

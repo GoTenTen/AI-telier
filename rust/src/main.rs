@@ -59,6 +59,13 @@ fn main() -> eframe::Result {
                     let leader = atelier.state()["tasks"].as_array().and_then(|all| all.iter().rev().find(|t| t["super"] == true)?["id"].as_str().map(str::to_owned));
                     atelier.start_subagent_of(&leader.unwrap_or_default(), title).map(|_| ())
                 }
+                // Asked for by the session opened last.
+                "own" => {
+                    let asker = atelier.terminals().iter().rev().find(|t| t.spec.task.is_none()).and_then(|t| atelier.lasting_id(t));
+                    let body = serde_json::json!({"task": title, "asked_by": asker});
+                    atelier.route("POST", &["api".to_owned(), "subagents".to_owned()], body);
+                    Ok(())
+                }
                 "subagent" => atelier.start_subagent(title, None, None).map(|_| ()),
                 _ => atelier.open_free_session(kind).map(|_| ()),
             };

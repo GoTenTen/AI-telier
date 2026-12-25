@@ -71,7 +71,7 @@ impl App {
             let lit = 0.3 * eased * (1.0 - ring as f32 / 7.0).powi(2);
             ui.painter().rect_stroke(card.expand(out), 12.0 + out, Stroke::new(1.7, edge.gamma_multiply(lit)), egui::StrokeKind::Outside);
         }
-        ui.painter().rect(card, 12.0, theme::CARD(), Stroke::new(1.2, edge), egui::StrokeKind::Inside);
+        glass::slab(ui.painter(), card, 12.0, theme::CARD(), Stroke::new(1.2, edge));
         let over = ui.interact(card, egui::Id::new("team-forward-card"), Sense::click());
         over.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Fiche : {}", face.name)));
 

@@ -577,8 +577,12 @@ Paramètres.
   la fois (`SUBAGENTS_OF_ONE`). Chaque lancement est demandé au joueur : il
   dépense le forfait Claude. Le sub agent part de la branche du super agent, et
   `merge_task` le fusionne dans cette branche, dans la copie du super agent.
-- Messages et résultats d'un sub agent vont à son `parent` tant qu'il tourne,
-  sinon au chef (`Atelier::leader`). Le résultat d'un super agent attend la fin
+- Messages et résultats d'un agent vont à qui l'a lancé tant qu'il tourne, sinon
+  au chef (`Atelier::leader`) : son `parent` (un super agent) ou `asked_by` (la
+  discussion qui l'a demandé, chef ou non ; 2026-12-25). Avant, tout allait au
+  chef. Une session libre se nomme à ses outils par `ATELIER_SESSION`.
+- `start_subagent` prend un `model` (`CLAUDE_MODELS`), gardé dans la tâche ; sans
+  lui, le modèle des réglages. Le résultat d'un super agent attend la fin
   de ses sub agents.
 - Tokens : `Conversation::tokens`, relus toutes les 2 s (`read_spent`) dans
   `spent` de chaque session. Claude Code écrit une réponse sur plusieurs lignes
@@ -587,8 +591,8 @@ Paramètres.
 - `src/ui/team.rs` : troisième vue, pas gardée au redémarrage (`App::team`).
   Toute demande d'ouvrir une session (`reveal`) la quitte. Les liens passent sous
   les cartes, la lueur des boules est redessinée par-dessus. Sonde :
-  `ATELIER_PROBE_TEAM=1`, et `under:titre` dans `ATELIER_PROBE_SESSIONS` pour un
-  sub agent du dernier super agent.
+  `ATELIER_PROBE_TEAM=1`, et dans `ATELIER_PROBE_SESSIONS` `under:titre` pour un
+  sub agent du dernier super agent, `own:titre` pour un de la dernière session libre.
 
 ## Lire et répondre depuis l'équipe (2026-12-20)
 
@@ -664,8 +668,7 @@ et Paramètres en bas avec les jauges, actions d'une session dans « ··· ».
 actuel 39 % d'un cœur et 1,7 % de la carte graphique ; verre 43 % et 4,5 % ;
 performance 5 % et 0,1 %, avec 75 images dessinées en 14 s au lieu de 800.
 
-**Pas fait** : les fenêtres et menus qui s'ouvrent ne sont pas en verre ; en
-grille, la ligne d'écriture reste comme avant ; la discussion ne passe pas sous
+**Pas fait** : en grille, la ligne d'écriture reste comme avant ; la discussion ne passe pas sous
 le haut de sa carte.
 
 `tools/probe.py` a de quoi photographier tout cela : `FI`, `MED`, `OV`, `SIDE`, `LONG`.
@@ -713,3 +716,27 @@ menu en version A, les anneaux). Branche `claude/settings-rework`.
 
 Photos : `ATELIER_PROBE_TAB=home|project|settings`, `ATELIER_PROBE_SUBJECT=look`…,
 `ATELIER_PROBE_FOLD=0.6`, `GAME=0` pour un projet qui n'est pas un jeu.
+
+## Verre partout, Accueil menu replié (2026-12-25)
+
+Demandé par le joueur : « si je mets le mode liquid glace, faut qu'il soit de
+partout ». Branche `claude/glass-everywhere`.
+
+- `glass::slab` pour une carte peinte, `Frame::…glazed(ui, …)` pour un cadre :
+  du verre en Verre, comme avant sinon. Une nouvelle carte passe par là.
+- `theme::button_box`, `full_box`, `neon_box`, `living_box` sont en verre d'eux-mêmes.
+- Fenêtres, menus et listes : `glass::glaze_overlays`, en fin d'image, remplace
+  les cadres peints avec la couleur `theme::CARD()` au-dessus de la page.
+- Une discussion est sur du verre (`glass::SESSION`), ses bulles sur du verre
+  clair (`Frame::…clear`), les cartes de derrière aussi ; un terminal garde son
+  fond uni dans la roulette, pour ses couleurs.
+- `App::home_button` : Accueil dans la bulle du menu replié, et sous la flèche
+  dans les autres styles.
+- `glass::ground` : une seule copie du fond, partagée par les cartes posées
+  dessus ; une carte sur un autre verre garde la sienne.
+- Coût, mesuré ensemble : accueil 67 % d'un cœur en Verre, 64 % en Actuel (c'est
+  le logo qui flotte, pas le verre) ; carte graphique 12 à 14 % contre 8 %.
+  Page d'un projet : 17 à 19 % d'un cœur, 3 % de carte graphique.
+- **À trouver** : le joueur voit parfois le contour d'une fenêtre, un dixième de
+  seconde. Les programmes que l'app lance n'ouvrent pas de fenêtre (vérifié dans
+  le code) ; cause inconnue.

@@ -129,6 +129,8 @@ fn all_tools() -> Vec<Value> {
                "description": "Start a Claude sub agent: a Claude Code session of its own (not an Antigravity super agent), using the user's Claude quota, on one task, in its own working copy and branch (atelier/<id>), in a new panel, while you go on working. Runs in parallel with the others; give each different files. It reports to you when it is done. Returns its id and branch.",
                "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": "the files, the expected result, what not to touch, how to check it"},
                    "from_branch": {"type": "string", "description": "the branch it starts from; default: the one open in the project's folder"},
+                   "model": {"type": "string", "enum": crate::atelier::CLAUDE_MODELS.iter().map(|(id, _)| *id).filter(|id| !id.is_empty()).collect::<Vec<_>>(),
+                             "description": "the Claude model it runs on from its first word, whatever yours is: the one the user asks for, always the latest of its family. Set it here: an agent cannot change its own model. Default: the one new sessions use"},
                    "project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}},
                    "required": ["task"]}}),
         json!({"name": "blender_scene",
@@ -192,6 +194,11 @@ impl Mcp {
             None => !MISSION_TOOLS.contains(&name),
             Some(_) => AGENT_TOOLS.contains(&name) || (self.mission && (MISSION_TOOLS.contains(&name) || SUPER_TOOLS.contains(&name))) || (self.chief && CHIEF_TOOLS.contains(&name)) || (self.subagent && name == "tell_chief"),
         }
+    }
+
+    /// The session these tools are in: its task, or the free session its program was started for.
+    fn session(&self) -> Option<String> {
+        self.task.clone().or_else(|| std::env::var(crate::atelier::SESSION_VAR).ok()).filter(|id| !id.is_empty())
     }
 
     pub fn tools(&self) -> Vec<Value> {
@@ -388,7 +395,7 @@ impl Mcp {
         if self.mission && SUPER_TOOLS.contains(&name) {
             let Some(me) = &self.task else { return json!({"error": format!("unknown tool: {name}")}) };
             if name == "start_subagent" {
-                return self.call("/api/subagents", Some(json!({"task": args["task"], "parent": me})));
+                return self.call("/api/subagents", Some(json!({"task": args["task"], "parent": me, "model": args["model"]})));
             }
             let state = self.call("/api/state", None);
             let Some(tasks) = state["tasks"].as_array() else { return state };
@@ -448,8 +455,8 @@ impl Mcp {
                 Some(task) => self.call(&format!("/api/mission/{task}/report"), Some(json!({"message": args["message"]}))),
                 None => json!({"error": format!("unknown tool: {name}")}),
             },
-            "start_mission" => self.call("/api/missions", Some(json!({"mission": args["mission"], "from_branch": args["from_branch"], "project": args["project"]}))),
-            "start_subagent" => self.call("/api/subagents", Some(json!({"task": args["task"], "from_branch": args["from_branch"], "project": args["project"]}))),
+            "start_mission" => self.call("/api/missions", Some(json!({"mission": args["mission"], "from_branch": args["from_branch"], "project": args["project"], "asked_by": self.session()}))),
+            "start_subagent" => self.call("/api/subagents", Some(json!({"task": args["task"], "from_branch": args["from_branch"], "project": args["project"], "asked_by": self.session(), "model": args["model"]}))),
             "blender_scene" => self.blender("get_scene_info", json!({}), BLENDER_WAIT),
             "blender_object" => self.blender("get_object_info", json!({"name": args["name"]}), BLENDER_WAIT),
             "blender_run" => self.blender("execute_code", json!({"code": args["code"]}), BLENDER_RUN_WAIT),

@@ -1683,6 +1683,11 @@ fn the_side_panel_folds_away_and_comes_back() {
         turned(&mut window);
         assert!(window.query_by_label("Nouvelle tâche").is_none(), "{finish}: folded away");
         assert_eq!(world.atelier.config()["settings"]["side"], "closed", "kept for the next time");
+        // Home stays in reach, and does not unfold it.
+        click(&mut window, "Accueil");
+        turned(&mut window);
+        assert_eq!(world.atelier.config()["settings"]["page"], "home");
+        assert_eq!(world.atelier.config()["settings"]["side"], "closed", "{finish}");
         click(&mut window, "Déplier le menu");
         turned(&mut window);
         assert!(window.query_by_label("Nouvelle tâche").is_some(), "{finish}: back");
@@ -4002,6 +4007,13 @@ fn the_team_shows_who_leads_whom() {
     let (top, go, doors, sounds) = (place(&window, "Chef d'orchestre : "), place(&window, "Super agent : Go"), place(&window, "Sub agent : Doors"), place(&window, "Sub agent : Sounds"));
     assert!(top.bottom() < go.top() && go.top() == sounds.top() && go.bottom() < doors.top(), "{top:?} {go:?} {doors:?} {sounds:?}");
     assert!((doors.center().x - go.center().x).abs() < 1.0, "under its own leader");
+
+    // The session apart starts one of its own: it joins the team, its agent under it.
+    let own = json!({"task": "Lights", "project": "Demo", "asked_by": atelier.lasting_id(&apart)});
+    assert_eq!(atelier.route("POST", &["api".to_owned(), "subagents".to_owned()], own).0, 200);
+    wait_for(&mut window, "its own agent", |w| w.query_by_label("Sub agent : Lights").is_some());
+    assert!(window.query_by_label_contains("À part : ").is_none());
+    assert_eq!(window.query_all_by_label_contains("Chef d'orchestre : ").count(), 2);
 
     // What is typed there goes to no session unseen.
     window.input_mut().events.push(egui::Event::Text("nowhere".to_owned()));

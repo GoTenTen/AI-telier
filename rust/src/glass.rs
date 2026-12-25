@@ -7,14 +7,24 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui::{Color32, PaintCallback, Painter, Rect, Shape};
+use eframe::egui::{Color32, Context, Frame, InnerResponse, Order, PaintCallback, Painter, Rect, Shape, Stroke, StrokeKind, Ui};
 use eframe::egui_glow::{CallbackFn, Painter as GlPainter};
 use eframe::glow::{self, HasContext};
+
+use crate::theme;
+
+/// How much of its own colour a card of glass has, and what opens over the rest,
+/// which is read over words.
+const CARD: f32 = 0.5;
+const OVER: f32 = 0.74;
+/// The card a session is in, and what is said in it: a clear veil that lifts it off the card.
+pub const SESSION: f32 = 0.42;
+const SAID: f32 = 0.10;
 
 /// How far its shadow and what it bends go past it, in points.
 const AROUND: f32 = 24.0;
 /// How many copies are kept: one for each size of glass on screen.
-const COPIES: usize = 24;
+const COPIES: usize = 48;
 
 /// The card could not: plain fills from now on.
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -66,6 +76,20 @@ void main() {
 
 /// A place of glass, as a shape to put under what is on it. `tint` is mixed in, `amount` of it.
 pub fn shape(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32) -> Shape {
+    made(rect, radius, tint, amount, opacity, false)
+}
+
+/// The window's background is drawn, and nothing else yet: one copy of it for all
+/// the cards laid on it, instead of one each.
+pub fn ground(painter: &Painter, window: Rect) {
+    let paint = CallbackFn::new(move |info, painter| {
+        KIT.with_borrow_mut(|kit| if let Some(kit) = kit { kit.keep_ground(painter, info.screen_size_px) });
+    });
+    painter.add(PaintCallback { rect: window, callback: Arc::new(paint) });
+}
+
+/// `card`: it may use the copy of the background, when no other glass is under it.
+fn made(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32, card: bool) -> Shape {
     if FAILED.load(Ordering::Relaxed) {
         return Shape::rect_filled(rect, radius, tint.gamma_multiply(opacity));
     }
@@ -80,7 +104,7 @@ pub fn shape(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32) 
             }
             if let Some(kit) = kit {
                 // The place may have been moved since: it is read here, not above.
-                kit.paint(painter, info.viewport, info.clip_rect, info.pixels_per_point, info.screen_size_px, radius, [r, g, b, amount], opacity);
+                kit.paint(painter, info.viewport, info.clip_rect, info.pixels_per_point, info.screen_size_px, radius, [r, g, b, amount], opacity, card);
             }
         });
     });
@@ -90,6 +114,104 @@ pub fn shape(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32) 
 /// The same, drawn at once.
 pub fn pane(painter: &Painter, rect: Rect, radius: f32, tint: Color32, amount: f32) {
     painter.add(shape(rect, radius, tint, amount, painter.opacity()));
+}
+
+/// Whether the window wears glass and the card can draw it.
+pub fn worn() -> bool {
+    theme::is_glass() && !FAILED.load(Ordering::Relaxed)
+}
+
+/// The edge of a card of glass: its rim is light enough, so only one that says something is drawn.
+fn edge(rect: Rect, radius: f32, stroke: Stroke) -> Shape {
+    if stroke.is_empty() || stroke.color == theme::EDGE() {
+        return Shape::Noop;
+    }
+    Shape::rect_stroke(rect, radius, stroke, StrokeKind::Inside)
+}
+
+/// A card painted at a set place: of glass, or plain when the window wears none.
+pub fn slab(painter: &Painter, rect: Rect, radius: f32, fill: Color32, stroke: Stroke) {
+    if !worn() {
+        painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    } else if painter.clip_rect().intersects(rect) {
+        painter.add(made(rect, radius, fill, CARD, painter.opacity(), painter.layer_id().order == Order::Background));
+        painter.add(edge(rect, radius, stroke));
+    }
+}
+
+/// A frame whose fill is glass when the window wears it.
+pub trait Glazed {
+    fn glazed<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
+    /// The same in clear glass, for what lies on a card of glass; `tint` colours it, as much as it is opaque.
+    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R>;
+}
+
+/// The light of clear glass.
+fn veil() -> Color32 {
+    if theme::is_light() { Color32::WHITE } else { theme::STRONG() }
+}
+
+/// What lies in a card of glass, darker than it: a block of code, a tool's answer.
+pub fn sunk(fill: Color32) -> Color32 {
+    if worn() { fill.gamma_multiply(0.45) } else { fill }
+}
+
+fn framed<R>(frame: Frame, ui: &mut Ui, (tint, amount): (Color32, f32), add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    let (stroke, radius, out) = (frame.stroke, frame.corner_radius.nw as f32, frame.outer_margin);
+    let under = ui.painter().add(Shape::Noop);
+    // The edge keeps its room, so nothing moves from a finish to another.
+    let bare = Frame { fill: Color32::TRANSPARENT, stroke: Stroke::new(stroke.width, Color32::TRANSPARENT), shadow: Default::default(), ..frame };
+    let shown = bare.show(ui, add);
+    let rect = shown.response.rect - out;
+    if ui.is_rect_visible(rect) {
+        let card = ui.layer_id().order == Order::Background;
+        ui.painter().set(under, Shape::Vec(vec![made(rect, radius, tint, amount, ui.opacity(), card), edge(rect, radius, stroke)]));
+    }
+    shown
+}
+
+impl Glazed for Frame {
+    fn glazed<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        if !worn() {
+            return self.show(ui, add);
+        }
+        let fill = self.fill;
+        framed(self, ui, (fill, CARD), add)
+    }
+
+    fn clear<R>(self, ui: &mut Ui, tint: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        if !worn() {
+            return self.show(ui, add);
+        }
+        let look = tint.map_or((veil(), if theme::is_light() { 0.38 } else { SAID }), |tint| (tint, 0.34));
+        framed(self, ui, look, add)
+    }
+}
+
+/// Dialogs, menus and bubbles, once they are all drawn: egui paints their frames with
+/// the colour of a card, and glass takes its place.
+pub fn glaze_overlays(ctx: &Context) {
+    if !worn() {
+        return;
+    }
+    let card = theme::CARD();
+    let over: Vec<_> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().filter(|layer| layer.order != Order::Background).collect());
+    ctx.graphics_mut(|graphics| {
+        for layer in over {
+            let Some(list) = graphics.get_mut(layer) else { continue };
+            let found: Vec<_> = list.all_entries().enumerate().filter_map(|(at, entry)| {
+                let shape = match &entry.shape { Shape::Vec(all) if all.len() == 2 => &all[1], shape => shape };
+                let Shape::Rect(rect) = shape else { return None };
+                // Fading in, it is the same colour with less of it.
+                let seen = rect.fill.a() as f32 / 255.0;
+                let same = rect.fill.to_array().into_iter().zip(card.gamma_multiply(seen).to_array()).all(|(a, b)| a.abs_diff(b) <= 2);
+                (seen > 0.02 && same).then(|| (at, rect.rect, rect.corner_radius.nw as f32, rect.stroke, seen))
+            }).collect();
+            for (at, rect, radius, stroke, seen) in found {
+                list.mutate_shape(eframe::egui::layers::ShapeIdx(at), |entry| entry.shape = Shape::Vec(vec![shape(rect, radius, card, OVER, seen), edge(rect, radius, stroke)]));
+            }
+        }
+    });
 }
 
 thread_local! {
@@ -104,10 +226,17 @@ struct Copy {
 /// What the graphics card needs, made once.
 struct Kit {
     program: glow::Program,
+    /// Where each of its values goes, in the order of `VALUES`.
+    places: Vec<Option<glow::UniformLocation>>,
     corners: glow::VertexArray,
     /// The last used at the end.
     copies: Vec<Copy>,
+    /// The background alone, in this picture, and the glass laid on it since.
+    ground: Option<Copy>,
+    laid: Vec<Rect>,
 }
+
+const VALUES: [&str; 7] = ["under", "copied", "box", "radius", "unit", "tint", "opacity"];
 
 impl Kit {
     fn new(painter: &GlPainter) -> Result<Self, String> {
@@ -128,7 +257,8 @@ impl Kit {
             if !gl.get_program_link_status(program) {
                 return Err(gl.get_program_info_log(program));
             }
-            Ok(Self { program, corners: gl.create_vertex_array()?, copies: Vec::new() })
+            let places = VALUES.map(|name| gl.get_uniform_location(program, name)).into();
+            Ok(Self { program, places, corners: gl.create_vertex_array()?, copies: Vec::new(), ground: None, laid: Vec::new() })
         }
     }
 
@@ -144,47 +274,86 @@ impl Kit {
             if self.copies.len() >= COPIES {
                 gl.delete_texture(self.copies.remove(0).texture);
             }
-            let texture = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, size[0], size[1], 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
-            for (key, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                                 (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
-            }
-            self.copies.push(Copy { size, texture });
+            self.copies.push(blank(gl, size)?);
             Ok(())
         }
     }
 
+    fn keep_ground(&mut self, painter: &GlPainter, screen: [u32; 2]) {
+        let gl = painter.gl();
+        let size = [screen[0] as i32, screen[1] as i32];
+        self.laid.clear();
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            match &self.ground {
+                Some(known) if known.size == size => gl.bind_texture(glow::TEXTURE_2D, Some(known.texture)),
+                _ => {
+                    if let Some(old) = self.ground.take() {
+                        gl.delete_texture(old.texture);
+                    }
+                    self.ground = blank(gl, size).ok();
+                    if self.ground.is_none() {
+                        return;
+                    }
+                }
+            }
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, size[0], size[1]);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, painter: &GlPainter, rect: Rect, clip: Rect, unit: f32, screen: [u32; 2], radius: f32, tint: [f32; 4], opacity: f32) {
+    fn paint(&mut self, painter: &GlPainter, rect: Rect, clip: Rect, unit: f32, screen: [u32; 2], radius: f32, tint: [f32; 4], opacity: f32, card: bool) {
         let gl = painter.gl();
         let tall = screen[1] as f32;
         let Some([x, y, w, h]) = pixels(rect.expand(AROUND), unit, screen) else { return };
         let Some([cx, cy, cw, ch]) = pixels(rect.expand(AROUND).intersect(clip), unit, screen) else { return };
         unsafe {
             gl.active_texture(glow::TEXTURE0);
-            if self.copy(gl, [w, h]).is_err() {
-                return;
-            }
-            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
-            gl.generate_mipmap(glow::TEXTURE_2D);
+            let whole = [screen[0] as i32, screen[1] as i32];
+            let ground = self.ground.as_ref().filter(|ground| card && ground.size == whole && !self.laid.iter().any(|other| other.intersects(rect)));
+            let copied = if let Some(ground) = ground {
+                gl.bind_texture(glow::TEXTURE_2D, Some(ground.texture));
+                [0, 0, whole[0], whole[1]]
+            } else {
+                if self.copy(gl, [w, h]).is_err() {
+                    return;
+                }
+                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                [x, y, w, h]
+            };
+            self.laid.push(rect);
             gl.viewport(0, 0, screen[0] as i32, screen[1] as i32);
             gl.scissor(cx, cy, cw, ch);
             gl.use_program(Some(self.program));
-            let at = |name: &str| gl.get_uniform_location(self.program, name);
+            let [under, place, shape, round, points, colour, seen] = std::array::from_fn(|at| self.places[at].as_ref());
             let (half, middle) = (rect.size() * unit / 2.0, rect.center() * unit);
-            gl.uniform_1_i32(at("under").as_ref(), 0);
-            gl.uniform_4_f32(at("copied").as_ref(), x as f32, y as f32, w as f32, h as f32);
-            gl.uniform_4_f32(at("box").as_ref(), middle.x, tall - middle.y, half.x, half.y);
-            gl.uniform_1_f32(at("radius").as_ref(), (radius * unit).min(half.x).min(half.y));
-            gl.uniform_1_f32(at("unit").as_ref(), unit);
-            gl.uniform_4_f32(at("tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
-            gl.uniform_1_f32(at("opacity").as_ref(), opacity);
+            gl.uniform_1_i32(under, 0);
+            gl.uniform_4_f32(place, copied[0] as f32, copied[1] as f32, copied[2] as f32, copied[3] as f32);
+            gl.uniform_4_f32(shape, middle.x, tall - middle.y, half.x, half.y);
+            gl.uniform_1_f32(round, (radius * unit).min(half.x).min(half.y));
+            gl.uniform_1_f32(points, unit);
+            gl.uniform_4_f32(colour, tint[0], tint[1], tint[2], tint[3]);
+            gl.uniform_1_f32(seen, opacity);
             gl.bind_vertex_array(Some(self.corners));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);
         }
+    }
+}
+
+/// An empty copy, left bound.
+fn blank(gl: &glow::Context, size: [i32; 2]) -> Result<Copy, String> {
+    unsafe {
+        let texture = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, size[0], size[1], 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+        for (key, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                             (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
+        }
+        Ok(Copy { size, texture })
     }
 }
 

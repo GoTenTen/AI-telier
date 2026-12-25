@@ -1826,6 +1826,74 @@ fn a_chief_starts_a_claude_sub_agent_that_reports_back() {
     assert_eq!(world.atelier.state()["chief"], false);
 }
 
+/// A sub agent on a lighter model than the session that starts it, kept when it is picked up again.
+#[test]
+fn a_sub_agent_runs_on_the_model_asked_for() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    world.atelier.change_setting("claude_model", "opus").unwrap();
+    let chief = Mcp { port: world.port, task: None, mission: false, chief: false, subagent: false, blender_port: 1 };
+    let model = |run: &Value| {
+        let argv = run["argv"].as_array().unwrap();
+        assert_eq!(argv.iter().filter(|a| *a == "--model").count(), 1, "{argv:?}");
+        argv[argv.iter().position(|a| a == "--model").unwrap() + 1].as_str().unwrap().to_owned()
+    };
+    let started = chief.run_tool("start_subagent", &json!({"task": "Doors", "project": "Demo", "model": "sonnet"}));
+    assert_eq!(model(&world.wait_cli_runs(1)[0]), "sonnet", "{started}");
+    chief.run_tool("start_subagent", &json!({"task": "Windows", "project": "Demo"}));
+    assert_eq!(model(&world.wait_cli_runs(2)[1]), "opus", "nothing asked: as new sessions");
+    world.atelier.close_terminal(started["terminal"].as_str().unwrap());
+    world.atelier.resume_task(started["id"].as_str().unwrap()).unwrap();
+    assert_eq!(model(&world.wait_cli_runs(3)[2]), "sonnet");
+    let refused = chief.run_tool("start_subagent", &json!({"task": "x", "project": "Demo", "model": "gpt"}));
+    assert!(refused["error"].as_str().unwrap().contains("sonnet"), "{refused}");
+    // A super agent chooses for its own too.
+    let mission = a_mission(&world);
+    let leader = Mcp { port: world.port, task: Some(mission["id"].as_str().unwrap().to_owned()), mission: true, chief: false, subagent: false, blender_port: 1 };
+    assert!(leader.tools().iter().find(|t| t["name"] == "start_subagent").unwrap()["inputSchema"]["properties"]["model"].is_object());
+    assert!(leader.run_tool("start_subagent", &json!({"task": "y", "model": "gpt"}))["error"].as_str().unwrap().contains("sonnet"));
+}
+
+/// The player asks a session that is not the chief: its sub agent answers to it, not to the chief.
+#[test]
+fn an_agent_answers_to_the_session_that_asked_for_it() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({"antigravity": example("fake_cli").to_string_lossy()}));
+    let task = world.atelier.start_task("Look at the code", Some("Demo"), Vec::new(), Some("claude")).unwrap();
+    let asker = task["id"].as_str().unwrap().to_owned();
+    let (terminal, chief) = (task["terminal"].as_str().unwrap().to_owned(), world.atelier.open_free_session("claude").unwrap());
+    assert_eq!(world.atelier.state()["chief_id"], chief.id.as_str(), "another one is the chief");
+    let mcp = |task: Option<String>, chief: bool, subagent: bool| atelier::mcp::Mcp { port: world.port, task, mission: false, chief, subagent, blender_port: 1 };
+    let started = mcp(Some(asker.clone()), true, false).run_tool("start_subagent", &json!({"task": "Doors", "project": "Demo"}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert_eq!(started["asked_by"], asker.as_str(), "{started}");
+    let shown = |id: &str| world.atelier.state()["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["asked_by"].clone();
+    assert_eq!(shown(&id), asker.as_str());
+
+    let screen = |id: &str| world.atelier.terminals().iter().find(|t| t.id == id).map(|t| t.screen_text().replace(['\n', '\r'], "")).unwrap_or_default();
+    let read = |terminal: &str, words: &str| (0..60).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        screen(terminal).contains(words)
+    });
+    let its = mcp(Some(id.clone()), false, true);
+    assert_eq!(its.run_tool("tell_chief", &json!({"message": "Doors-are-done"}))["told"], true);
+    assert!(read(&terminal, "Doors-are-done"), "whoever asked reads it");
+    assert!(!screen(&chief.id).contains("Doors-are-done"), "the chief does not");
+
+    // Gone, the chief reads for it. An agent, or an unknown session, never leads one.
+    world.atelier.close_terminal(&terminal);
+    assert_eq!(its.run_tool("tell_chief", &json!({"message": "Windows-too"}))["told"], true);
+    assert!(read(&chief.id, "Windows-too"));
+    for wrong in [id.as_str(), "nobody"] {
+        let (code, other) = world.call("/api/subagents", Some(json!({"task": "x", "project": "Demo", "asked_by": wrong})));
+        assert_eq!((code, &other["asked_by"]), (200, &Value::Null), "{wrong}");
+    }
+    // A free session can lead too.
+    let lasting = world.atelier.lasting_id(&chief).unwrap();
+    assert_eq!(chief.spec.env[atelier::atelier::SESSION_VAR], lasting);
+    assert_eq!(world.call("/api/subagents", Some(json!({"task": "y", "project": "Demo", "asked_by": lasting}))).1["asked_by"], lasting.as_str());
+}
+
 #[test]
 fn a_sub_agent_uses_the_second_claude_account_when_that_is_the_usual_one() {
     let _guard = one_at_a_time();

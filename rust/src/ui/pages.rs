@@ -652,7 +652,7 @@ impl App {
         // Up by two points at most: the shadow under it says it rose.
         let lift = (2.0 * lit).round() as i8;
         egui::Frame::new().fill(fill.into()).stroke(egui::Stroke::new(1.0 + 0.5 * lit, Color32::from(stroke))).corner_radius(10)
-            .inner_margin(12).outer_margin(egui::Margin { top: -lift, bottom: lift, ..Default::default() }).show(ui, |ui| {
+            .inner_margin(12).outer_margin(egui::Margin { top: -lift, bottom: lift, ..Default::default() }).glazed(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (square, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
@@ -878,7 +878,7 @@ impl App {
             painter.add(bend);
             painter.line_segment([egui::pos2(x + BEND, y), egui::pos2(rect.left() - 4.0, y)], line);
         }
-        painter.rect(rect, 8.0, if response.contains_pointer() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+        glass::slab(painter, rect, 8.0, if response.contains_pointer() { theme::HOVER() } else { theme::CARD() }, egui::Stroke::new(1.0, theme::EDGE()));
         // Who leads it, as in the list of sessions: a chief's ring, a mission's diamond.
         painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
         let left = rect.left() + 30.0;
@@ -1024,7 +1024,7 @@ impl App {
         }
         let fill = egui::lerp(egui::Rgba::from(theme::CARD())..=egui::Rgba::from(theme::HOVER()), rise * 0.45);
         let edge = if lit { theme::ACCENT() } else { Color32::from(egui::lerp(egui::Rgba::from(theme::EDGE())..=egui::Rgba::from(theme::ACCENT()), rise * 0.7)) };
-        painter.rect(rect, 10.0, Color32::from(fill), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+        glass::slab(painter, rect, 10.0, Color32::from(fill), egui::Stroke::new(if lit { 1.5 } else { 1.0 }, edge));
         let frame = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(size - 12.0, size - 12.0));
         painter.rect_filled(frame, 7.0, theme::IDLE());
         match picture {
@@ -1051,7 +1051,7 @@ impl App {
     fn model_detail(&mut self, ui: &mut egui::Ui, model: &Value) {
         let title = model["title"].as_str().unwrap_or("").to_owned();
         let (project, name) = (model["project"].as_str().unwrap_or("").to_owned(), model["name"].as_str().unwrap_or("").to_owned());
-        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12).glazed(ui, |ui| {
             ui.set_width(ui.available_width());
             let side = ui.available_width();
             let (frame, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
@@ -1113,7 +1113,7 @@ fn archives_bar(ui: &mut egui::Ui, project: &str, count: usize, unfolded: bool) 
     }
     let painter = ui.painter();
     let ink = if response.hovered() { theme::TEXT() } else { theme::WEAK() };
-    painter.rect(rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+    glass::slab(painter, rect, 8.0, if response.hovered() { theme::HOVER() } else { theme::IDLE() }, egui::Stroke::new(1.0, theme::EDGE()));
     painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, "Archives", theme::bold(14.0), ink);
     painter.text(egui::pos2(rect.right() - 46.0, rect.center().y), egui::Align2::RIGHT_CENTER, words, egui::FontId::proportional(12.0), ink);
     let arrow = egui::pos2(rect.right() - 24.0, rect.center().y);
