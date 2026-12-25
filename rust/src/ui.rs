@@ -777,6 +777,21 @@ fn slide(ui: &mut egui::Ui, id: egui::Id, open: bool, add: impl FnOnce(&mut egui
     }
 }
 
+/// The button that brings a program up to date, and what came of it. True when clicked.
+fn update_part(ui: &mut egui::Ui, label: &str, running: &str, update: &Value) -> bool {
+    if update["running"] == true {
+        ui.add_enabled(false, egui::Button::new(running).min_size(vec2(ui.available_width(), 0.0)));
+        return false;
+    }
+    let clicked = wide_with(ui, icon::SYNC, label, Look::Plain);
+    if let Some(said) = update["said"].as_str().filter(|s| !s.is_empty()) {
+        let said = if said.contains("already on the latest") { "Antigravity est déjà à jour." } else { said };
+        let colour = if update["ok"] == true { OK } else { BAD };
+        ui.add(egui::Label::new(RichText::new(said).color(colour).small()).wrap());
+    }
+    clicked
+}
+
 /// Something goes on: a wheel that turns, or a still dot without effects, as a
 /// wheel has the whole window drawn again at each turn.
 fn busy(ui: &mut egui::Ui) {
@@ -2845,21 +2860,14 @@ impl App {
                 title(ui, &account.name, "");
                 if account.provider == "antigravity" {
                     ui.weak("Un seul compte Google à la fois sur ce PC. Pour en changer : déconnecte-toi, puis reconnecte-toi avec l'autre.");
-                    let update = self.atelier.agy_update_state();
-                    if update["running"] == true {
-                        ui.add_enabled(false, egui::Button::new("Mise à jour d'Antigravity…").min_size(egui::vec2(ui.available_width(), 0.0)));
-                    } else {
-                        if wide_with(ui, icon::SYNC, "Mettre à jour Antigravity", Look::Plain) {
-                            self.atelier.update_antigravity();
-                        }
-                        if let Some(said) = update["said"].as_str().filter(|s| !s.is_empty()) {
-                            let said = if said.contains("already on the latest") { "Antigravity est déjà à jour." } else { said };
-                            let colour = if update["ok"] == true { OK } else { egui::Color32::from_rgb(230, 120, 100) };
-                            ui.add(egui::Label::new(RichText::new(said).color(colour).small()).wrap());
-                        }
+                    if update_part(ui, "Mettre à jour Antigravity", "Mise à jour d'Antigravity…", &self.atelier.agy_update_state()) {
+                        self.atelier.update_antigravity();
                     }
                 } else if account.home.is_some() {
                     ui.weak("Compte Claude");
+                } else if account.provider == "claude"
+                    && update_part(ui, "Mettre à jour Claude Code", "Mise à jour de Claude Code…", &self.atelier.claude_update_state()) {
+                    self.atelier.update_claude();
                 }
                 match login["connected"].as_bool() {
                     None => { ui.weak("Vérification…"); }

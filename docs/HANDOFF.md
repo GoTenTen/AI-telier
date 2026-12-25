@@ -674,6 +674,13 @@ le haut de sa carte.
 
 `tools/probe.py` a de quoi photographier tout cela : `FI`, `MED`, `OV`, `SIDE`, `LONG`.
 
+## Bouton « Mettre à jour Claude Code » (2026-12-25)
+
+Paramètres, carte Claude Code, comme celui d'Antigravity : lance `claude update`
+et dit en français ce qui en sort (`claude_info::update`). Seulement au clic,
+jamais tout seul. Branche `claude/update-claude`, partie de `claude/glass`, pas
+fusionnée. Les nouveaux noms de modèles restent à écrire dans `CLAUDE_MODELS`.
+
 ## Opus 5.6 (2026-12-24)
 
 Claude Code mis à jour sur ce PC, de 2.1.353 à 2.1.358. Vérifié avec une vraie

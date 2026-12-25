@@ -534,6 +534,7 @@ pub struct Atelier {
     agy_usage: Mutex<Vec<Value>>,
     /// The last `agy update`: {"running", "ok", "said", "at"}.
     agy_update: Mutex<Value>,
+    claude_update: Mutex<Value>,
     /// The app's own update, from GitHub: see `update::state`.
     app_update: Mutex<Value>,
     /// Each project's GitHub as last read, and when: {project: (at, reading)}.
@@ -670,6 +671,7 @@ impl Atelier {
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
                 agy_update: Mutex::new(Value::Null),
+                claude_update: Mutex::new(Value::Null),
                 app_update: Mutex::new(Value::Null),
                 github: Mutex::new(HashMap::new()),
                 blender_port: options.blender_port,
@@ -1243,12 +1245,29 @@ impl Atelier {
 
     /// Brings Antigravity up to date in the background; once at a time.
     pub fn update_antigravity(self: &Arc<Self>) {
-        let agy = self.config()["antigravity"].as_str().unwrap_or("").to_owned();
-        if agy.is_empty() || !Path::new(&agy).is_file() {
+        self.update_program("antigravity", |me| &me.agy_update, antigravity::update);
+    }
+
+    pub fn agy_update_state(&self) -> Value {
+        self.agy_update.lock().unwrap().clone()
+    }
+
+    /// The same for Claude Code, when the player asks for it.
+    pub fn update_claude(self: &Arc<Self>) {
+        self.update_program("claude", |me| &me.claude_update, claude_info::update);
+    }
+
+    pub fn claude_update_state(&self) -> Value {
+        self.claude_update.lock().unwrap().clone()
+    }
+
+    fn update_program(self: &Arc<Self>, name: &str, kept: fn(&Self) -> &Mutex<Value>, update: fn(&str) -> Result<String, String>) {
+        let program = self.config()[name].as_str().unwrap_or("").to_owned();
+        if program.is_empty() || !Path::new(&program).is_file() {
             return;
         }
         {
-            let mut state = self.agy_update.lock().unwrap();
+            let mut state = kept(self).lock().unwrap();
             if state["running"] == true {
                 return;
             }
@@ -1257,17 +1276,13 @@ impl Atelier {
         self.wake();
         let me = self.clone();
         std::thread::spawn(move || {
-            let (ok, said) = match antigravity::update(&agy) {
+            let (ok, said) = match update(&program) {
                 Ok(said) => (true, said),
                 Err(said) => (false, said),
             };
-            *me.agy_update.lock().unwrap() = json!({"running": false, "ok": ok, "said": said, "at": now()});
+            *kept(&me).lock().unwrap() = json!({"running": false, "ok": ok, "said": said, "at": now()});
             me.wake();
         });
-    }
-
-    pub fn agy_update_state(&self) -> Value {
-        self.agy_update.lock().unwrap().clone()
     }
 
     // --- The app's own update -------------------------------------------------
