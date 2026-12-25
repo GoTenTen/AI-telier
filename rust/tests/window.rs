@@ -150,6 +150,13 @@ fn open_consumption(window: &mut Harness<'_, App>) {
     frames(window);
 }
 
+/// Opens a subject of the settings, from its tile.
+fn settings(window: &mut Harness<'_, App>, subject: &str) {
+    click(window, "Paramètres");
+    click(window, &format!("Réglages : {subject}"));
+    frames(window);
+}
+
 fn click(window: &mut Harness<'_, App>, label: &str) {
     // What the bar keeps folded: unfolded first.
     if window.query_by_label(label).is_none() {
@@ -428,10 +435,10 @@ fn super_agents_sit_between_the_sessions_and_the_local_agents() {
     frames(&mut window);
     assert!(window.query_by_label("Ai-telier").is_some(), "the new name");
     assert!(window.query_by_label("Super agents").is_none(), "their settings are not in the bar");
-    click(&mut window, "Paramètres");
-    let top = |window: &Harness<'_, App>, label: &str| window.get_by_label(label).rect().min.y;
-    let (supers, agents) = (top(&window, "Super agents"), top(&window, "Agents locaux"));
-    assert!(supers < agents, "{supers} {agents}");
+    settings(&mut window, "Agents");
+    let place = |window: &Harness<'_, App>, label: &str| window.get_by_label(label).rect();
+    let (supers, agents) = (place(&window, "Super agents"), place(&window, "Agents locaux"));
+    assert!(supers.right() < agents.left() && (supers.top() - agents.top()).abs() < 1.0, "side by side: {supers} {agents}");
     assert!(window.query_by_label("En cours : 0 / 2").is_some());
     assert!(window.query_by_label_contains("Pas de chef").is_some(), "says it before anyone needs one");
 }
@@ -489,7 +496,7 @@ fn a_mission_starts_from_its_dialog() {
     assert!(window.query_all_by_label("Build the shop").count() >= 1, "in the list, whatever the page");
     assert!(window.query_all_by_label("Super agent").count() >= 1, "marked as a mission");
     assert!(window.query_by_label("Chef d'orchestre").is_none(), "not as a chief");
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Agents");
     assert!(window.query_by_label("En cours : 1 / 2").is_some());
     assert!(window.query_all_by_label("Build the shop").count() >= 1 && window.query_all_by_label("Super agent").count() >= 1, "marked in the list");
     atelier.shutdown();
@@ -546,7 +553,7 @@ fn claude_s_skills_are_listed_and_turned_on_and_off_from_the_settings() {
     skill(home.join("skills").join("synced").join("b").join("docx"), "---\nname: docx\ndescription: Word files\n---\n");
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Skills");
     click(&mut window, "Skills de Claude et d'Antigravity (2)");
     assert_eq!(window.query_all_by_label("Les tiens, pour tous les projets").count(), 2, "Claude Code's and Antigravity's");
     assert!(window.query_by_label("Du compte Claude").is_some());
@@ -580,6 +587,7 @@ description: \"A map of the code, read first\"
     let repo = PathBuf::from(world.atelier.config()["projects"]["Demo"]["path"].as_str().unwrap());
     skill(repo.join(".claude").join("skills").join("luau"), "---\nname: luau-style\n---\n");
     click(&mut window, "Fermer");
+    wait_for(&mut window, "them counted again", |w| w.query_by_label("Skills de Claude et d'Antigravity (4)").is_some());
     click(&mut window, "Skills de Claude et d'Antigravity (4)");
     assert!(window.query_by_label("Du projet Demo").is_some() && window.query_by_label("Skill : luau-style").is_some());
     world.atelier.shutdown();
@@ -593,7 +601,7 @@ fn signing_in_and_out_from_the_settings() {
     let marker = account.home.as_ref().unwrap().join("signed-in");
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Comptes");
     wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().all(|(_, login)| !login.is_null()));
     assert!(window.query_by_label("Se déconnecter de Second Claude").is_none());
     click(&mut window, "Se connecter à Second Claude");
@@ -631,7 +639,7 @@ fn the_main_accounts_warn_that_it_is_for_the_whole_pc() {
     fs::write(format!("{}.signed-in", world.cli_log.display()), "x").unwrap();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Comptes");
     wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().any(|(a, login)| a.id == "claude" && login["connected"] == true));
     frames(&mut window);
     click(&mut window, "Se déconnecter de Claude Code");
@@ -697,7 +705,7 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     atelier.change_setting("agy_model", "gemini-3.8-flash-medium").unwrap();
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Agents");
     let shown: Vec<String> = window.get_all_by_role(Role::ComboBox).filter_map(|n| n.value()).collect();
     assert!(shown.iter().any(|v| v == "Gemini 3.8 Flash"), "{shown:?}");
     assert!(shown.iter().any(|v| v == "moyen"), "its effort: {shown:?}");
@@ -711,7 +719,7 @@ fn an_added_account_says_what_it_is_and_can_be_removed_from_the_settings() {
     let account = world.atelier.add_account("Second", "claude").unwrap();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Comptes");
     wait_until(&mut window, "the accounts' state", || world.atelier.logins().iter().all(|(_, login)| !login.is_null()));
     assert!(window.query_by_label("Compte Claude").is_some());
     assert!(window.query_by_label_contains("Pour en changer").is_some(), "how to change of Google account");
@@ -775,7 +783,7 @@ fn antigravity_updates_from_its_account_card() {
     let (atelier, mut window) = listening_window(&world, Arc::new(Mutex::new(Vec::new())));
     let updates = PathBuf::from(format!("{}.updates", world.cli_log.display()));
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Mises à jour");
     assert!(window.query_by_label_contains("already on the latest").is_none(), "nothing said before it ran");
     settle(&mut window, "Mettre à jour Antigravity");
     click(&mut window, "Mettre à jour Antigravity");
@@ -802,7 +810,7 @@ fn claude_code_updates_from_its_account_card() {
     fs::write(&answer, "Current version: 2.1.353\nChecking for updates to latest version…\nSuccessfully updated from 2.1.353 to version 2.1.358").unwrap();
     frames(&mut window);
     assert!(atelier.claude_update_state().is_null(), "never by itself");
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Mises à jour");
     for (says, shows) in [("", "Claude Code est passé en 2.1.358."), ("Claude Code is up to date (2.1.358)", "Claude Code est déjà à jour (2.1.358).")] {
         if !says.is_empty() {
             fs::write(&answer, says).unwrap();
@@ -826,7 +834,7 @@ fn the_button_plays_the_sounds_in_order() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let (atelier, mut window) = listening_window(&world, heard.clone());
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Sons et alertes");
     for sound in ORDER {
         assert!(window.query_by_label_contains(sound.name()).is_some(), "{}", sound.name());
     }
@@ -890,7 +898,7 @@ fn the_icon_flashes_only_if_the_player_wants_it() {
         flashed
     };
     assert!(finished(&mut window), "as it always did");
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Sons et alertes");
     click(&mut window, "Icône qui clignote");
     assert_eq!(world.atelier.config()["settings"]["flash"], "off");
     assert!(!finished(&mut window), "turned off");
@@ -930,7 +938,7 @@ fn a_request_is_allowed_for_good_from_the_window() {
     click(&mut window, "Toujours autoriser");
     assert_eq!(world.atelier.always_allowed("Demo"), vec!["whoami"], "nothing added twice");
     click(&mut window, "Fermer");
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Agents");
     // Further down the page than the window is tall.
     window.get_by_label("Leurs demandes").scroll_to_me();
     for _ in 0..40 { window.step(); }
@@ -1634,7 +1642,7 @@ fn each_sound_shows_its_colour_where_it_is_explained() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Sons et alertes");
     for sound in atelier::sounds::ORDER {
         window.get_by_label_contains(sound.meaning());
     }
@@ -1649,7 +1657,7 @@ fn the_small_i_tells_what_a_card_is_for() {
     let mut window = world.window();
     frames(&mut window);
     let said = "le calcul se fait chez Google";
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Agents");
     assert!(window.query_by_label_contains(said).is_none(), "folded at first");
     window.get_by_label("À quoi sert : Super agents").scroll_to_me();
     settle(&mut window, "À quoi sert : Super agents");
@@ -1667,13 +1675,19 @@ fn the_side_panel_folds_away_and_comes_back() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    assert!(window.query_by_label("Nouvelle tâche").is_some());
-    click(&mut window, "Replier le menu");
-    assert!(window.query_by_label("Nouvelle tâche").is_none(), "folded away");
-    assert_eq!(world.atelier.config()["settings"]["side"], "closed", "kept for the next time");
-    click(&mut window, "Déplier le menu");
-    assert!(window.query_by_label("Nouvelle tâche").is_some(), "back");
-    assert_eq!(world.atelier.config()["settings"]["side"], "open");
+    for finish in ["usual", "glass", "performance"] {
+        world.atelier.change_setting("finish", finish).unwrap();
+        turned(&mut window);
+        assert!(window.query_by_label("Nouvelle tâche").is_some());
+        click(&mut window, "Replier le menu");
+        turned(&mut window);
+        assert!(window.query_by_label("Nouvelle tâche").is_none(), "{finish}: folded away");
+        assert_eq!(world.atelier.config()["settings"]["side"], "closed", "kept for the next time");
+        click(&mut window, "Déplier le menu");
+        turned(&mut window);
+        assert!(window.query_by_label("Nouvelle tâche").is_some(), "{finish}: back");
+        assert_eq!(world.atelier.config()["settings"]["side"], "open");
+    }
     world.atelier.shutdown();
 }
 
@@ -1739,7 +1753,7 @@ fn the_places_are_listed_down_the_side_bar() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let names = ["Travail", "Mes projets", "Modèles 3D", "Connexions", "Modèle local", "Paramètres"];
+    let names = ["Accueil", "Travail", "Mes projets", "Modèles 3D", "Connexions", "Modèle local", "Paramètres"];
     let rects: Vec<egui::Rect> = names.iter().map(|name| window.get_by_label(name).rect()).collect();
     for pair in rects.windows(2) {
         assert!(pair[0].bottom() <= pair[1].top() + 0.5, "one under the other, in order: {rects:?}");
@@ -2489,7 +2503,7 @@ fn the_light_theme_is_chosen_from_the_bar_and_kept() {
     click(&mut window, "Thème sombre");
     frames(&mut window);
     assert!(!atelier::theme::is_light());
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Apparence");
     click(&mut window, "Clair et doux");
     frames(&mut window);
     assert!(atelier::theme::is_light(), "from the settings too");
@@ -2784,12 +2798,12 @@ fn ctrl_k_finds_a_discussion_a_project_or_a_page() {
     frames(&mut window);
     window.key_press(egui::Key::Enter);
     frames(&mut window);
-    assert!(window.query_by_label("Apparence").is_some(), "the settings page");
+    assert!(window.query_by_label("Réglages : Apparence").is_some(), "the settings page");
     click(&mut window, "Rechercher");
     window.key_press(egui::Key::Escape);
     frames(&mut window);
     assert!(window.query_by_label_contains("Aller à").is_none());
-    assert!(window.query_by_label("Apparence").is_some(), "still there");
+    assert!(window.query_by_label("Réglages : Apparence").is_some(), "still there");
     world.atelier.shutdown();
 }
 
@@ -2853,7 +2867,7 @@ fn the_moving_background_can_be_turned_off() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Apparence");
     click(&mut window, "Fond animé");
     assert_eq!(world.atelier.config()["settings"]["motion"], "off", "kept");
     click(&mut window, "Fond animé");
@@ -2936,7 +2950,7 @@ fn the_main_colour_is_chosen_in_the_settings_and_kept() {
     frames(&mut window);
     assert_eq!(atelier::theme::accent_id(), "orange", "the usual one");
     let orange = atelier::theme::ACCENT();
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Apparence");
     for accent in &atelier::theme::ACCENTS {
         assert!(window.query_by_label(&format!("Couleur : {}", accent.label)).is_some(), "{} offered", accent.label);
     }
@@ -3038,7 +3052,7 @@ fn the_requests_of_before_a_restart_are_still_listed() {
     );
     frames(&mut window);
     assert!(window.query_by_label_contains("demande(s) en attente du chef").is_none(), "nothing waits");
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Agents");
     click(&mut window, "Leurs demandes");
     assert!(window.query_by_label("make shop").is_some() && window.query_by_label("make check").is_some());
     assert!(window.query_by_label("Demo · faite").is_some());
@@ -3166,7 +3180,7 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     frames(&mut window);
 
     // Turned on in the settings; off, the session is its terminal.
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Apparence");
     click(&mut window, "Mode esthétique");
     assert_eq!(world.atelier.config()["settings"]["aesthetic"], "on");
     let terminal = world.atelier.open_free_session("claude").unwrap();
@@ -3393,14 +3407,12 @@ fn the_aesthetic_mode_is_chosen_for_claude_antigravity_or_both() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    click(&mut window, "Paramètres");
-    let chooser = |w: &Harness<'_, App>| w.get_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Claude et Antigravity"));
+    settings(&mut window, "Apparence");
+    let chooser = |w: &Harness<'_, App>| w.query_by_label("Pour : Les deux").is_some();
     assert!(!chooser(&window), "nothing to choose while it is off");
     click(&mut window, "Mode esthétique");
     wait_for(&mut window, "both by default", |w| chooser(w));
-    window.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Claude et Antigravity")).unwrap().click();
-    frames(&mut window);
-    click(&mut window, "Antigravity seul");
+    click(&mut window, "Pour : Antigravity");
     assert_eq!(world.atelier.config()["settings"]["aesthetic_for"], "antigravity");
 }
 
@@ -4147,7 +4159,7 @@ fn a_session_shows_how_far_it_is() {
     let rules = atelier.paths.data.join("conductor").join("CLAUDE.md");
     let told = |file: &std::path::Path| fs::read_to_string(file).unwrap_or_default().contains("show_steps");
     let asked_before = told(&rules);
-    click(&mut window, "Paramètres");
+    settings(&mut window, "Apparence");
     click(&mut window, "Trait d'avancement");
     assert_eq!(atelier.config()["settings"]["progress"], "off");
     window.state_mut().show_terminal(&session.id);
@@ -4412,7 +4424,7 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
     assert!(window.query_by_label("Voir le terminal").is_some());
 
     for (label, finish) in [("Verre", "glass"), ("Performance", "performance"), ("Actuel", "usual"), ("Verre", "glass")] {
-        click(&mut window, "Paramètres");
+        settings(&mut window, "Apparence");
         click(&mut window, label);
         frames(&mut window);
         assert_eq!(atelier.config()["settings"]["finish"], finish);
@@ -4473,5 +4485,154 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
     frames(&mut window);
     turned(&mut window);
     assert!(window.query_all_by_label_contains("Aller à ").count() == 1 && window.query_by_label(over).is_some());
+    atelier.shutdown();
+}
+
+/// The settings are tiles; each opens its subject in panels that take the room there is.
+#[test]
+fn the_settings_open_by_subject_and_follow_the_window() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let subjects = [("Apparence", "Couleur principale"), ("Comptes", "Ajouter un compte"), ("Agents", "Agents locaux"),
+                    ("Sons et alertes", "Volume"), ("Skills", "Skills"), ("Mises à jour", "Mettre à jour Claude Code")];
+    for (subject, holds) in subjects {
+        settings(&mut window, subject);
+        assert!(window.query_by_label(holds).is_some(), "{subject}");
+        assert!(window.query_by_label("Réglages : Apparence").is_none(), "{subject}: alone on the page");
+    }
+    // Back to the tiles: its button, then Escape.
+    click(&mut window, "‹  Paramètres");
+    frames(&mut window);
+    click(&mut window, "Réglages : Apparence");
+    frames(&mut window);
+    window.key_press(egui::Key::Escape);
+    frames(&mut window);
+    click(&mut window, "Réglages : Apparence");
+    frames(&mut window);
+    // Side by side with room, one under the other without, never past the edge.
+    let place = |w: &Harness<'_, App>, label: &str| w.get_by_label(label).rect();
+    assert!(place(&window, "Style").right() < place(&window, "Thème").left());
+    for (label, key, value) in [("Vue : Roulette", "layout", "roulette"), ("Clair et doux", "theme", "light"), ("Sombre", "theme", "dark"), ("Verre", "finish", "glass"),
+                                ("Dans une barre", "medals", "bar"), ("Discussion derrière les commandes", "overlap", "off")] {
+        click(&mut window, label);
+        frames(&mut window);
+        assert_eq!(world.atelier.config()["settings"][key], value, "{label}");
+    }
+    window.set_size(egui::vec2(760.0, 1100.0));
+    frames(&mut window);
+    let (style, colour) = (place(&window, "Style"), place(&window, "Thème"));
+    assert!(style.bottom() < colour.top() && (style.left() - colour.left()).abs() < 1.0, "{style} {colour}");
+    for label in ["Verre", "Performance", "Clair et doux", "Dans une barre", "Discussion derrière les commandes"] {
+        assert!(place(&window, label).right() < 760.0, "{label}");
+    }
+    world.atelier.shutdown();
+}
+
+/// Home is always one click away: what is open goes on, and is one click away from there.
+#[test]
+fn the_home_page_lists_what_is_open_and_goes_there() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let mut window = world.window();
+    let session = world.atelier.open_free_session("claude").unwrap();
+    window.state_mut().show_terminal(&session.id);
+    frames(&mut window);
+    for finish in ["usual", "glass", "performance"] {
+        world.atelier.change_setting("finish", finish).unwrap();
+        wait_for(&mut window, "the finish", |_| atelier::theme::finish() == atelier::theme::finish_named(finish));
+        click(&mut window, "Accueil");
+        frames(&mut window);
+        for way in ["Nouvelle tâche", "Session libre", "Nouveau super agent", "Nouvel agent local"] {
+            assert!(window.query_by_label(&format!("Commencer : {way}")).is_some(), "{finish}: {way}");
+        }
+        assert!(session.alive(), "it goes on");
+        window.get_by_label_contains("Y aller : ").click();
+        frames(&mut window);
+        assert!(window.query_by_label_contains("Y aller : ").is_none(), "{finish}: there");
+        assert_eq!(world.atelier.config()["settings"]["page"], "work");
+    }
+    world.atelier.shutdown();
+}
+
+/// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
+#[test]
+fn the_foot_of_the_menu_is_rings_and_icons() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("finish", "glass").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    let places: Vec<egui::Rect> = ["Connexions", "Modèle local", "Terminal", "Paramètres", "Arrêter"].iter().map(|name| window.get_by_label(name).rect()).collect();
+    for pair in places.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() && (pair[0].top() - pair[1].top()).abs() < 1.0, "in a row: {places:?}");
+    }
+    assert!(window.get_by_label("Consommation").rect().bottom() <= places[0].top());
+    click(&mut window, "Connexions");
+    frames(&mut window);
+    assert_eq!(world.atelier.config()["settings"]["page"], "connections");
+    click(&mut window, "Terminal");
+    frames(&mut window);
+    assert_eq!(world.atelier.terminals().len(), 1);
+    world.atelier.shutdown();
+}
+
+/// A project is said to be a Roblox game or not on its page; for a game, Rojo starts and stops
+/// from there and from under its name in the menu.
+#[test]
+fn a_roblox_project_offers_rojo_and_the_others_do_not() {
+    let _guard = one_at_a_time();
+    let world = World::roblox();
+    let atelier = &world.atelier;
+    let mut window = world.window();
+    let kind = "C'est un jeu Roblox";
+    let start = "Lancer le serveur Rojo";
+    frames(&mut window);
+    assert!(window.query_by_label(start).is_some(), "under the project's name");
+    click(&mut window, start);
+    frames(&mut window);
+    assert!(atelier.projects.rojo_ours("Demo"));
+    window.state_mut().open_project("Demo");
+    wait_for(&mut window, "its page", |w| w.query_by_label("Arrêter Rojo").is_some());
+    click(&mut window, "Arrêter Rojo");
+    frames(&mut window);
+    assert!(!atelier.projects.rojo_ours("Demo"));
+    click(&mut window, "Lancer Rojo");
+    frames(&mut window);
+    assert!(atelier.projects.rojo_ours("Demo"));
+    assert!(window.query_by_label("Arrêter le serveur Rojo").is_some(), "the menu says the same");
+    // No longer a game: Rojo stops and its buttons go; a game again, with its own command.
+    let served = atelier.config()["projects"]["Demo"]["serve"].clone();
+    click(&mut window, kind);
+    frames(&mut window);
+    assert!(!atelier.projects.rojo_ours("Demo") && atelier.config()["projects"]["Demo"]["serve"].is_null());
+    assert!(window.query_by_label("Lancer Rojo").is_none() && window.query_by_label(start).is_none());
+    click(&mut window, kind);
+    frames(&mut window);
+    assert_eq!(atelier.config()["projects"]["Demo"]["serve"], served);
+    assert!(window.query_by_label("Lancer Rojo").is_some());
+    atelier.shutdown();
+}
+
+/// A Rojo that stops by itself is said, once, with its last words.
+#[test]
+fn rojo_stopping_by_itself_is_said() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    let settings = json!({"path": world.repo.to_string_lossy(), "serve": ["cmd.exe", "/c", "echo no project file"]});
+    atelier.projects.start_rojo("Demo", &settings).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let said = loop {
+        if let Some(said) = atelier.projects.rojo_gone("Demo") { break said; }
+        assert!(Instant::now() < until, "never said");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(said, "no project file");
+    assert!(atelier.projects.rojo_gone("Demo").is_none() && atelier.projects.rojo_serving().is_none());
+    atelier.projects.start_rojo("Demo", &json!({"path": world.repo.to_string_lossy(), "serve": ["cmd.exe", "/c", "ping -n 60 127.0.0.1 >nul"]})).unwrap();
+    assert_eq!(atelier.projects.rojo_serving().as_deref(), Some("Demo"));
+    atelier.projects.stop_rojo("Demo");
+    assert!(atelier.projects.rojo_gone("Demo").is_none(), "asked to stop: nothing to say");
     atelier.shutdown();
 }

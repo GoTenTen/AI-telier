@@ -2895,7 +2895,7 @@ impl Atelier {
             "medals" => value == "free" || value == "bar",
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
-            "page" => ["work", "projects", "models", "connections", "model", "settings"].contains(&value),
+            "page" => ["home", "work", "projects", "models", "connections", "model", "settings"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,
         };
@@ -3124,6 +3124,30 @@ impl Atelier {
             return bad(format!("unknown project: {name}"));
         }
         self.config.lock().unwrap()["projects"][name]["trust_missions"] = json!(trusted);
+        self.save_config();
+        Ok(())
+    }
+
+    /// Whether a project is a Roblox game: Rojo and Studio are offered for those.
+    /// A command of its own to serve it comes back if it is one again.
+    pub fn set_project_roblox(&self, name: &str, roblox: bool) -> Answer<()> {
+        if !self.has_project(name) {
+            return bad(format!("unknown project: {name}"));
+        }
+        if !roblox {
+            self.projects.stop_rojo(name);
+        }
+        {
+            let mut config = self.config.lock().unwrap();
+            let project = &mut config["projects"][name];
+            let served = !command_of(project.get("serve")).is_empty();
+            if roblox && !served {
+                let before = project["serve_before"].take();
+                project["serve"] = if command_of(Some(&before)).is_empty() { json!(["rojo", "serve"]) } else { before };
+            } else if !roblox && served {
+                project["serve_before"] = project["serve"].take();
+            }
+        }
         self.save_config();
         Ok(())
     }

@@ -786,7 +786,7 @@ impl App {
                         }
                     }
                 }
-                if ui.small_button("Copier l'identifiant").on_hover_text(&hash).clicked() {
+                if tiny(ui, "Copier l'identifiant").on_hover_text(&hash).clicked() {
                     ui.ctx().copy_text(hash.clone());
                 }
             });
@@ -858,7 +858,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&place).small().color(theme::WEAK()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Ouvrir").on_hover_text("Dans ton éditeur de texte").clicked() {
+                    if tiny(ui, "Ouvrir").on_hover_text("Dans ton éditeur de texte").clicked() {
                         let path = self.state["project_list"].as_array().and_then(|l| l.iter().find(|p| p["name"] == name))
                             .and_then(|p| p["path"].as_str()).map(|p| format!("{p}/{place}")).unwrap_or_default();
                         open_folder(&path);
@@ -1009,11 +1009,11 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Recentrer").clicked() {
+                if tiny(ui, "Recentrer").clicked() {
                     let view = &mut self.insights.map;
                     (view.offset, view.zoom, view.turn, view.tilt) = (egui::Vec2::ZERO, 1.0, 0.0, 0.0);
                 }
-                if !self.insights.map.moved.is_empty() && ui.small_button("Remettre les points").clicked() {
+                if !self.insights.map.moved.is_empty() && tiny(ui, "Remettre les points").clicked() {
                     self.insights.map.moved.clear();
                 }
                 let field = ui.add(egui::TextEdit::singleline(&mut self.insights.map.search).hint_text("Chercher un script").desired_width(180.0));
@@ -1213,7 +1213,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(node["name"].as_str().unwrap_or("")).font(theme::bold(16.0)).color(theme::TEXT()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Fermer").clicked() {
+                            if tiny(ui, "✕").on_hover_text("Fermer").clicked() {
                                 next = Some(None);
                             }
                         });
@@ -1227,7 +1227,7 @@ impl App {
                     ui.label(RichText::new(node["group"].as_str().unwrap_or("")).size(11.5).color(theme::WEAK()));
                     ui.label(RichText::new(node["path"].as_str().unwrap_or("")).monospace().size(11.0).color(theme::WEAK()));
                     ui.horizontal(|ui| {
-                        if ui.small_button("Ouvrir le fichier").clicked() {
+                        if tiny(ui, "Ouvrir le fichier").clicked() {
                             open_folder(&format!("{path}/{}", node["path"].as_str().unwrap_or("")));
                         }
                     });
@@ -1241,7 +1241,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                 for other in list.iter() {
-                                    if ui.add(egui::Button::new(RichText::new(nodes[*other]["name"].as_str().unwrap_or("")).size(12.0)).small()).clicked() {
+                                    if tiny(ui, nodes[*other]["name"].as_str().unwrap_or("")).clicked() {
                                         next = Some(Some(*other));
                                     }
                                 }
@@ -1357,11 +1357,11 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let path = piece["path"].as_str().unwrap_or("").to_owned();
-                if ui.button("Dossier").clicked() {
+                if push(ui, "Dossier").clicked() {
                     let folder = if std::path::Path::new(&path).is_dir() { path.clone() } else { std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() };
                     open_folder(&folder);
                 }
-                if ui.button("Copier le chemin").clicked() {
+                if push(ui, "Copier le chemin").clicked() {
                     ui.ctx().copy_text(path.replace('/', "\\"));
                 }
             });

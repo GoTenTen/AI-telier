@@ -102,16 +102,6 @@ impl App {
     pub(super) fn steps_count(&self, painter: &egui::Painter, right: egui::Pos2, steps: &Steps) -> f32 {
         painter.text(right, egui::Align2::RIGHT_CENTER, steps.count(), FontId::proportional(11.5), ink(steps)).width() + 8.0
     }
-
-    /// The choice in the settings.
-    pub(super) fn progress_choice(&mut self, ui: &mut egui::Ui) {
-        let mut shown = self.state["settings"]["progress"] != "off";
-        if ui.checkbox(&mut shown, "Trait d'avancement").on_hover_text("Sur chaque session, un trait se remplit avec les étapes que l'agent coche. Éteint, il disparaît partout.").changed() {
-            let value = if shown { "on" } else { "off" };
-            self.setting("progress", value);
-            self.state["settings"]["progress"] = Value::String(value.to_owned());
-        }
-    }
 }
 
 #[cfg(test)]

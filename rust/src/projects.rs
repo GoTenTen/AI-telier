@@ -128,6 +128,10 @@ impl Projects {
 
     pub fn stop_rojo(&self, name: &str) {
         if let Some(mut child) = self.rojo.lock().unwrap().remove(name) {
+            // With what it started: the Rojo of Rokit is a program that runs the real one.
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = quiet("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -138,6 +142,23 @@ impl Projects {
         for name in names {
             self.stop_rojo(&name);
         }
+    }
+
+    /// The project whose Rojo the Ai-telier runs, if any: there is room for one at a time.
+    pub fn rojo_serving(&self) -> Option<String> {
+        self.rojo.lock().unwrap().iter_mut().find_map(|(name, child)| matches!(child.try_wait(), Ok(None)).then(|| name.clone()))
+    }
+
+    /// Rojo was started here and stopped without being asked to: its last words, told once.
+    pub fn rojo_gone(&self, name: &str) -> Option<String> {
+        let mut all = self.rojo.lock().unwrap();
+        if !matches!(all.get_mut(name)?.try_wait(), Ok(Some(_))) {
+            return None;
+        }
+        all.remove(name);
+        let log = fs::read(self.data.join("rojo.log")).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log[log.len().saturating_sub(2000)..]).into_owned();
+        Some(log.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").chars().take(200).collect())
     }
 
     /// Whether the Rojo serving this project is the one the Ai-telier started.

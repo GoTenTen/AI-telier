@@ -7,7 +7,8 @@ use super::*;
 
 /// The places of the side bar, in order: the page, its name, its icon, and the
 /// small heading over it, if one starts there.
-const PLACES: [(Tab, &str, char, Option<&str>); 6] = [
+const PLACES: [(Tab, &str, char, Option<&str>); 7] = [
+    (Tab::Home, "Accueil", icon::HOME, None),
     (Tab::Work, "Travail", icon::TASK, None),
     (Tab::Projects, "Mes projets", icon::FOLDER, None),
     (Tab::Models, "Modèles 3D", icon::CUBE, None),
@@ -216,6 +217,7 @@ impl App {
             return;
         }
         let page = match self.tab {
+            Tab::Home => "home",
             Tab::Work => "work",
             Tab::Projects => "projects",
             Tab::Models => "models",
@@ -224,7 +226,7 @@ impl App {
             Tab::Settings => "settings",
         };
         let _ = self.atelier.change_setting("page", page);
-        let _ = self.atelier.change_setting("page_project", self.project_open.as_deref().unwrap_or(""));
+        let _ = self.atelier.change_setting("page_project", self.project_open.as_deref().filter(|_| self.tab == Tab::Projects).unwrap_or(""));
     }
 
     /// Back to the page before.
@@ -258,7 +260,7 @@ impl App {
             i.modifiers.command && i.key_pressed(egui::Key::N),
         ));
         // Escape leaves a project's page; in a session, it is the session's.
-        if back || (escape && !typing && self.project_open.is_some() && self.tab == Tab::Projects) {
+        if back || (escape && !typing && self.project_open.is_some() && matches!(self.tab, Tab::Projects | Tab::Settings)) {
             self.back();
         }
         // Not over a session: the keys are its own there.
@@ -278,14 +280,14 @@ impl App {
         let painter = ui.painter();
         // Flat in its block: only the pointer lights it.
         if response.hovered() {
-            painter.rect_filled(rect, 7.0, theme::IDLE());
+            painter.rect_filled(rect, theme::round(7.0), theme::IDLE());
         }
         let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0));
         badge(painter, square, if current.is_empty() { "?" } else { &current });
         let room = rect.width() - 74.0;
         let (name, _) = elide(ui, &label, &theme::bold(14.0), room);
         painter.text(egui::pos2(rect.left() + 44.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, name, theme::bold(14.0), theme::TEXT());
-        let under = if category.is_empty() { "Choisir un projet".to_owned() } else { category };
+        let under = if category.is_empty() { "Choisir un projet".to_owned() } else if self.is_roblox(&current) { "Jeu Roblox".to_owned() } else { category };
         painter.text(egui::pos2(rect.left() + 44.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, under, egui::FontId::proportional(11.5), theme::WEAK());
         painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, "▾", egui::FontId::proportional(13.0), theme::WEAK());
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -306,10 +308,10 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button("Tous mes projets…").clicked() {
+            if push(ui, "Tous mes projets…").clicked() {
                 self.go(Tab::Projects, None);
             }
-            if !current.is_empty() && ui.button(format!("Discussions de {current}…")).clicked() {
+            if !current.is_empty() && push(ui, format!("Discussions de {current}…")).clicked() {
                 self.go(Tab::Projects, Some(current.clone()));
             }
         });
@@ -321,7 +323,7 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rechercher"));
         let painter = ui.painter();
         if response.hovered() {
-            painter.rect_filled(rect, 7.0, theme::IDLE());
+            painter.rect_filled(rect, theme::round(7.0), theme::IDLE());
         }
         if let Some(font) = theme::icon_font(12.0) {
             painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, font, theme::WEAK());
@@ -461,12 +463,12 @@ impl App {
             let painter = ui.painter();
             let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), chosen, theme::lasts(0.18));
             if lit > 0.0 {
-                theme::gradient_box(painter, rect, 7.0, theme::ACCENT().gamma_multiply(0.30 * lit), theme::ACCENT().gamma_multiply(0.06 * lit));
+                theme::gradient_box(painter, rect, theme::round(7.0), theme::ACCENT().gamma_multiply(0.30 * lit), theme::ACCENT().gamma_multiply(0.06 * lit));
                 let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 16.0 * lit));
                 painter.rect_filled(bar, 1.5, theme::ACCENT());
             }
             if response.hovered() && !chosen {
-                painter.rect_filled(rect, 7.0, theme::IDLE());
+                painter.rect_filled(rect, theme::round(7.0), theme::IDLE());
             }
             let ink = if chosen { theme::STRONG() } else if response.hovered() { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) };
             if let Some(font) = theme::icon_font(15.0) {
@@ -488,8 +490,7 @@ impl App {
             }
             // The local model's state, on its own line: nothing while it is off.
             if tab == Tab::Model {
-                let light = match self.state["model"]["kind"].as_str().unwrap_or("off") { "off" => None, "none" => Some(BAD), "starting" => Some(WAIT), _ => Some(OK) };
-                if let Some(light) = light {
+                if let Some(light) = self.model_light() {
                     painter.circle_filled(egui::pos2(rect.right() - 18.0, rect.center().y), 4.0, light);
                 }
             }
@@ -504,8 +505,7 @@ impl App {
     pub(super) fn column_page(&mut self, ui: &mut egui::Ui) {
         let (title, words) = match self.tab {
             Tab::Links => ("Connexions", "Roblox Studio, GitHub, Blender et tes comptes, pour le projet choisi."),
-            Tab::Model => ("Modèle local", "Le modèle qui tourne sur ta carte graphique, pour les agents locaux gratuits."),
-            _ => ("Paramètres", "Les sons, les super agents et le reste."),
+            _ => ("Modèle local", "Le modèle qui tourne sur ta carte graphique, pour les agents locaux gratuits."),
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let width = ui.available_width().min(620.0);
@@ -518,12 +518,7 @@ impl App {
                     ui.add_space(6.0);
                     match self.tab {
                         Tab::Links => self.links_tab(ui),
-                        Tab::Model => self.model_tab(ui),
-                        _ => {
-                            self.settings_tab(ui);
-                            self.agents_settings(ui);
-                            self.update_card(ui);
-                        }
+                        _ => self.model_tab(ui),
                     }
                 });
             });
@@ -713,16 +708,16 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if active {
-                    ui.add_enabled(false, egui::Button::new("Actif"));
-                } else if ui.button("Rendre actif").clicked() {
+                    push_if(ui, false, "Actif", Look::Plain);
+                } else if push(ui, "Rendre actif").clicked() {
                     self.setting("project", &name);
                     self.project_read = Instant::now() - std::time::Duration::from_secs(60);
                 }
-                if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                if push(ui, "Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
                     open_folder(&path);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Retirer").on_hover_text("Le retire de l'Ai-telier ; son dossier n'est pas touché").clicked() {
+                    if tiny(ui, "Retirer").on_hover_text("Le retire de l'Ai-telier ; son dossier n'est pas touché").clicked() {
                         let target = name.clone();
                         self.dialog = Dialog::Confirm {
                             text: format!("Retirer « {name} » de l'Ai-telier ? Son dossier n'est pas touché."),
@@ -770,12 +765,12 @@ impl App {
                         let (under, _) = elide(ui, &under, &egui::FontId::proportional(12.0), rect.width());
                         ui.painter().text(rect.left_top() + vec2(0.0, 29.0), egui::Align2::LEFT_TOP, under, egui::FontId::proportional(12.0), theme::WEAK());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                            if push(ui, "Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
                                 open_folder(&path);
                             }
                             if active {
-                                ui.add_enabled(false, egui::Button::new("Actif"));
-                            } else if ui.button("Rendre actif").clicked() {
+                                push_if(ui, false, "Actif", Look::Plain);
+                            } else if push(ui, "Rendre actif").clicked() {
                                 self.setting("project", name);
                             }
                             if icon_button(ui, Some(icon::TASK), "Nouvelle tâche ici", Look::Main, None).clicked() {
@@ -794,7 +789,9 @@ impl App {
                         fact(ui, &match models.len() { 0 => "aucun modèle".to_owned(), 1 => "1 modèle 3D".to_owned(), n => format!("{n} modèles 3D") });
                     });
                     ui.add_space(14.0);
-                    let game = category == "Jeux" || view["roblox"] == true;
+                    self.project_panels(ui, name, &path, project["roblox"] == true);
+                    ui.add_space(6.0);
+                    let game = category == "Jeux" || project["roblox"] == true;
                     let shown = self.insight_tabs(ui, game);
                     if shown != insight::Shown::Discussions {
                         self.insight_body(ui, name, &path, shown);
@@ -1090,11 +1087,11 @@ impl App {
                 self.go(Tab::Work, None);
             }
             ui.horizontal(|ui| {
-                if ui.button("Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
+                if push(ui, "Dossier").on_hover_text("Ouvre son dossier dans l'Explorateur").clicked() {
                     open_folder(model["folder"].as_str().unwrap_or(""));
                 }
                 if let Some(fbx) = model["fbx"].as_str()
-                    && ui.button("Copier le chemin du FBX").on_hover_text("Pour l'importer dans Roblox Studio : Importer 3D, puis coller le chemin").clicked() {
+                    && push(ui, "Copier le chemin du FBX").on_hover_text("Pour l'importer dans Roblox Studio : Importer 3D, puis coller le chemin").clicked() {
                     ui.ctx().copy_text(fbx.to_owned());
                 }
             });

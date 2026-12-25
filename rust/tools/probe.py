@@ -9,6 +9,8 @@ TH     dark or light      ACC  accent colour     LAY  roulette or grid     MO  o
 FI     usual, glass or performance                MED  free or bar           OV  on or off
 SIDE   open or closed    LONG  the first conversation is long
 SEC    seconds before the picture (at least 10: the conversations take a moment)
+ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
+sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """
@@ -22,7 +24,7 @@ target = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or pathlib.Path(__file_
 fake = str(target/'examples/fake_cli.exe')
 out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
 (top/'app').mkdir()
-(top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':{'path':str(repo),'test':None}},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
+(top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':dict({'path':str(repo),'test':None},**({'serve':['rojo','serve']} if os.environ.get('GAME','1')=='1' else {}))},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
   'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {})}}))
 log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
 N=time.time(); D=86400
