@@ -5,7 +5,8 @@ Claude Code). Mis à jour le 2026-12-20.
 
 ## À lire en premier (nouvelle discussion)
 
-**Où on en est.** Tout ce qui est fini est dans `main`, et rien n'est en cours.
+**Où on en est.** Tout ce qui est fini est dans `main`. **Prochaine chose à
+faire : l'accueil et la page Projet** (section « À faire, demandé par le joueur »).
 Derniers ajouts : vue Équipe, super agents qui lancent leurs sub agents, trois
 points jaunes et cartouche qui s'avance pour répondre (les trois dernières
 sections de ce fichier). À faire ensuite, quand le joueur le demande : Codex.
@@ -499,6 +500,22 @@ Paramètres.
   en français clair pour le joueur. Les tâches et le chef écrivent normalement.
 
 ## À faire, demandé par le joueur (pas encore commencé)
+
+**Accueil et page Projet, choisis sur maquette le 2026-12-25, à faire à la reprise.**
+Maquette : `docs/maquettes/accueil-projet.html`, à suivre à la lettre. Le joueur a
+gardé **seulement ces deux écrans** ; la Grille, Apparence et les tailles de texte
+communes, montrées en même temps, ne sont pas retenues. **Ne pas toucher au menu de
+gauche** : seule la partie droite change.
+1. *Accueil* : sous les quatre boutons, « En cours » et son nombre. La session qui
+   attend une réponse passe en premier, en orange, sur toute la largeur, avec sa
+   question et « Répondre ». Les autres : cartes sur deux colonnes (logo, titre,
+   étape et durée, « 5 sur 7 », trait d'avancement). Puis « En pause » : un seul
+   panneau, une ligne fine par session, « Reprendre » à droite.
+2. *Projet* : retour, icône, nom et détails sur une ligne, « Dossier » et « Nouvelle
+   tâche ici » à droite. Jeu Roblox et serveur Rojo sur une seule ligne. Onglets en
+   simple texte, celui choisi rempli. Discussions en deux panneaux, « En cours » et
+   « En pause » ; valider, renommer et supprimer n'apparaissent qu'au survol ;
+   « Archives » en petite ligne dessous.
 
 1. **Ajouter Codex** (l'IA de code d'OpenAI), noté le 2026-12-17 : un
    troisième programme à côté de Claude Code et d'Antigravity. À prévoir :
