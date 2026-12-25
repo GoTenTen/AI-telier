@@ -1106,7 +1106,7 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
                 (words.join("\n"), theme::TEXT(), true, true)
             }
             Item::Pictures(pictures) => (if pictures.len() > 1 { format!("{} images", pictures.len()) } else { "Image".to_owned() }, theme::WEAK(), true, true),
-            Item::Said(text) => (text.replace("**", "").replace('`', ""), theme::TEXT(), false, true),
+            Item::Said(text) => (super::written::bare(text), theme::TEXT(), false, true),
             Item::Tools(tools) => (tools.summary(), theme::WEAK(), false, false),
             Item::Note(text) => (text.clone(), theme::WEAK(), false, false),
         };

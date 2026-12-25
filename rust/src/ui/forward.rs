@@ -122,7 +122,7 @@ impl App {
                     ui.weak(if terminal.alive() { "Rien à te dire pour l'instant." } else { "Session fermée." });
                 } else {
                     egui::ScrollArea::vertical().id_salt("team-forward-words").max_height((whole.height() - 250.0).max(90.0)).auto_shrink([false, true]).show(ui, |ui| {
-                        markdown(ui, &words, theme::TEXT());
+                        markdown(ui, &words, theme::TEXT(), &terminal.spec.folder);
                     });
                 }
                 ui.add_space(12.0);

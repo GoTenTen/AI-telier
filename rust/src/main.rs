@@ -90,16 +90,19 @@ fn main() -> eframe::Result {
     atelier.port.store(server.port, std::sync::atomic::Ordering::SeqCst);
     atelier.start_monitor();
     let mut viewport = egui::ViewportBuilder::default().with_title("Ai-telier").with_inner_size([1400.0, 860.0]).with_min_inner_size(atelier::ui::SMALLEST);
-    // Where the player left it last time.
+    let mut maximized = false;
+    // Where the player left it last time. Maximized, it becomes so under a veil: see `system::veil`.
     if probe.is_none() && let Some(place) = atelier.config()["settings"]["window"].as_str().and_then(atelier::ui::saved_window) {
-        viewport = viewport.with_position(place.position).with_inner_size(place.size).with_maximized(place.maximized);
+        viewport = viewport.with_position(place.position).with_inner_size(place.size);
+        maximized = place.maximized;
     }
     if probe.is_some() {
         // Tested while the player works on this PC: nothing on the screen or the taskbar.
         viewport = viewport.with_position([-6000.0, 100.0]).with_taskbar(false).with_active(false);
         // Only on a desktop apart (tools/window_check.py): it would cover the player's screen.
         if std::env::var_os("ATELIER_PROBE_MAXIMIZED").is_some() {
-            viewport = viewport.with_position([60.0, 60.0]).with_maximized(true);
+            viewport = viewport.with_position([60.0, 60.0]);
+            maximized = true;
         }
     }
     let options = eframe::NativeOptions {
@@ -115,6 +118,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation| {
             system::keep_taskbar_reachable();
+            if maximized {
+                system::veil(true);
+            }
             atelier::theme::apply(&creation.egui_ctx);
             let (ctx, me) = (creation.egui_ctx.clone(), Arc::downgrade(&atelier));
             // News from the sessions comes in bursts: one frame for the lot, a little later.
@@ -123,7 +129,7 @@ fn main() -> eframe::Result {
                     ctx.request_repaint_after(me.wake_delay());
                 }
             }));
-            Ok(Box::new(App::new(atelier, probe).with_opening()))
+            Ok(Box::new(App::new(atelier, probe).opens_maximized(maximized).with_opening()))
         }),
     )
 }

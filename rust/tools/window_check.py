@@ -7,6 +7,7 @@ Takes the environment of probe.py, and RESTORE=s to restore the window s seconds
 import ctypes, os, pathlib, sys, time
 from ctypes import wintypes as w
 user, kernel = ctypes.WinDLL('user32', use_last_error=True), ctypes.WinDLL('kernel32', use_last_error=True)
+dwm = ctypes.WinDLL('dwmapi')
 user.CreateDesktopW.restype = w.HANDLE
 user.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID]
 user.GetPropW.restype = w.HANDLE
@@ -40,18 +41,20 @@ def look(window, _):
         user.GetWindowRect(window, ctypes.byref(outer)); user.GetClientRect(window, ctypes.byref(inner)); user.ClientToScreen(window, ctypes.byref(corner))
         seen = dict(maximized=bool(user.IsZoomed(window)), window=(outer.left, outer.top, outer.right, outer.bottom),
                     drawn=(corner.x, corner.y, corner.x + inner.right, corner.y + inner.bottom))
+        cloaked = w.DWORD(); dwm.DwmGetWindowAttribute(w.HWND(window), 14, ctypes.byref(cloaked), 4)
+        seen['veiled'] = bool(cloaked.value & 1)
         handle = window
         seen['not_a_game'] = bool(user.GetPropW(w.HWND(window), 'NonRudeHWND'))
         seen['title_bar'] = seen['drawn'][1] - max(seen['window'][1], 0) > 4
     return True
 until = time.time() + 60
 last = first = None
-while kernel.WaitForSingleObject(w.HANDLE(process.process), 300) and time.time() < until:
+while kernel.WaitForSingleObject(w.HANDLE(process.process), 3) and time.time() < until:
     user.EnumDesktopWindows(w.HANDLE(desktop), look, 0)
     if seen != last:
         last = seen
         first = first or time.time()
-        print(seen, flush=True)
+        print(f'{time.time() - first:.3f}', seen, flush=True)
     if restore and first and time.time() - first > restore:
         restore = 0
         print('restored', flush=True)

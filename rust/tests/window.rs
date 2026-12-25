@@ -4696,6 +4696,46 @@ fn the_text_grows_as_far_as_the_window_allows() {
     world.atelier.shutdown();
 }
 
+/// A table and links in an answer: drawn as such, found by their words, and opened in the browser.
+#[test]
+fn a_chat_shows_tables_and_links() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let terminal = atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+    turned(&mut window);
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let wide = "une colonne vraiment longue ".repeat(4);
+    let text = format!("Les armes :\n\n| Arme | Dégâts |\n|---|---|\n| Arc | 55 |\n| Fusil | 7 |\n\n{}\n{}\n{}\n\nVoir la [doc](https://exemple.fr/doc) et [Armes.luau](src/Armes.luau:42).",
+                       format!("| {wide} ").repeat(9) + "|", "|---".repeat(9) + "|", "| x ".repeat(9) + "|");
+    fs::write(folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap())),
+              format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}))).unwrap();
+    wait_for(&mut window, "the answer", |w| w.query_by_label("Les armes :").is_some());
+    frames(&mut window);
+    let place = |w: &Harness<'_, App>, label: &str| w.get_by_label(label).rect();
+    let (arc, fusil, hurt, less, head) = (place(&window, "Arc"), place(&window, "Fusil"), place(&window, "55"), place(&window, "7"), place(&window, "Dégâts"));
+    assert!(arc.bottom() < fusil.top() && (arc.left() - fusil.left()).abs() < 1.0, "one under the other: {arc:?} {fusil:?}");
+    assert!((hurt.right() - less.right()).abs() < 1.5 && (hurt.right() - head.right()).abs() < 1.5, "numbers on the right: {hurt:?} {less:?} {head:?}");
+    let copy = window.get_all_by_label("Copier la réponse").last().unwrap().rect();
+    assert!(copy.right() < 1400.0, "a wide table does not push the bubble out of the window: {copy:?}");
+    assert!(window.query_by_label("Armes.luau · ligne 42").is_some() && window.query_by_label_contains("](").is_none());
+    window.get_by_label("doc").click();
+    let mut opened = None;
+    for _ in 0..4 {
+        window.step();
+        opened = opened.or(window.output().platform_output.commands.iter().find_map(|c| match c { egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()), _ => None }));
+    }
+    assert_eq!(opened.as_deref(), Some("https://exemple.fr/doc"));
+    world.atelier.shutdown();
+}
+
 /// The pointer going over the buttons opens no hint on its way, even just after one showed.
 #[test]
 fn a_passing_pointer_flashes_no_hint() {

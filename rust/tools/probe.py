@@ -7,7 +7,7 @@ KINDS  the sessions: claude:x, mission:title (super agent), subagent:title, unde
        (sub agent of the last super agent), antigravity; the first one is the chief
 TH     dark or light      ACC  accent colour     LAY  roulette or grid     MO  on or off
 FI     usual, glass or performance                MED  free or bar           OV  on or off
-SIDE   open or closed    LONG  the first conversation is long    TEXT  its size, 100 to 200
+SIDE   open or closed    LONG  the first conversation is long    TABLE  it has a table and links    TEXT  its size, 100 to 200
 SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
 sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
@@ -45,6 +45,9 @@ talks = [
  u("Vérifie que le lobby marche encore avec le vaisseau au centre.")+s(1,'Lancer les tests','Déplacer le départ','Vérifier')+a({'type':'tool_use','id':'r2','name':'Bash','input':{'command':'tools/test.sh'}})+a(t("214 tests réussis. Le point d'arrivée des joueurs tombe dans le vaisseau, je le déplace devant.")),
  u("Joue un son grave quand un joueur est à moins de 20 pas.")+s(3,'Trouver le son','Distance','Tester')+a(t("C'est fini. Le son monte doucement en approchant et s'arrête en s'éloignant.")),
 ]
+if 'TABLE' in os.environ:
+    (repo/'src').mkdir(); (repo/'src/Armes.luau').write_text('-- essai')
+    talks[0] += u('Compare les armes du labo.')+a(t("J'ai comparé les **trois armes** :\n\n| Arme | Dégâts | Cadence | État |\n|---|---|---|---|\n| Pistolet | 18 | 4,0 | Prêt |\n| Fusil | 32 | 2,5 | Prêt |\n| Arc | 55 | 0,8 | À régler, voir [Armes.luau](src/Armes.luau:42) |\n\nLe réglage est dans [Armes.luau](src/Armes.luau:42), et la règle vient de la [doc Roblox](https://create.roblox.com/docs)."))
 if 'LONG' in os.environ: talks[0] += (u('Et la suite ?')+a(t("Le **vaisseau** est posé. Chaque aile s'allume quand un joueur approche, puis le son monte doucement jusqu'au départ.\n\nJe relis les sons avant de fusionner.")))*6
 def good(log):
     for l in log.read_text(encoding='utf-8',errors='replace').splitlines():

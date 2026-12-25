@@ -19,13 +19,46 @@ pub(super) struct WindowBar {
     /// Since when the pointer is against the top edge.
     since: Option<f64>,
     shown: bool,
+    /// It opens maximized, under its veil: since when, and how many frames it has been ready.
+    veiled: Option<(Instant, u32)>,
 }
 
+/// Whatever happens, the window is seen after this long.
+const VEILED_MOST: f32 = 1.5;
+
 impl App {
+    /// The window is to be maximized before it is seen: `system::veil` is on it.
+    pub fn opens_maximized(mut self, yes: bool) -> Self {
+        self.window_bar.veiled = yes.then(|| (Instant::now(), 0));
+        self
+    }
+
+    /// Whether the window is still getting ready, unseen.
+    pub(super) fn veiled(&self) -> bool {
+        self.window_bar.veiled.is_some()
+    }
+
+    /// Maximizes the window under its veil, then lifts it.
+    fn lift_veil(&mut self, ctx: &egui::Context, maximized: bool) {
+        let framed = self.window_bar.framed;
+        let Some((since, ready)) = &mut self.window_bar.veiled else { return };
+        if *ready == 0 && !maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        // Its title bar is gone, and it was drawn at its size.
+        *ready += u32::from(maximized && framed == Some(false));
+        if *ready > 3 || since.elapsed().as_secs_f32() > VEILED_MOST {
+            self.window_bar.veiled = None;
+            crate::system::veil(false);
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn window_bar(&mut self, ctx: &egui::Context) {
         let (maximized, minimized, now, pointer, held) = ctx.input(|i| {
             (i.viewport().maximized.unwrap_or(false), i.viewport().minimized.unwrap_or(false), i.time, i.pointer.latest_pos(), i.pointer.any_down())
         });
+        self.lift_veil(ctx, maximized);
         if minimized {
             return;
         }
