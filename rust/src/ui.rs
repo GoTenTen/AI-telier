@@ -2812,6 +2812,9 @@ impl App {
             step => {
                 if step == "failed" {
                     ui.add(egui::Label::new(RichText::new(said).color(egui::Color32::from_rgb(230, 120, 100)).small()).wrap());
+                } else if step == "latest" && self.app_versions(ui).is_some_and(|(now, kept)| kept > now) {
+                    // Gone back: GitHub has nothing newer than the source, but this program is older.
+                    ui.weak("Rien de plus récent sur GitHub pour l'instant.");
                 } else if !said.is_empty() {
                     ui.label(RichText::new(said).color(OK));
                 }
@@ -2823,6 +2826,41 @@ impl App {
                     self.atelier.check_app_update();
                 }
             }
+        }
+        if !matches!(state["step"].as_str(), Some("installing" | "ready")) {
+            self.other_version(ui);
+        }
+    }
+
+    /// `Atelier::app_versions`, read from the disk once a second at most.
+    fn app_versions(&self, ui: &egui::Ui) -> Option<(f64, f64)> {
+        let (id, now) = (egui::Id::new("app-versions"), ui.input(|i| i.time));
+        if let Some((_, known)) = ui.data(|d| d.get_temp::<(f64, Option<(f64, f64)>)>(id)).filter(|(at, _)| now - at < 1.0) {
+            return known;
+        }
+        let read = self.atelier.app_versions();
+        ui.data_mut(|d| d.insert_temp(id, (now, read)));
+        read
+    }
+
+    /// The way back to the version before, or forward again once gone back.
+    fn other_version(&mut self, ui: &mut egui::Ui) {
+        let Some((now, kept)) = self.app_versions(ui) else { return };
+        let back = kept < now;
+        ui.add_space(8.0);
+        settings::under(ui, &format!("{} Tu utilises celle du {}.",
+            if back { format!("La version d'avant, du {}, est gardée.", insight::day_and_hour(kept)) } else { format!("Une version plus récente, du {}, est gardée.", insight::day_and_hour(kept)) },
+            insight::day_and_hour(now)));
+        let (label, question) = if back {
+            ("Revenir à la version d'avant", "Revenir à la version d'avant ?")
+        } else {
+            ("Reprendre la version récente", "Reprendre la version la plus récente ?")
+        };
+        if wide_with(ui, icon::HISTORY, label, Look::Plain) {
+            self.dialog = Dialog::Confirm {
+                text: format!("{question} L'Ai-telier redémarre et les sessions ouvertes seront fermées ; leur travail, tes discussions et tes réglages sont gardés."),
+                yes: Box::new(|atelier| atelier.swap_app_version().map_err(|p| p.to_string())),
+            };
         }
     }
 

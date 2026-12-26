@@ -2,7 +2,10 @@
 //! new on `main`, is built again, and the app restarts on the new program.
 //!
 //! The running program cannot be overwritten, but Windows lets it be renamed:
-//! it is moved aside before the build, and put back if the build fails.
+//! it is moved aside before the build, and put back if the build fails. Once the
+//! new one is there it stays, as the version before: the player can go back to it,
+//! from the settings or, when the app no longer opens, by the script at the top of
+//! the source (`tools/previous_version.ps1` does the same renaming).
 
 use std::path::{Path, PathBuf};
 
@@ -74,28 +77,71 @@ pub fn install(source: &Path, exe: &Path, cargo: &Path) -> Result<String, String
         }
         return Err(problem);
     }
+    if let Some(aside) = aside {
+        keep_one(exe, &aside);
+    }
     Ok("nouvelle version prête : redémarre l'Ai-telier pour l'utiliser".to_owned())
 }
 
-/// Moves the running program out of the build's way, after sweeping older ones
-/// that nothing runs any more. None when there was no program there.
+/// Moves the program out of the build's way. None when there was none there.
 fn set_aside(exe: &Path) -> Result<Option<PathBuf>, String> {
     if !exe.is_file() {
         return Ok(None);
     }
-    let folder = exe.parent().unwrap_or(Path::new("."));
-    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("Ai-telier").to_owned();
-    if let Ok(entries) = std::fs::read_dir(folder) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&format!("{stem}.old-")) && name.ends_with(".exe") {
-                let _ = std::fs::remove_file(entry.path()); // still running: kept
-            }
-        }
-    }
-    let aside = folder.join(format!("{stem}.old-{}.exe", crate::system::random_id()));
+    let aside = exe.with_file_name(format!("{}.old-{}.exe", stem(exe), crate::system::random_id()));
     std::fs::rename(exe, &aside).map_err(|e| format!("le programme n'a pas pu être mis de côté : {e}"))?;
     Ok(Some(aside))
+}
+
+fn stem(exe: &Path) -> &str {
+    exe.file_stem().and_then(|s| s.to_str()).unwrap_or("Ai-telier")
+}
+
+/// The programs set aside beside `exe`.
+fn all_aside(exe: &Path) -> Vec<PathBuf> {
+    let start = format!("{}.old-", stem(exe));
+    let Some(entries) = exe.parent().and_then(|folder| std::fs::read_dir(folder).ok()) else { return Vec::new() };
+    entries.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&start) && n.ends_with(".exe"))).map(|e| e.path()).collect()
+}
+
+/// After a build, one version before is kept: the one just set aside. But when an
+/// older one cannot be deleted, it is the one running (two updates without a
+/// restart): that one is known to work, and the one between never ran.
+fn keep_one(exe: &Path, aside: &Path) {
+    let older: Vec<PathBuf> = all_aside(exe).into_iter().filter(|p| p != aside).collect();
+    let deleted = older.iter().filter(|p| std::fs::remove_file(p).is_ok()).count();
+    if deleted < older.len() {
+        let _ = std::fs::remove_file(aside);
+    }
+}
+
+fn built_at(exe: &Path) -> Option<f64> {
+    let at = std::fs::metadata(exe).ok()?.modified().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
+}
+
+/// The version before, if one is kept.
+fn previous(exe: &Path) -> Option<PathBuf> {
+    all_aside(exe).into_iter().filter_map(|p| Some((built_at(&p)?, p))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+}
+
+/// When the program in place and the one kept aside were built, in seconds since 1970.
+pub fn versions(exe: &Path) -> Option<(f64, f64)> {
+    Some((built_at(exe)?, built_at(&previous(exe)?)?))
+}
+
+/// The program in place and the one kept aside change places: done twice, it
+/// changes nothing. The source is not touched.
+pub fn swap(exe: &Path) -> Result<(), String> {
+    let previous = previous(exe).ok_or("aucune version d'avant n'est gardée sur ce PC")?;
+    let aside = set_aside(exe)?;
+    if let Err(error) = std::fs::rename(&previous, exe) {
+        if let Some(aside) = aside {
+            let _ = std::fs::rename(aside, exe);
+        }
+        return Err(format!("la version d'avant n'a pas pu être remise : {error}"));
+    }
+    Ok(())
 }
 
 fn last_lines(text: &str, count: usize) -> String {
@@ -171,6 +217,11 @@ mod tests {
             fs::read_to_string(&self.exe).unwrap().trim().to_owned()
         }
 
+        /// What the version before holds.
+        fn kept(&self) -> String {
+            fs::read_to_string(previous(&self.exe).unwrap()).unwrap().trim().to_owned()
+        }
+
         fn set_aside(&self) -> Vec<String> {
             fs::read_dir(self.exe.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".old-")).collect()
         }
@@ -216,6 +267,95 @@ mod tests {
         install(&place.source, &place.exe, &place.cargo(Some("newer program"))).unwrap();
         assert_eq!(place.program(), "newer program");
         assert_eq!(place.set_aside().len(), 1, "never more than one kept: {:?}", place.set_aside());
+        assert_eq!(place.kept(), "new program", "the one just before");
+    }
+
+    #[test]
+    fn going_back_and_forth_changes_the_programs_not_the_source() {
+        let place = Place::new("back");
+        assert_eq!(versions(&place.exe), None, "nothing kept yet");
+        assert!(swap(&place.exe).unwrap_err().contains("aucune version d'avant"));
+        assert_eq!(place.program(), "old program", "still there");
+
+        place.news("Break it");
+        check(&place.source).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        install(&place.source, &place.exe, &place.cargo(Some("broken program"))).unwrap();
+        let (now, before) = versions(&place.exe).unwrap();
+        assert!(before < now, "{before} {now}");
+        swap(&place.exe).unwrap();
+        assert_eq!((place.program().as_str(), place.kept().as_str()), ("old program", "broken program"));
+        assert_eq!(versions(&place.exe), Some((before, now)), "each keeps its date");
+        assert!(place.source.join("Break_it.txt").is_file(), "the source stays where it is");
+        swap(&place.exe).unwrap();
+        assert_eq!((place.program().as_str(), place.kept().as_str()), ("broken program", "old program"));
+
+        // Gone back, then the repair arrives: what is kept is the one that worked.
+        swap(&place.exe).unwrap();
+        place.news("Repair it");
+        install(&place.source, &place.exe, &place.cargo(Some("repaired program"))).unwrap();
+        assert_eq!((place.program().as_str(), place.kept().as_str()), ("repaired program", "old program"));
+        assert_eq!(place.set_aside().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_build_keeps_the_version_before() {
+        let place = Place::new("keeps");
+        place.news("One");
+        install(&place.source, &place.exe, &place.cargo(Some("new program"))).unwrap();
+        place.news("Two");
+        install(&place.source, &place.exe, &place.cargo(None)).unwrap_err();
+        assert_eq!((place.program().as_str(), place.kept().as_str()), ("new program", "old program"));
+        assert_eq!(place.set_aside().len(), 1);
+    }
+
+    /// With a program that really runs, which Windows lets be renamed but not deleted.
+    #[test]
+    fn two_updates_without_a_restart_keep_the_version_in_use() {
+        let place = Place::new("twice");
+        let ping = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32").join("PING.EXE");
+        fs::copy(&ping, &place.exe).unwrap();
+        let mut running = quiet(&place.exe).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        place.news("One");
+        let first = install(&place.source, &place.exe, &place.cargo(Some("never opened")));
+        place.news("Two");
+        let second = install(&place.source, &place.exe, &place.cargo(Some("newest")));
+        let (program, aside) = (place.program(), place.set_aside());
+        let back = swap(&place.exe);
+        let alive = running.try_wait().unwrap().is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(first.is_ok() && second.is_ok() && back.is_ok(), "{first:?} {second:?} {back:?}");
+        assert!(alive, "it ran all along");
+        assert_eq!(program, "newest");
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(fs::read(&place.exe).unwrap() == fs::read(&ping).unwrap(), "the one in use came back, not the one never opened");
+        assert_eq!(place.kept(), "newest");
+    }
+
+    /// The way back when the app no longer opens.
+    #[test]
+    fn the_script_goes_back_without_the_app() {
+        let place = Place::new("script");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools").join("previous_version.ps1");
+        let run = || {
+            let done = quiet(Path::new("powershell")).args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script)
+                .arg("-Folder").arg(place.exe.parent().unwrap()).arg("-NoOpen").output().unwrap();
+            (done.status.success(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+        };
+        let (done, said) = run();
+        assert!(!done && place.program() == "old program", "nothing to go back to: {said}");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        install(&place.source, &place.exe, &place.cargo(Some("broken program"))).unwrap();
+        let (done, said) = run();
+        assert!(done, "{said}");
+        assert_eq!((place.program().as_str(), place.kept().as_str()), ("old program", "broken program"));
+        assert_eq!(place.set_aside().len(), 1);
+        // The program itself gone: the one kept takes its place.
+        fs::remove_file(&place.exe).unwrap();
+        let (done, said) = run();
+        assert!(done, "{said}");
+        assert_eq!(place.program(), "broken program");
     }
 
     #[test]

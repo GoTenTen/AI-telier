@@ -242,6 +242,16 @@ et remis si la compilation échoue. « Redémarrer » lance le nouvel exe avec
 Refuse si la source n'est pas sur `main`, a des fichiers modifiés ou des
 commits pas encore sur GitHub. Le cargo vient de la config (`"cargo"`), sinon
 de `~/.cargo/bin`, sinon du PATH.
+
+**Version d'avant** (branche `claude/previous-version`). Une mise à jour réussie
+garde l'exe d'avant à côté du nouveau (`Ai-telier.old-*.exe`, un seul ; si deux
+mises à jour se suivent sans redémarrer, c'est celui qui tourne qui reste).
+Paramètres → Mises à jour → « Revenir à la version d'avant » échange les deux
+(`update::swap`) et redémarre ; refaire l'échange annule. Si l'app ne s'ouvre
+plus : `Revenir a la version d'avant.cmd` à la racine, qui lance
+`rust/tools/previous_version.ps1` (mêmes renommages, sans l'app ; demande avant de
+fermer un Ai-telier ouvert). La source, elle, ne recule pas : la prochaine mise à
+jour repart du dernier `main`. Un `cargo build --release` à la main ne garde rien.
 **Mode esthétique** (branche `claude/aesthetic-mode`, éteint par défaut,
 case dans Paramètres > Apparence). Une session Claude se montre comme un
 chat ; le terminal tourne derrière (« Voir le terminal »). La conversation
