@@ -252,6 +252,10 @@ L'Ai-telier écoute sur le port 7879 de ton PC (seulement en local).
 
 Le plus simple : **Paramètres → Mises à jour → Mettre à jour**, puis **Redémarrer**.
 
+**Si la nouvelle version ne va pas** : au même endroit, **Revenir à la version d'avant**. L'app
+garde toujours celle d'avant. Si l'Ai-telier ne s'ouvre même plus, double-clique
+`Revenir a la version d'avant.cmd`, dans `C:\Dev\Atelier-rust`. Recommencer remet l'autre.
+
 À la main : **ferme l'Ai-telier d'abord**, sinon Windows refuse de remplacer le fichier
 (« Accès refusé »). Puis :
 
@@ -271,6 +275,7 @@ Le raccourci pointe toujours vers le bon fichier : rien d'autre à faire.
 | `link.exe not found` ou `rc.exe` introuvable pendant `cargo build` | Étape 2a : il manque **Développement Desktop en C++** dans les Build Tools. |
 | `Accès refusé (os error 5)` pendant `cargo build` | L'Ai-telier est ouvert : ferme-le (bouton **Arrêter**) et relance. |
 | `cargo` ou `git` « n'est pas reconnu » | Ferme et rouvre PowerShell après l'installation. Sinon, redémarre le PC. |
+| L'Ai-telier ne s'ouvre plus après une mise à jour | Double-clique `Revenir a la version d'avant.cmd` dans `C:\Dev\Atelier-rust`. |
 | Le micro reste barré | Il faut une carte NVIDIA avec 1,5 Go libres, et l'étape 8. Passe la souris sur le micro : il dit pourquoi. |
 | « Antigravity n'est pas installé » | Étape 7, puis rouvre l'Ai-telier. |
 | Une IA ne démarre pas | Vérifie son chemin dans `C:\Users\<toi>\.atelier\app\config.json`. |

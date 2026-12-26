@@ -343,6 +343,12 @@ impl Insights {
 const MONTHS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 
+/// "26 décembre à 12:32", on the player's clock.
+pub(super) fn day_and_hour(at: f64) -> String {
+    let Some([_, month, day, hour, minute]) = crate::system::local_time(at) else { return "?".to_owned() };
+    format!("{day} {} à {hour}:{minute:02}", MONTHS[usize::from(month).clamp(1, 12) - 1])
+}
+
 /// "Aujourd'hui", "Hier", "samedi 14 novembre", with the year when it is not this one.
 pub(super) fn day_title(time: f64, offset: f64) -> String {
     let now = crate::system::now();

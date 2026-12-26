@@ -103,7 +103,8 @@ impl World {
             helper: Some(Arc::new(|_: &str| Ok(String::new()))),
             rojo_answers: Arc::new(move || { std::thread::sleep(slow); false }),
             studio_open: { let studio = studio.clone(); Arc::new(move || { std::thread::sleep(slow); studio.load(std::sync::atomic::Ordering::SeqCst) }) },
-            exe: PathBuf::from(r"C:\fake\atelier.exe"),
+            // Not there, unless a test builds it.
+            exe: top.join("built/rust/target/release/Ai-telier.exe"),
             mission_settings: None,
             sound: Arc::new(|_, _| {}),
             clipboard: Arc::new(atelier::view::Copied::default),
@@ -4774,6 +4775,52 @@ fn the_update_keeps_to_its_panel() {
     frames(&mut window);
     let (says, beside) = (window.get_by_label_contains("Téléchargement et compilation").rect(), window.get_by_label("Mettre à jour Claude Code").rect());
     assert!(says.right() < beside.left() || beside.top() > says.bottom(), "{says:?} {beside:?}");
+    world.atelier.shutdown();
+}
+
+/// The version before is offered with its date; when it does not start, everything is put back.
+#[test]
+fn the_version_before_can_be_put_back() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let source = world.top.join("built");
+    let folder = source.join("rust/target/release");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(source.join(".git")).unwrap();
+    fs::write(source.join("rust/Cargo.toml"), "").unwrap();
+    let mut window = world.window();
+    fs::write(folder.join("Ai-telier.exe"), "now").unwrap();
+    settings(&mut window, "Mises à jour");
+    assert!(window.query_by_label("Revenir à la version d'avant").is_none(), "nothing kept, nothing offered");
+
+    let dated = |name: &str, text: &str, days: u64| {
+        fs::write(folder.join(name), text).unwrap();
+        let at = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+        fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(at).unwrap();
+    };
+    dated("Ai-telier.old-1.exe", "before", 3);
+    wait_for(&mut window, "the way back", |w| w.query_by_label("Revenir à la version d'avant").is_some());
+    *world.atelier.app_update.lock().unwrap() = json!({"step": "ready", "said": "", "commits": []});
+    frames(&mut window);
+    assert!(window.query_by_label("Revenir à la version d'avant").is_none(), "not while an update waits");
+    assert!(world.atelier.swap_app_version().is_err());
+    *world.atelier.app_update.lock().unwrap() = json!({"step": "latest", "said": "L'Ai-telier est à jour.", "commits": []});
+    frames(&mut window);
+
+    // These are no programs: starting the one put back fails, and it is undone.
+    assert!(world.atelier.swap_app_version().unwrap_err().to_string().contains("n'a pas démarré"));
+    assert_eq!(fs::read_to_string(folder.join("Ai-telier.exe")).unwrap(), "now");
+    assert!(!world.atelier.quitting.load(std::sync::atomic::Ordering::SeqCst));
+    click(&mut window, "Revenir à la version d'avant");
+    frames(&mut window);
+    assert!(window.query_by_label_contains("Revenir à la version d'avant ?").is_some(), "asked first");
+
+    // Gone back already: the newer one is offered, and nothing says this one is up to date.
+    dated("Ai-telier.exe", "now", 9);
+    let mut window = world.window();
+    settings(&mut window, "Mises à jour");
+    assert!(window.query_by_label("Reprendre la version récente").is_some());
+    assert!(window.query_by_label("L'Ai-telier est à jour.").is_none());
     world.atelier.shutdown();
 }
 

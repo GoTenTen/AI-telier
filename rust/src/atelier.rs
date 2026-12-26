@@ -560,7 +560,6 @@ pub struct Atelier {
     /// The last `agy update`: {"running", "ok", "said", "at"}.
     agy_update: Mutex<Value>,
     claude_update: Mutex<Value>,
-    /// The app's own update, from GitHub: see `update::state`.
     /// How the app's own update goes, as `update::state` says it.
     pub app_update: Mutex<Value>,
     /// Each project's GitHub as last read, and when: {project: (at, reading)}.
@@ -1371,6 +1370,22 @@ impl Atelier {
             *me.app_update.lock().unwrap() = done;
             me.wake();
         });
+    }
+
+    /// When this version and the one kept aside were built. None when none is kept.
+    pub fn app_versions(&self) -> Option<(f64, f64)> {
+        self.app_source().and_then(|_| crate::update::versions(&self.exe))
+    }
+
+    /// Puts the version kept aside back in place, and starts it. Said and undone if it does not start.
+    pub fn swap_app_version(&self) -> Answer<()> {
+        if matches!(self.app_update.lock().unwrap()["step"].as_str(), Some("installing" | "ready")) {
+            return Err("une mise à jour est en cours : attends qu'elle soit finie".into());
+        }
+        crate::update::swap(&self.exe)?;
+        self.restart_app().inspect_err(|_| {
+            let _ = crate::update::swap(&self.exe);
+        })
     }
 
     /// Starts the new program, which waits for this one to be gone. The caller then closes the window.
