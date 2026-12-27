@@ -214,6 +214,18 @@ impl Chat {
         self.focus_draft = true;
     }
 
+    /// Tab or the right arrow in an empty line writes what Claude Code predicts there, without sending it.
+    fn complete(&mut self, ui: &egui::Ui, suggestion: &str) {
+        if !self.field.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
+            return;
+        }
+        let none = egui::Modifiers::NONE;
+        if ui.input_mut(|i| i.modifiers.is_none() && (i.consume_key(none, egui::Key::Tab) || i.consume_key(none, egui::Key::ArrowRight))) {
+            self.draft = suggestion.to_owned();
+            self.focus_draft = true;
+        }
+    }
+
     /// How many messages are still sliding in.
     pub(super) fn arriving(&self) -> usize {
         self.arrived.len()
@@ -599,8 +611,15 @@ impl App {
             }
         }
         chat.recall(ui);
+        let suggestion = if chat.draft.is_empty() && chat.pictures.is_empty() { terminal.suggestion() } else { None };
+        if let Some(suggestion) = &suggestion {
+            chat.complete(ui, suggestion);
+        }
+        let hint = suggestion.as_ref().map_or_else(|| hint.to_owned(), |words| format!("{words}   (Tab : compléter)"));
         let mut field = egui::TextEdit::multiline(&mut chat.draft)
             .hint_text(hint)
+            // Tab completes, instead of leaving the line.
+            .lock_focus(suggestion.is_some())
             .desired_rows(1)
             .desired_width(room)
             .id_salt(("draft", &terminal.id));
@@ -608,6 +627,9 @@ impl App {
         let written = ui.add(field);
         chat.field = Some(written.id);
         written.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Message à {}", who(terminal))));
+        if let Some(words) = &suggestion && chat.draft.is_empty() {
+            written.ctx.accesskit_node_builder(written.id, |node| node.set_placeholder(words.as_str()));
+        }
         if std::mem::take(&mut chat.focus_draft) {
             // What was just dictated: the keyboard goes after it.
             written.request_focus();

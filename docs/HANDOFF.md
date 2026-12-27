@@ -886,3 +886,17 @@ de 5 heures (pourcentages, tokens depuis le 0 %), et une estimation des tokens p
 - Claude Code 2.1.358 écrit `· 2h 53m of 5h` avant `resets` : `parse_usage` lit les deux formes.
 - Dans Git Bash, `claude -p /usage` devient un chemin Windows et part comme une vraie
   question : mettre `MSYS_NO_PATHCONV=1` devant.
+
+## La prédiction de Claude Code dans le chat (2026-12-27)
+
+Demandé par le joueur : en mode esthétique, voir la prédiction grise du terminal.
+
+- Lue sur l'écran du terminal derrière (`Terminal::suggestion`, `find_suggestion`) : le texte pâle
+  de sa ligne vide. Rien n'est demandé en plus à Claude. Écartés : `Try "…"` et ses astuces
+  (`NOT_PREDICTED`), à compléter si une nouvelle version en montre d'autres.
+- Affichée par `draft_field`, donc en grille, dans la barre de la roulette et sur la fiche de
+  l'Équipe. Tab ou → l'écrit dans la ligne (`Chat::complete`), sans l'envoyer.
+- Claude Code choisit quand il prédit : rien après la première réponse lors de l'essai. Claude
+  seulement, pas Antigravity.
+- En photo : `FAKE_CLI_SUGGESTS="mots"` avec `tools/probe.py`. En vrai :
+  `cargo test --test real what_the_real_claude_predicts -- --ignored`.

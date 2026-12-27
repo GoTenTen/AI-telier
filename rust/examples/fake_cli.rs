@@ -102,7 +102,11 @@ fn main() {
         let rule = "─".repeat(50);
         print!("\x1b[2J\x1b[Hfake-cli-ready ? for shortcuts\n{said}\n");
         if with_box {
-            print!("{rule}\n❯ \n{rule}\nstatus line\n");
+            // The next message it predicts, as Claude Code draws it: the cursor on its first letter, the rest dim.
+            let predicted = said.split_once("suggest:").map(|(_, words)| words.to_owned()).or_else(|| std::env::var("FAKE_CLI_SUGGESTS").ok()).unwrap_or_default();
+            let mut letters = predicted.chars();
+            let first = letters.next().map(|c| format!("\x1b[7m{c}\x1b[27m")).unwrap_or_default();
+            print!("{rule}\n❯ {first}\x1b[2m{}\x1b[0m\n{rule}\nstatus line\n", letters.as_str());
         } else {
             print!("{rule}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
         }
