@@ -31,6 +31,7 @@ mod roulette;
 mod settings;
 mod sign;
 mod team;
+mod usage;
 mod window_bar;
 mod written;
 use pages::Library;
@@ -417,6 +418,8 @@ enum Tab {
     Links,
     Model,
     Settings,
+    /// The plans, opened from the foot of the menu.
+    Usage,
 }
 
 /// The four ways to start, on the home page.
@@ -525,6 +528,7 @@ pub struct App {
     history: Vec<(Tab, Option<String>)>,
     page_since: Instant,
     library: Library,
+    usage: usage::UsagePage,
     /// The tab shown in a project's page and what its tabs read.
     insights: insight::Insights,
     logins_read_at: Option<Instant>,
@@ -730,20 +734,6 @@ fn bar(ui: &mut egui::Ui, share: f32, colour: Color32) {
     ui.painter().rect_filled(filled, 2.0, colour);
 }
 
-/// The head of one group of figures (a plan, Antigravity, this PC): bold and in
-/// the theme's colour, to find each group at a glance.
-/// Who a group of figures belongs to: its logo and its name, and a few quiet words.
-fn meter_title(ui: &mut egui::Ui, kind: &str, title: &str, words: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
-        roulette::logo(ui.painter(), rect.center(), 13.0, kind);
-        ui.label(RichText::new(title).font(theme::bold(13.0)).color(theme::TEXT()));
-        if !words.is_empty() {
-            ui.label(RichText::new(words).size(11.0).color(theme::WEAK()));
-        }
-    });
-}
-
 /// One block of the side bar: what goes together, in a dark box of its own.
 fn block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let framed = theme::finish() == Finish::Usual;
@@ -840,15 +830,6 @@ fn block_rule(ui: &mut egui::Ui) {
     ui.painter().hline(rect.x_range().shrink(6.0), rect.center().y, egui::Stroke::new(1.0, theme::EDGE()));
 }
 
-/// A group of figures, at the foot of the side bar.
-fn meter_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    block_rule(ui);
-    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-}
-
 /// When the five-hour limit starts again, from what /usage gave ("31 oct. 22:30"):
 /// "Repart à 22:30" today, "Repart demain à 1:30" past midnight; nothing
 /// without a time.
@@ -888,21 +869,13 @@ fn utc_week_reset(resets: &str, today: u32) -> Option<String> {
     Some(if day == today { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") })
 }
 
-/// One figure: its name, when it starts again and its percentage on one line, a bar
-/// under them. The bar turns when it gets short.
-fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Option<Color32>, again: Option<String>, hover: &str) {
-    let colour = colour.unwrap_or(if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else { OK });
+/// One figure: its name and its percentage on one line, a bar under them.
+fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Color32, hover: &str) {
     let response = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(name).size(12.0).color(theme::TEXT()));
-            if let Some(again) = again {
-                ui.label(RichText::new(again).size(11.0).color(theme::WEAK()));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ink = if percent >= 70.0 { colour } else { theme::TEXT() };
-                ui.label(RichText::new(format!("{percent} %")).font(theme::bold(12.0)).color(ink));
-            });
+            ui.label(RichText::new(name).size(13.0).color(theme::TEXT()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{percent} %")).font(theme::bold(13.0)).color(theme::TEXT())));
         });
         let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
         ui.painter().rect_filled(track, 2.5, theme::HOVER());
@@ -1518,6 +1491,7 @@ impl App {
             Some("connections") => Tab::Links,
             Some("model") => Tab::Model,
             Some("settings") => Tab::Settings,
+            Some("usage") => Tab::Usage,
             _ => Tab::Work,
         };
         // A probe can open things, to see them without clicking.
@@ -1580,7 +1554,7 @@ impl App {
         };
         Self { atelier, state, opening: None, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
-               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights,
+               project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights, usage: usage::UsagePage::starting(),
                project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
@@ -1654,19 +1628,19 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        // As tall as it will be, known before it is drawn: it slides without shaking.
-        let id = egui::Id::new("consumption");
-        let rest: Option<f32> = ui.data(|d| d.get_temp(id.with("rest")));
+        // As tall as it will be, known before it is drawn.
+        let id = egui::Id::new("side-footer-rest");
+        let rest: Option<f32> = ui.data(|d| d.get_temp(id));
         let mut panel = egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show_separator_line(false);
         if let Some(rest) = rest {
-            panel = panel.exact_size(rest + slid(ui.ctx(), id, self.consumption_open(ui.ctx())).1);
+            panel = panel.exact_size(rest);
         }
         panel.show(ui, |ui| {
             let top = ui.cursor().top();
             self.footer(ui);
-            let tall = ui.cursor().top() - top - slid(ui.ctx(), id, self.consumption_open(ui.ctx())).1;
+            let tall = ui.cursor().top() - top;
             if rest.is_none_or(|rest| (rest - tall).abs() > 0.5) {
-                ui.data_mut(|d| d.insert_temp(id.with("rest"), tall));
+                ui.data_mut(|d| d.insert_temp(id, tall));
                 ui.ctx().request_repaint();
             }
         });
@@ -2920,12 +2894,6 @@ impl App {
         hub(ui, |ui| self.footer_block(ui));
     }
 
-    fn consumption_open(&self, ctx: &egui::Context) -> bool {
-        // A probe can show it unfolded.
-        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
-        ctx.data(|d| d.get_temp::<bool>(egui::Id::new("consumption"))).unwrap_or(unfolded)
-    }
-
     fn footer_block(&mut self, ui: &mut egui::Ui) {
         if self.finish() != Finish::Usual {
             self.rings(ui);
@@ -2933,39 +2901,30 @@ impl App {
             return;
         }
         let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
-        let id = egui::Id::new("consumption");
-        let mut open = self.consumption_open(ui.ctx());
+        let open = self.tab == Tab::Usage;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
         let painter = ui.painter();
         if response.hovered() {
             painter.rect_filled(rect, 6.0, theme::IDLE());
+        } else if open {
+            painter.rect_filled(rect, 6.0, theme::ACCENT().gamma_multiply(0.16));
         }
         painter.text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
         let arrow = egui::pos2(rect.right() - 12.0, rect.center().y);
         match theme::icon_font(10.0) {
-            Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, font, theme::WEAK()),
-            None => painter.text(arrow, egui::Align2::CENTER_CENTER, if open { "▾" } else { "▴" }, egui::FontId::proportional(12.0), theme::WEAK()),
+            Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, icon::CHEVRON_RIGHT, font, theme::WEAK()),
+            None => painter.text(arrow, egui::Align2::CENTER_CENTER, "▸", egui::FontId::proportional(12.0), theme::WEAK()),
         };
-        // Folded, the plan's highest figure says enough.
-        if let Some(most) = most.filter(|_| !open) {
+        // The plan's highest figure says enough here.
+        if let Some(most) = most {
             let colour = if most >= 90.0 { BAD } else if most >= 70.0 { WAIT } else { OK };
             let said = painter.text(egui::pos2(rect.right() - 28.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("Claude {most:.0} %"), egui::FontId::proportional(12.0), theme::TEXT());
             painter.circle_filled(egui::pos2(said.left() - 9.0, rect.center().y), 3.0, colour);
         }
-        // Read again, on its line once there is something to read.
-        let known = !self.state["usage"].is_null() || self.state["agy_usage"].as_array().is_some_and(|all| !all.is_empty());
-        if open && known {
-            let place = egui::Rect::from_center_size(egui::pos2(rect.right() - 36.0, rect.center().y), vec2(24.0, 24.0));
-            if pages::row_tool(ui, ("consumption", icon::SYNC), place, "⟳", "Actualiser", theme::TEXT()).on_hover_text("Relire les chiffres").clicked() {
-                self.atelier.refresh_usage();
-            }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Voir le détail de la consommation").clicked() && !open {
+            self.go(Tab::Usage, None);
         }
-        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
-        }
-        slide(ui, id, open, |ui| self.meters(ui));
         block_rule(ui);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -2981,10 +2940,9 @@ impl App {
         });
     }
 
-    /// Each plan's use, as rings: a click unfolds the figures under them.
+    /// Each plan's use, as rings: a click opens their page.
     fn rings(&mut self, ui: &mut egui::Ui) {
-        let id = egui::Id::new("consumption");
-        let mut open = self.consumption_open(ui.ctx());
+        let open = self.tab == Tab::Usage;
         let today = crate::system::local_day();
         let highest = |list: &Value, key: &str| list.as_array().into_iter().flatten().filter(|l| l[key].is_number())
             .max_by(|a, b| a[key].as_f64().unwrap_or(0.0).total_cmp(&b[key].as_f64().unwrap_or(0.0))).cloned();
@@ -3008,6 +2966,10 @@ impl App {
         if lit > 0.0 {
             ui.painter().rect_filled(rect, 14.0, theme::IDLE().gamma_multiply(lit));
         }
+        let on = ui.ctx().animate_bool_with_time(response.id.with("on"), open, theme::lasts(0.18));
+        if on > 0.0 {
+            ui.painter().rect_filled(rect, 14.0, theme::ACCENT().gamma_multiply(0.16 * on));
+        }
         if plans.is_empty() {
             ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
         }
@@ -3016,22 +2978,9 @@ impl App {
             let place = egui::Rect::from_min_size(rect.min + vec2(at as f32 * half, 0.0), vec2(half, rect.height()));
             use_ring(ui, place, name, *percent, words);
         }
-        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Replier le détail" } else { "Voir le détail de la consommation" }).clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Voir le détail de la consommation").clicked() && !open {
+            self.go(Tab::Usage, None);
         }
-        let known = !plans.is_empty();
-        slide(ui, id, open, |ui| {
-            if known {
-                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                ui.painter().text(line.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "En détail", theme::bold(12.0), theme::WEAK());
-                let place = egui::Rect::from_center_size(egui::pos2(line.right() - 14.0, line.center().y), vec2(24.0, 22.0));
-                if pages::row_tool(ui, ("consumption", icon::SYNC), place, "⟳", "Actualiser", theme::TEXT()).on_hover_text("Relire les chiffres").clicked() {
-                    self.atelier.refresh_usage();
-                }
-            }
-            self.meters(ui);
-        });
     }
 
     /// What is set once, the terminal and the way out: icons in a row, their names under the pointer.
@@ -3085,73 +3034,6 @@ impl App {
     /// The colour of the local model's state; none while it is off.
     fn model_light(&self) -> Option<Color32> {
         match self.state["model"]["kind"].as_str().unwrap_or("off") { "off" => None, "none" => Some(BAD), "starting" => Some(WAIT), _ => Some(OK) }
-    }
-
-    /// What is used, by whom: a card for each plan, then one for this PC.
-    fn meters(&mut self, ui: &mut egui::Ui) {
-        let today = crate::system::local_day();
-        if let Some(limits) = self.state["usage"]["limits"].as_array().cloned() {
-            let plan = self.state["account"]["plan"].as_str().unwrap_or("").to_owned();
-            meter_card(ui, |ui| {
-                meter_title(ui, "claude", "Claude", &plan);
-                for limit in &limits {
-                    let resets = limit["resets"].as_str().unwrap_or("");
-                    let hover = if resets.is_empty() { String::new() } else { format!("Repart {resets}") };
-                    // The five-hour limit says when it starts again, read with the figures.
-                    let again = if limit["name"] == "Session" { session_reset(resets, today) } else { None };
-                    meter(ui, limit["name"].as_str().unwrap_or(""), limit["percent"].as_f64().unwrap_or(0.0), None, again, &hover);
-                }
-            });
-        }
-        let usage = self.state["agy_usage"].as_array().cloned().unwrap_or_default();
-        // Claude and GPT through Antigravity: nothing to say until they are used.
-        let shown: Vec<&Value> = usage.iter().filter(|l| l["group"] != "Claude/GPT" || l["used"].as_f64().unwrap_or(0.0) > 0.0).collect();
-        if !shown.is_empty() {
-            // The short window first, in each group.
-            let mut groups: Vec<&str> = Vec::new();
-            for limit in &shown {
-                let group = limit["group"].as_str().unwrap_or("");
-                if !groups.contains(&group) {
-                    groups.push(group);
-                }
-            }
-            meter_card(ui, |ui| {
-                // Google counts the Gemini chat apart: its page shows other figures.
-                meter_title(ui, "antigravity", "Antigravity", "(pas le chat Gemini)");
-                for group in groups {
-                    for wanted in [true, false] {
-                        for limit in shown.iter().filter(|l| l["group"] == group && (l["window"] == "5 h") == wanted) {
-                            let name = format!("{group} {}", limit["window"].as_str().unwrap_or(""));
-                            // Both say when they start again.
-                            let resets = limit["resets"].as_str().unwrap_or("");
-                            let again = if wanted { utc_reset(resets, today) } else { utc_week_reset(resets, today) };
-                            meter(ui, &name, limit["used"].as_f64().unwrap_or(0.0), None, again, "Ce que les sessions et super agents d'Antigravity ont utilisé ; le chat Gemini a son propre quota");
-                        }
-                    }
-                }
-            });
-        }
-        // This PC: its processor and its graphics card, side by side.
-        let gpu = self.state["gpu"].clone();
-        let mut here = Vec::new();
-        if let Some(load) = self.state["processor"].as_f64() {
-            here.push(("Processeur", load, String::new()));
-        }
-        if !gpu.is_null() {
-            let (used, total) = (gpu["used"].as_f64().unwrap_or(0.0), gpu["total"].as_f64().unwrap_or(1.0));
-            here.push(("Carte", (100.0 * used / total).round(), format!("Mémoire de la carte graphique : {:.1} / {:.0} Go", used / 1024.0, total / 1024.0)));
-        }
-        if !here.is_empty() {
-            meter_card(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                ui.columns(here.len(), |columns| {
-                    for (ui, (name, percent, hover)) in columns.iter_mut().zip(&here) {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        meter(ui, name, *percent, Some(RUN), None, hover);
-                    }
-                });
-            });
-        }
     }
 
     fn panels(&mut self, ui: &mut egui::Ui) {
@@ -5081,6 +4963,7 @@ impl App {
                 Tab::Settings => self.settings_page(ui),
                 Tab::Projects => self.projects_page(ui),
                 Tab::Models => self.models_page(ui),
+                Tab::Usage => self.usage_page(ui),
                 _ => self.column_page(ui),
             });
         });

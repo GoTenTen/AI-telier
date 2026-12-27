@@ -145,7 +145,7 @@ fn frames(window: &mut Harness<'_, App>) {
     }
 }
 
-/// Unfolds what the plans and this PC use, folded into one line at the bottom of the bar.
+/// The page of what the plans and this PC use, from the foot of the bar.
 fn open_consumption(window: &mut Harness<'_, App>) {
     window.get_by_label_contains("Consommation").click();
     frames(window);
@@ -504,7 +504,7 @@ fn a_mission_starts_from_its_dialog() {
 }
 
 #[test]
-fn the_processor_shows_at_the_bottom_left() {
+fn the_processor_shows_on_the_page_of_the_plans() {
     let _guard = one_at_a_time();
     let world = World::new();
     let mut window = world.window();
@@ -516,9 +516,7 @@ fn the_processor_shows_at_the_bottom_left() {
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
     open_consumption(&mut window);
-    let label = window.get_by_label_contains("Processeur");
-    let rect = label.rect();
-    assert!(rect.min.x < 280.0 && rect.min.y > 700.0, "at the bottom of the side panel: {rect:?}");
+    assert!(window.get_by_label_contains("Processeur").rect().min.x > 280.0, "on the page, no longer in the bar");
     assert!(window.query_by_label_contains(" %").is_some());
 }
 
@@ -533,11 +531,11 @@ fn the_session_says_when_it_starts_again() {
     std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
     frames(&mut window);
     open_consumption(&mut window);
-    let session = window.get_by_label("Session").rect();
+    let session = window.get_by_label("5 heures").rect();
     let again = window.get_by_label("Repart à 23:00").rect();
-    assert!((again.center().y - session.center().y).abs() < 4.0 && again.left() > session.right(), "on the session's line");
-    assert!(window.query_by_label("Actualiser").is_some(), "to read them again");
-    assert!(window.query_by_label_contains("Repart à 20:00").is_none() && window.query_by_label_contains("Repart demain").is_none(), "the week says nothing");
+    assert!(again.top() > session.bottom() && (again.left() - session.left()).abs() < 2.0, "under the session's figures");
+    assert!(window.query_by_label("Relire les chiffres").is_some(), "to read them again");
+    assert!(window.query_by_label_contains("Repart à 20:00").is_none() && window.query_by_label_contains("Repart demain").is_none(), "the week says its day");
     world.atelier.shutdown();
 }
 
@@ -684,23 +682,21 @@ fn antigravitys_model_effort_and_quota_in_the_side_panel() {
     );
     frames(&mut window);
     open_consumption(&mut window);
-    assert!(window.query_by_label("(pas le chat Gemini)").is_some(), "its own title, told apart from the chat's quota");
-    for (name, percent) in [("Gemini 5 h", "75 %"), ("Gemini sem.", "20 %"), ("Argon sem.", "0 %")] {
-        let top = window.get_by_label(name).rect().center().y;
-        assert!(window.get_all_by_label(percent).any(|n| (n.rect().center().y - top).abs() < 4.0), "{name} on one line with {percent}");
-    }
-    assert!(window.get_by_label("Gemini 5 h").rect().min.y < window.get_by_label("Gemini sem.").rect().min.y, "the short window first");
-    // The five-hour limit says when it starts again, on this PC's clock, and so does the week.
+    assert!(window.query_by_label("Antigravity · Claude/GPT").is_none(), "not used, so not shown");
+    click(&mut window, "Antigravity · Gemini");
+    frames(&mut window);
+    let (short, week) = (window.get_by_label("5 heures").rect(), window.get_by_label("Semaine").rect());
+    assert!(short.left() < week.left(), "the short window first");
+    // Each says when it starts again, on this PC's clock.
+    let today = atelier::system::local_day();
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 7, 3, 55, 33]).unwrap();
-    let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
-    let again = window.get_by_label(&said).rect();
-    assert!((again.center().y - window.get_by_label("Gemini 5 h").rect().center().y).abs() < 4.0, "on its line");
+    let five = if day == today { format!("Repart à {hour}:{minute:02}") } else { format!("Repart demain à {hour}:{minute:02}") };
     let (day, hour, minute) = atelier::system::utc_to_local([2026, 11, 13, 22, 55, 33]).unwrap();
-    let said = if day == atelier::system::local_day() { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") };
-    let again = window.get_by_label(&said).rect();
-    assert!((again.center().y - window.get_by_label("Gemini sem.").rect().center().y).abs() < 4.0 && again.right() < 250.0, "on the week's line, clear of its figure: {again:?}");
-    assert_eq!(window.get_all_by_label_contains("Repart").count(), 3, "the five hours, and each week shown");
-    assert!(window.query_by_label_contains("Claude/GPT").is_none(), "not used, so not shown");
+    let seven = if day == today { format!("Repart à {hour}:{minute:02}") } else { format!("Repart le {day} à {hour}:{minute:02}") };
+    for (name, percent, again) in [(short, "75 %", &five), (week, "20 %", &seven)] {
+        assert!((window.get_by_label(percent).rect().center().y - name.center().y).abs() < 6.0, "{percent} on its line");
+        assert!((window.get_by_label(again).rect().left() - name.left()).abs() < 2.0, "{again} under it");
+    }
 
     // The model first, then its effort: the id says both.
     atelier.change_setting("agy_model", "gemini-3.8-flash-medium").unwrap();
@@ -4376,41 +4372,60 @@ fn the_logo_opens_the_window_then_leaves_it_to_the_player() {
     assert!(!App::new(world.atelier.clone(), None).with_opening().is_opening());
 }
 
+/// The rings open the page of the plans: their limits, what they are worth, and each stretch
+/// of five hours, from the file the app keeps. The same in every finish.
 #[test]
-fn the_consumption_slides_open_and_shut() {
+fn the_plans_have_their_page_in_every_finish() {
     let _guard = one_at_a_time();
     let world = World::new();
-    let app = App::new(world.atelier.clone(), None);
-    world.atelier.read_processor();
-    std::thread::sleep(Duration::from_millis(300));
-    world.atelier.read_processor();
-    let mut window = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| {
-        app.tick(ui.ctx());
-        app.draw(ui);
-    }, app);
-    std::thread::sleep(Duration::from_millis(1100)); // the window reads the state every second
-    frames(&mut window);
-    let top = |window: &Harness<'_, App>| window.get_by_label_contains("Consommation").rect().top();
-    let foot = |window: &Harness<'_, App>| window.get_by_label("Arrêter").rect().bottom();
-    let (folded, ground) = (top(&window), foot(&window));
-    for (opening, name) in [(true, "opens"), (false, "shuts")] {
-        window.get_by_label_contains("Consommation").click();
-        let (mut seen, mut last) = (Vec::new(), top(&window));
-        for _ in 0..40 {
-            window.step();
-            let now = top(&window);
-            assert!(if opening { now <= last + 0.6 } else { now >= last - 0.6 }, "{name}: never back on its way, {last} then {now}");
-            assert!((foot(&window) - ground).abs() < 1.5, "{name}: the buttons under it stay where they are, {ground} then {}", foot(&window));
-            if (now - last).abs() > 0.5 {
-                seen.push(now);
-            }
-            last = now;
-        }
-        assert!(seen.len() > 5, "{name}: little by little, {seen:?}");
-        assert_eq!(opening, last < folded - 20.0, "{name}: from {folded} to {last}");
+    fs::write(format!("{}.usage", world.cli_log.display()), "x").unwrap();
+    world.atelier.read_usage();
+    let stretch = |ai: &str, day: u32, used: f64, total: u64| json!({"ia": ai, "date": "2026-12-01 10:00",
+        "debut": format!("2026-12-{day:02} 09:00"), "fin": format!("2026-12-{day:02} 14:00"), "fin_unix": 1_796_000_000 + u64::from(day) * 86_400, "pourcentage_5h": used,
+        "tokens_5h": {"total": total, "entree": total / 2, "sortie": total / 2, "cache_relu": 0, "par_modele": if total > 0 { json!({"Opus 5.6": total}) } else { json!({}) }}});
+    let mut lines = vec![stretch("Claude", 3, 42.0, 1_510_000), stretch("Claude", 4, 9.0, 0), stretch("Antigravity Gemini", 4, 22.0, 1_120_000), json!({"ia": "Claude"})];
+    lines.push(stretch("Claude", 5, 61.0, 2_230_000));
+    let file = world.atelier.paths.data.join("consommation.json");
+    let write = |lines: &[Value]| fs::write(&file, json!({"estimations": {"Claude": {"5h": {"tokens_pour_100": 3_642_260, "mesures": 2}, "semaine": {"tokens_pour_100": null, "mesures": 0}}}, "tranches": lines}).to_string()).unwrap();
+    write(&lines);
+
+    for finish in ["usual", "glass", "performance"] {
+        world.atelier.change_setting("finish", finish).unwrap();
+        world.atelier.change_setting("page", "work").unwrap();
+        let mut window = world.window();
+        frames(&mut window);
+        open_consumption(&mut window);
+        assert_eq!(world.atelier.config()["settings"]["page"], "usage", "{finish}: there again next time");
+        wait_for(&mut window, "the estimate", |w| w.query_by_label("100 % ≈ 3,6\u{a0}M de tokens").is_some());
+        assert!(window.query_by_label("Estimation faite sur 2 tranches").is_some());
+        assert!(window.query_by_label("100 % ≈ on ne sait pas encore").is_some(), "the week's");
+        // The last one first, then the one clicked.
+        assert_eq!(window.query_all_by_label("2,2\u{a0}M").count(), 2, "{finish}");
+        click(&mut window, "3 décembre, 09:00 → 14:00 : 42 %");
+        frames(&mut window);
+        assert_eq!(window.query_all_by_label("1,5\u{a0}M").count(), 2, "{finish}: in all, and for its model");
+        click(&mut window, "4 décembre, 09:00 → 14:00 : 9 %");
+        frames(&mut window);
+        assert!(window.query_by_label_contains("Rien n'a été fait sur ce PC").is_some(), "{finish}");
+        click(&mut window, "Antigravity · Gemini");
+        frames(&mut window);
+        assert!(window.query_by_label("4 décembre, 09:00 → 14:00 : 22 %").is_some(), "{finish}");
+        assert!(window.query_by_label_contains(": 42 %").is_none(), "{finish}: only its own");
+        // Escape goes back to the sessions.
+        window.key_press(egui::Key::Escape);
+        frames(&mut window);
+        assert_eq!(world.atelier.config()["settings"]["page"], "work", "{finish}");
     }
-    assert!((top(&window) - folded).abs() < 1.0, "back where it was");
-    assert!(window.query_by_label_contains("Processeur").is_none(), "nothing left of it");
+
+    // Broken by hand: the last figures stay, and nothing else does wrong.
+    let mut window = world.window();
+    open_consumption(&mut window);
+    wait_for(&mut window, "the estimate", |w| w.query_by_label_contains("3,6").is_some());
+    fs::write(&file, "{broken").unwrap();
+    std::thread::sleep(Duration::from_millis(2300));
+    frames(&mut window);
+    assert!(window.query_by_label_contains("3,6").is_some());
+    world.atelier.shutdown();
 }
 
 /// The three finishes are chosen in the settings. Dressed otherwise than usual, the ways to
@@ -4436,7 +4451,7 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
     assert!(window.query_by_label("Actions de la session").is_none() && window.query_by_label(over).is_none(), "nothing new in the usual one");
     assert!(window.query_by_label("Voir le terminal").is_some());
 
-    for (label, finish) in [("Verre", "glass"), ("Performance", "performance"), ("Actuel", "usual"), ("Verre", "glass")] {
+    for (label, finish) in [("Verre", "glass"), ("Performance", "performance"), ("Classique", "usual"), ("Verre", "glass")] {
         settings(&mut window, "Apparence");
         click(&mut window, label);
         frames(&mut window);

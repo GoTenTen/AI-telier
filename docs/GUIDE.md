@@ -145,6 +145,10 @@ si elle le garde.
 
 ## Ce que vaut ton forfait
 
+Clique sur les anneaux en bas du menu (ou sur « Consommation ») : la page montre où en sont tes
+forfaits, ce que vaut 100 % en tokens, et tes dernières tranches de 5 heures. Une barre hachurée est
+une tranche où rien n'a été fait sur ce PC.
+
 Quand l'app est ouverte, elle tient à jour `.atelier\app\consommation.json`, dans ton profil
 Windows. Pour chaque IA reliée et chaque tranche de 5 heures, il dit la date du dernier relevé, le
 pourcentage de la tranche et de la semaine, et les tokens dépensés depuis le 0 %. En haut, une

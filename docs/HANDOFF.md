@@ -711,11 +711,11 @@ menu en version A, les anneaux). Branche `claude/settings-rework`.
   panneaux (`Panel`), sur une à trois colonnes selon la place (`in_columns`). Le
   sujet ouvert est dans `project_open`, comme un projet : retour et Échap marchent.
   Un réglage nouveau va dans un panneau, avec `switch`, `segments` ou `previews`.
-- **Bas du menu**, sauf style Actuel : anneaux (`rings`, un clic déplie le détail)
+- **Bas du menu**, sauf style Classique : anneaux (`rings`, un clic ouvre la page Consommation)
   puis rangée d'icônes (`dock`).
 - **Boutons** : `push`, `push_as`, `push_if`, `tiny`, `tick` au lieu de
   `ui.button`, `ui.small_button` et `ui.checkbox`. Ils restent ceux d'egui dans
-  le style Actuel et dans les menus, et prennent la forme de pilule ailleurs.
+  le style Classique et dans les menus, et prennent la forme de pilule ailleurs.
 - **Jeu Roblox** : interrupteur sur la page du projet (`set_project_roblox`, qui
   garde une commande `serve` personnelle dans `serve_before`). Rojo se lance et
   s'arrête là et sous le nom du projet dans le menu (`rojo_line`). Un Rojo qui
@@ -746,7 +746,7 @@ partout ». Branche `claude/glass-everywhere`.
   dans les autres styles.
 - `glass::ground` : une seule copie du fond, partagée par les cartes posées
   dessus ; une carte sur un autre verre garde la sienne.
-- Coût, mesuré ensemble : accueil 67 % d'un cœur en Verre, 64 % en Actuel (c'est
+- Coût, mesuré ensemble : accueil 67 % d'un cœur en Verre, 64 % en Classique (c'est
   le logo qui flotte, pas le verre) ; carte graphique 12 à 14 % contre 8 %.
   Page d'un projet : 17 à 19 % d'un cœur, 3 % de carte graphique.
 - **À trouver** : le joueur voit parfois le contour d'une fenêtre, un dixième de
@@ -886,3 +886,16 @@ de 5 heures (pourcentages, tokens depuis le 0 %), et une estimation des tokens p
 - Claude Code 2.1.358 écrit `· 2h 53m of 5h` avant `resets` : `parse_usage` lit les deux formes.
 - Dans Git Bash, `claude -p /usage` devient un chemin Windows et part comme une vraie
   question : mettre `MSYS_NO_PATHCONV=1` devant.
+
+## Page « Consommation » (branche `claude/usage-page`)
+
+Maquette faite dans le chat et validée par le joueur. `src/ui/usage.rs`, `Tab::Usage`.
+
+- S'ouvre d'un clic sur les anneaux (ou la ligne « Consommation » du style Classique) et par
+  Ctrl+K. Elle remplace le détail qui se dépliait dans le menu ; « Ce PC » (processeur, carte) y est.
+- Les pourcentages viennent du dernier relevé (`state["usage"]`, `state["agy_usage"]`) ; les
+  estimations et l'historique de `consommation.json`, relu hors de l'image quand il a changé.
+- Barre hachurée : tranche sans tokens, donc faite ailleurs que sur ce PC.
+- Style Performance : pas de dégradé dans les limites, pas de barres qui poussent, rien de redessiné au repos.
+- Photo : `USAGE=1 ATELIER_PROBE_TAB=usage`, avec `ATELIER_PROBE_AI="Antigravity Gemini"` pour l'autre onglet.
+- Le style « Actuel » s'appelle « Classique » à l'écran ; dans la config c'est toujours `usual`.

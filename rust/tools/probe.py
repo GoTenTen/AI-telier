@@ -12,6 +12,7 @@ SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
 sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
+USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """
 import json, os, random, re, subprocess, sys, tempfile, time, pathlib
@@ -26,6 +27,13 @@ out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
 (top/'app').mkdir()
 (top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':dict({'path':str(repo),'test':None},**({'serve':['rojo','serve']} if os.environ.get('GAME','1')=='1' else {}))},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
   'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {}),'text_size':os.environ.get('TEXT','100')}}))
+if 'USAGE' in os.environ:
+    def part(ai, ago, used, total, model):
+        end = int(time.time()-ago*3600); said = lambda t: time.strftime('%Y-%m-%d %H:%M', time.localtime(t))
+        return {'ia':ai,'date':said(end),'debut':said(end-18000),'fin':said(end),'fin_unix':end,'pourcentage_5h':used,'tokens_5h':{'total':total,'entree':int(total*.86),'sortie':int(total*.14),'cache_relu':total*11,'par_modele':{model:total} if total else {}},
+                'fin_semaine':said(end+200000),'fin_semaine_unix':end//604800*604800+604800,'pourcentage_semaine':used/2,'tokens_semaine':{'total':total*3}}
+    (top/'app/consommation.json').write_text(json.dumps({'tranches':[part('Claude',h,u,n,'Opus 5.6') for h,u,n in ((92,42,1510000),(86,18,640000),(68,61,2230000),(62,9,0),(44,27,980000),(38,48,1760000),(20,10,364000),(13,11,0),(6,33,1200000))]
+        +[part('Antigravity Gemini',h,u,n,'gemini-3.8-flash') for h,u,n in ((60,22,1120000),(40,54,2750000),(16,35,1780000))]}))
 log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
 N=time.time(); D=86400
 (top/'app/free_sessions.json').write_text(json.dumps([dict({'id':f'f{i}','name':f'Session libre {i}','account':'claude','provider':'claude','created':N,'terminal':None,'worked':6+i,'conversation':'x'},**({'finished':N} if i==4 else {})) for i in range(1,5)]))

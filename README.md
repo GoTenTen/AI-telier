@@ -47,7 +47,7 @@ Antigravity, modèle local) ont la leur en plus.* Un style **Performance** coupe
 
 ### À ton goût
 
-Trois styles (Actuel, Verre, Performance), thème sombre ou clair, huit couleurs, taille du
+Trois styles (Classique, Verre, Performance), thème sombre ou clair, huit couleurs, taille du
 texte réglable.
 
 ![Le thème clair](docs/images/clair.webp)
