@@ -24,8 +24,10 @@ const FOLD_CHARS: usize = 600;
 
 /// One session's chat, kept between frames.
 pub(super) struct Chat {
-    /// It waits for an answer of the player, seen the last time it was drawn.
+    /// Its question can only be answered in its terminal, seen the last time it was drawn.
     pub(super) asks: bool,
+    /// What it asks, over its line.
+    pub(super) asked: asked::Asked,
     /// Read in the background: a long conversation takes a moment the first time.
     follower: Arc<Mutex<Follower>>,
     reading: Arc<AtomicBool>,
@@ -34,7 +36,7 @@ pub(super) struct Chat {
     found_at: Option<Instant>,
     read_at: Option<Instant>,
     shown: usize,
-    draft: String,
+    pub(super) draft: String,
     /// Pictures to send with what is written.
     pub pictures: Vec<Picture>,
     /// A message with pictures is on its way: they take a moment.
@@ -175,7 +177,7 @@ pub(super) fn append_marked(job: &mut LayoutJob, text: &str, format: &TextFormat
 
 impl Default for Chat {
     fn default() -> Self {
-        Chat { asks: false, follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
+        Chat { asks: false, asked: Default::default(), follower: Default::default(), reading: Default::default(), items: Default::default(), found_at: None, read_at: None,
                shown: SHOWN, draft: String::new(), pictures: Vec::new(), sending: Default::default(), open: HashSet::new(), terminal: false, bottom: 56.0, dictating: false, focus_draft: false,
                lasting: None, kept: String::new(), kept_at: None, field: None, recalled: None, find: None, known: None, arrived: HashMap::new() }
     }
@@ -183,7 +185,7 @@ impl Default for Chat {
 
 impl Chat {
     /// Something to send, and nothing still on its way.
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         (!self.draft.trim().is_empty() || !self.pictures.is_empty()) && !self.sending.load(Ordering::SeqCst)
     }
 
@@ -312,13 +314,37 @@ impl App {
             above.min.y = line.bottom() + 8.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| self.find_line(ui, terminal));
         }
-        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
-            if view["working"] == true && menu.is_none() && covered == 0.0 {
+        // The conversation first: a question opens over it, and moves nothing.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+            egui::ScrollArea::vertical().id_salt(("chat", &terminal.id)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                if band > 0.0 {
+                    ui.add_space(band + 6.0);
+                }
+                self.conversation(ui, terminal);
+                if covered > 0.0 {
+                    if view["working"] == true || menu.is_some() {
+                        ui.scope(|ui| {
+                            // Its place stays while it asks: nothing moves.
+                            if view["working"] != true {
+                                ui.set_invisible();
+                            }
+                            works(ui, terminal);
+                        });
+                    }
+                    ui.add_space((covered - 10.0).max(0.0));
+                }
+            });
+        });
+        let in_bar = self.bar_to.as_deref() == Some(&terminal.id);
+        self.chats.entry(terminal.id.clone()).or_default().asked.waits = menu.is_some();
+        if !in_bar {
+            let own_line = self.bar_to.is_none();
+            self.question_over(ui, terminal, menu.as_ref(), inner.with_max_y(inner.bottom() - covered), own_line);
+        }
+        let rested = self.chats.get(&terminal.id).is_some_and(|chat| chat.asked.rested);
+        let used = if menu.is_some() { if rested || self.bar_to.is_none() { reserve } else { 0.0 } } else { ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
+            if view["working"] == true && covered == 0.0 {
                 works(ui, terminal);
-            }
-            if let Some(menu) = &menu {
-                choices(ui, terminal, menu);
-                ui.add_space(6.0);
             }
             if elsewhere {
                 let mut go = false;
@@ -336,33 +362,21 @@ impl App {
             if alive && self.bar_to.is_some() {
                 // The roulette has one bar for them all.
             } else if alive {
-                if self.composer(ui, terminal) {
+                let line = ui.scope(|ui| if self.composer(ui, terminal, None) {
                     self.send_draft(terminal);
-                }
+                }).response.rect.height();
+                self.chats.entry(terminal.id.clone()).or_default().asked.line = line;
             } else {
                 ui.weak("Session fermée.");
             }
-        }).response.rect.height();
+        }).response.rect.height() };
         let chat = self.chats.entry(terminal.id.clone()).or_default();
-        chat.asks = menu.is_some() || elsewhere;
+        chat.asks = elsewhere;
+        chat.asked.rested |= menu.is_none();
         if (chat.bottom - used).abs() > 0.5 {
             chat.bottom = used;
             ui.ctx().request_repaint();
         }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
-            egui::ScrollArea::vertical().id_salt(("chat", &terminal.id)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                if band > 0.0 {
-                    ui.add_space(band + 6.0);
-                }
-                self.conversation(ui, terminal);
-                if covered > 0.0 {
-                    if view["working"] == true {
-                        works(ui, terminal);
-                    }
-                    ui.add_space((covered - 10.0).max(0.0));
-                }
-            });
-        });
         self.voice_bubble(ui, terminal, above.with_max_y(above.bottom() - covered));
         if alive && view["working"] == true {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(READ_EVERY));
@@ -572,7 +586,7 @@ impl App {
     }
 
     /// The line to write in, with its tools. True when it asks to be sent.
-    pub(super) fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) -> bool {
+    pub(super) fn composer(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, menu: Option<&Menu>) -> bool {
         let mut send = false;
         self.waiting_pictures(ui, terminal);
         // Aligned at the top: centred, the line would take all the height there is.
@@ -583,7 +597,7 @@ impl App {
             let tool = |place: egui::Rect| egui::Rect::from_center_size(place.center(), vec2(TOOLS.y, TOOLS.y));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tool(place)), |ui| self.microphone_button(ui, terminal));
             let room = ui.available_width() - TOOLS.y - ui.spacing().item_spacing.x;
-            let hint = format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal));
+            let hint = menu.map_or_else(|| format!("Écris à {}…  (Maj+Entrée : à la ligne)", who(terminal)), |menu| asked::hint(menu).to_owned());
             let (asked, field) = self.draft_field(ui, terminal, room, &hint, true);
             send |= asked;
             let led = self.state["tasks"].as_array().into_iter().flatten().any(|t| terminal.spec.task.as_deref() == t["id"].as_str() && (t["super"] == true || t["subagent"] == true));
@@ -613,6 +627,15 @@ impl App {
     pub(super) fn draft_field(&mut self, ui: &mut egui::Ui, terminal: &Terminal, room: f32, hint: &str, boxed: bool) -> (bool, egui::Response) {
         let lasting = self.atelier.lasting_id(terminal);
         let chat = self.chats.entry(terminal.id.clone()).or_default();
+        if chat.asked.answering() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        let lost = chat.asked.lost.lock().unwrap().take();
+        if let Some(lost) = lost {
+            // Under what was written since, if anything was.
+            chat.draft = if chat.draft.is_empty() { lost } else { format!("{}\n{lost}", chat.draft) };
+            self.notice = "Sa question n'a pas pris ta réponse : elle est revenue dans ta ligne.".to_owned();
+        }
         if chat.lasting.is_none() && let Some(lasting) = lasting {
             chat.kept = self.atelier.kept_draft(&lasting);
             chat.lasting = Some(lasting);
@@ -760,7 +783,7 @@ impl App {
 
 
 /// Who the player talks to in a session.
-fn who(terminal: &Terminal) -> &'static str {
+pub(super) fn who(terminal: &Terminal) -> &'static str {
     if terminal.spec.kind == "antigravity" { "Antigravity" } else { "Claude" }
 }
 
@@ -1036,61 +1059,13 @@ fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
     });
 }
 
-/// A menu of Claude Code's as buttons: pressing one types its number. True when one is pressed.
-pub(super) fn choices(ui: &mut egui::Ui, terminal: &Terminal, menu: &Menu) -> bool {
-    let mut chosen = false;
-    egui::Frame::new().fill(WAIT.gamma_multiply(0.14)).stroke(Stroke::new(1.0, WAIT.gamma_multiply(0.7))).corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if !menu.question.is_empty() {
-                // The light theme needs a deeper yellow to be read.
-                let ink = if theme::is_light() { Color32::from_rgb(140, 92, 10) } else { WAIT };
-                ui.add(egui::Label::new(RichText::new(french_question(&menu.question)).color(ink)).wrap());
-            }
-            if !menu.about.is_empty() {
-                ui.add(egui::Label::new(RichText::new(menu.about.join("\n")).monospace().size(12.0).color(theme::TEXT())).wrap());
-            }
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (at, option) in menu.options.iter().enumerate() {
-                    let said = french_option(option);
-                    let shown = if said.chars().count() > 60 { format!("{}…", said.chars().take(60).collect::<String>()) } else { said };
-                    if push(ui, shown).on_hover_text(option).clicked() {
-                        terminal.write((at + 1).to_string().into_bytes());
-                        chosen = true;
-                    }
-                }
-                if push(ui, "Annuler").on_hover_text("Échap").clicked() {
-                    terminal.write(b"\x1b".to_vec());
-                    chosen = true;
-                }
-            });
-        });
-    chosen
-}
-
 /// Claude Code asks in English: its usual questions, in French.
 pub(super) fn french_question(question: &str) -> String {
     match question {
+        "Submit answers?" => "J'envoie ces réponses ?".to_owned(),
         "Do you want to proceed?" => "Claude peut continuer ?".to_owned(),
         _ if question.starts_with("Do you want to make this edit to ") => format!("Claude peut modifier {} ?", question.trim_start_matches("Do you want to make this edit to ").trim_end_matches('?')),
         _ if question.starts_with("Do you want to create ") => format!("Claude peut créer {} ?", question.trim_start_matches("Do you want to create ").trim_end_matches('?')),
         _ => question.to_owned(),
-    }
-}
-
-/// Its usual answers, in French; the button's hint keeps its own words.
-fn french_option(option: &str) -> String {
-    let lower = option.to_lowercase();
-    if lower == "yes" {
-        "Oui".to_owned()
-    } else if lower.starts_with("yes, and don't ask again") {
-        "Oui, et ne plus demander".to_owned()
-    } else if lower.starts_with("yes, allow all edits") {
-        "Oui, pour toutes les modifications de la session".to_owned()
-    } else if lower.starts_with("no, and tell claude") || lower == "no" {
-        "Non".to_owned()
-    } else {
-        option.to_owned()
     }
 }
