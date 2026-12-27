@@ -27,7 +27,8 @@ esthétique et le fond animé, sur un écran à 279 Hz.
   tant qu'une seule copie compile en debug ; sinon, voir plus bas.
 - « merge » : dans un worktree temporaire sur `origin/main`,
   `git merge --no-ff <branche>`, vérifier que l'arbre obtenu est celui de la
-  branche testée, `git push origin HEAD:main`, retirer le worktree. Jamais de
+  branche testée, `git push origin HEAD:main`, retirer le worktree. Puis supprimer la
+  branche fusionnée (`git branch -d`, voir `CLAUDE.md`). Jamais de
   push forcé. Le joueur installe ensuite lui-même : **Paramètres → mise à jour →
   Redémarrer**. On ne touche pas au `main` local.
 - Version « release » seulement s'il dit « compil », et jamais pendant que
