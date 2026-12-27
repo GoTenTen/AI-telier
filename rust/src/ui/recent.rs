@@ -1,5 +1,6 @@
 //! The foot of the side bar's list: the last projects and the last discussions,
-//! a few of each, to go back to in one click.
+//! a few of each, to go back to in one click. The discussions are those of the
+//! project the player is in.
 
 use std::cmp::Reverse;
 
@@ -24,9 +25,9 @@ fn last_projects(projects: &[Value], tasks: &[Value]) -> Vec<(String, f64)> {
     found
 }
 
-/// The paused discussions, the last used first; those open are listed above them.
-fn last_discussions(tasks: &[Value]) -> Vec<Value> {
-    let mut found: Vec<Value> = tasks.iter().filter(|t| t["running"] != true && !put_away(t)).cloned().collect();
+/// A project's paused discussions, the last used first; those open are listed above them.
+fn last_discussions(tasks: &[Value], project: &str) -> Vec<Value> {
+    let mut found: Vec<Value> = tasks.iter().filter(|t| t["project"] == project && t["running"] != true && !put_away(t)).cloned().collect();
     found.sort_by_key(|t| Reverse(t["used"].as_f64().unwrap_or(0.0) as i64));
     found
 }
@@ -65,7 +66,15 @@ fn line(ui: &mut egui::Ui, which: &str, said: String, name: &str, role: Mark, wh
 }
 
 impl App {
-    /// The last projects, then the last discussions.
+    /// The project the player is in: the one whose page is open, or the active one.
+    fn project_here(&self) -> String {
+        match &self.project_open {
+            Some(name) if self.tab == Tab::Projects => name.clone(),
+            _ => self.current_project(),
+        }
+    }
+
+    /// The last projects, then the last discussions of the one the player is in.
     pub(super) fn recent(&mut self, ui: &mut egui::Ui) {
         let list = |key: &str| self.state[key].as_array().cloned().unwrap_or_default();
         let tasks = list("tasks");
@@ -73,7 +82,7 @@ impl App {
         if !projects.is_empty() {
             block(ui, |ui| self.recent_projects(ui, &projects));
         }
-        let discussions = last_discussions(&tasks);
+        let discussions = last_discussions(&tasks, &self.project_here());
         if !discussions.is_empty() {
             block(ui, |ui| {
                 heading(ui, "Discussions récentes");
@@ -133,10 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn only_paused_discussions_are_recent() {
-        let tasks = [json!({"title": "old", "used": 1.0}), json!({"title": "open", "used": 9.0, "running": true}),
-                     json!({"title": "filed", "used": 8.0, "finished": 8.0}), json!({"title": "new", "used": 5.0})];
-        let titles: Vec<Value> = last_discussions(&tasks).iter().map(|t| t["title"].clone()).collect();
+    fn only_the_projects_paused_discussions_are_recent() {
+        let tasks = [json!({"project": "Demo", "title": "old", "used": 1.0}), json!({"project": "Demo", "title": "open", "used": 9.0, "running": true}),
+                     json!({"project": "Demo", "title": "filed", "used": 8.0, "finished": 8.0}), json!({"project": "Demo", "title": "new", "used": 5.0}),
+                     json!({"project": "Other", "title": "elsewhere", "used": 7.0})];
+        let titles: Vec<Value> = last_discussions(&tasks, "Demo").iter().map(|t| t["title"].clone()).collect();
         assert_eq!(titles, ["new", "old"]);
     }
 }
