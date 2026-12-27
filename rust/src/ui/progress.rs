@@ -99,8 +99,8 @@ impl App {
     }
 
     /// The count at the right of a line of a team card. Returns the room it took.
-    pub(super) fn steps_count(&self, painter: &egui::Painter, right: egui::Pos2, steps: &Steps) -> f32 {
-        painter.text(right, egui::Align2::RIGHT_CENTER, steps.count(), FontId::proportional(11.5), ink(steps)).width() + 8.0
+    pub(super) fn steps_count(&self, painter: &egui::Painter, right: egui::Pos2, steps: &Steps, size: f32) -> f32 {
+        painter.text(right, egui::Align2::RIGHT_CENTER, steps.count(), FontId::proportional(size), ink(steps)).width() + 8.0
     }
 }
 

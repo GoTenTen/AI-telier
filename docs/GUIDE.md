@@ -16,7 +16,8 @@ Pour installer l'app, voir [INSTALL.md](../INSTALL.md).
 
 - **Accueil** : ce qui attend ta réponse d'abord, puis ce qui travaille, puis ce qui est en pause.
 - **Travail** : les discussions, en trois vues. *Roulette* (une au milieu, les autres
-  derrière), *Grille* (toutes côte à côte) et *Équipe* (qui a lancé qui).
+  derrière), *Grille* (toutes côte à côte) et *Équipe* (qui a lancé qui, une équipe à la fois ; les autres
+  attendent dans la barre du bas, un clic échange les places).
 - **Mes projets** : n'importe quel dossier (un jeu, un site, des scripts). La page d'un projet
   montre ses discussions, ses tests, ses commits et ses notes. Pour un jeu Roblox, Rojo se lance
   là ou sous le nom du projet, dans le menu.

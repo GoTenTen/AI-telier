@@ -565,6 +565,8 @@ pub struct App {
     roulette: roulette::Roulette,
     /// The team is shown, instead of its sessions.
     team: bool,
+    /// Which team is shown, and the others' places.
+    teams: team::Teams,
     /// The one of the team whose card is in front, to read and answer it.
     forward: Option<forward::Forward>,
     /// An answer written while a menu was open, waiting for it to close, and since when.
@@ -1558,7 +1560,7 @@ impl App {
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights, usage: usage::UsagePage::starting(),
                project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
-               probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), forward: None, after_menu: None, bar_to: None }
+               probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), teams: Default::default(), forward: None, after_menu: None, bar_to: None }
     }
 
     /// Git and folders take a moment: slow actions leave the window's thread.

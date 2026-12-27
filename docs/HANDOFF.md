@@ -605,6 +605,20 @@ Paramètres.
   `ATELIER_PROBE_TEAM=1`, et dans `ATELIER_PROBE_SESSIONS` `under:titre` pour un
   sub agent du dernier super agent, `own:titre` pour un de la dernière session libre.
 
+## Changer d'équipe (2026-12-28)
+
+- Une équipe = une session que personne ne dirige, et ceux sous elle. Chacune a
+  son propre chef, pour sa fonctionnalité (dit par le joueur) : montrer une autre
+  équipe ne change pas `Atelier::chief`.
+- Une seule en grand, à l'échelle qui la montre entière (`fit`, 0,35 à 1,2).
+  Les autres dans la barre du bas, un point de couleur par membre. Choisi par le joueur sur
+  `docs/maquettes/equipes.html` (n° 3). Un clic échange les places (`Teams::order`).
+- L'animation (`Switch`) : l'ancienne rentre dans la barre, la fiche du chef vient, puis
+  chaque lien pousse et fait apparaître son agent. Rien sans le fond animé. Sonde :
+  `ATELIER_PROBE_SWITCH=0,0.5` (place dans la barre, moment en secondes).
+- Un terminal ou Blender est aussi dans la barre ; un clic l'ouvre.
+- Le voile derrière une fiche va jusqu'en haut de la fenêtre.
+
 ## Lire et répondre depuis l'équipe (2026-12-20)
 
 - **Trois points jaunes** en haut à droite d'une cartouche : l'agent a une
