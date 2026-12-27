@@ -3,7 +3,7 @@
 
 use egui::{FontId, Rect, Stroke, pos2};
 
-use super::chat::{choices, markdown};
+use super::chat::markdown;
 use super::roulette::logo;
 use super::team::{Member, line, short_count, wait_ink};
 use super::*;
@@ -128,7 +128,9 @@ impl App {
                 ui.add_space(12.0);
             }
             if let Some(menu) = &menu {
-                answered |= choices(ui, terminal, menu);
+                egui::Frame::new().fill(asked::ground(theme::CARD())).stroke(asked::edge()).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                    answered |= self.question(ui, terminal, menu, whole.height() * 0.5, false);
+                });
                 ui.add_space(10.0);
             }
             if elsewhere {
@@ -141,15 +143,8 @@ impl App {
             } else if terminal.alive() {
                 // What is pasted or dictated is for this line too.
                 self.bar_to = Some(terminal.id.clone());
-                if self.composer(ui, terminal) && open && self.after_menu.is_none() {
-                    if menu.is_some() {
-                        // Its menu would take the words as keys: closed first.
-                        terminal.write(b"\x1b".to_vec());
-                        self.after_menu = Some((terminal.id.clone(), Instant::now()));
-                    } else {
-                        self.send_draft(terminal);
-                    }
-                    answered = true;
+                if self.composer(ui, terminal, menu.as_ref()) && open {
+                    answered = self.answer_draft(terminal, menu.as_ref());
                 }
             }
             ui.add_space(8.0);

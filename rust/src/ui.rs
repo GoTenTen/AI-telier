@@ -19,6 +19,7 @@ use crate::terminal::Terminal;
 use crate::theme::{self, icon};
 use crate::view;
 
+mod asked;
 mod chat;
 mod forward;
 mod home;

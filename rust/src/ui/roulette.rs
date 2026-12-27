@@ -339,7 +339,8 @@ impl App {
     /// tallest of the chats side by side.
     pub(super) fn writing_height(&self) -> f32 {
         if self.bar_to.is_some() {
-            return self.roulette.bar;
+            let asked = self.bar_to.as_ref().and_then(|id| self.chats.get(id)).filter(|chat| chat.asked.waits);
+            return self.roulette.bar + asked.map_or(0.0, |chat| chat.asked.tall);
         }
         let terminals = self.atelier.terminals();
         let chats = terminals.iter().filter(|t| self.shows_chat(t)).filter_map(|t| self.chats.get(&t.id));
@@ -593,10 +594,10 @@ impl App {
         }
     }
 
-    /// Whether this session goes under the controls: a chat only, and not while it
-    /// asks something, or the question would be behind them.
+    /// Whether this session goes under the controls: a chat only, and not while it asks
+    /// something to answer in its terminal. Any other question opens over the bar.
     fn goes_under(&self, face: &Face, open: &Open) -> bool {
-        self.wants_overlap() && !face.asking && self.writes_to(face, open).is_some()
+        self.wants_overlap() && self.writes_to(face, open).is_some()
             && open.terminal(&face.pane).is_some_and(|t| t.alive() && self.shows_chat(t) && !self.chats.get(&t.id).is_some_and(|chat| chat.asks))
     }
 
@@ -637,7 +638,9 @@ impl App {
             return None;
         }
         let itself = || open.terminal(&face.pane).filter(|t| t.alive() && self.shows_chat(t)).cloned();
-        if face.led && (self.roulette.to_chief || itself().is_none()) {
+        // What it asks is answered to it, not to its chief.
+        let asks = open.terminal(&face.pane).and_then(|t| self.chats.get(&t.id)).is_some_and(|chat| chat.asked.waits);
+        if face.led && ((self.roulette.to_chief && !asks) || itself().is_none()) {
             return self.atelier.chief().or_else(itself);
         }
         itself()
@@ -1005,19 +1008,38 @@ impl App {
         let other = if !here.led { None } else if own { chief.as_ref().map(|t| t.id.clone()) } else { chat.map(|t| t.id.clone()) };
         let (mut send, mut turn) = (false, false);
         let glass = self.finish() == Finish::Glass;
+        // Its question opens the bar upwards, over the card: the line stays where it is.
+        let menu = crate::chat::menu(&to.screen_text());
+        let asked = &mut self.chats.entry(to.id.clone()).or_default().asked;
+        asked.waits = menu.is_some();
+        let tall = if menu.is_some() { asked.tall } else { 0.0 };
+        let open = theme::spring(ui.ctx(), egui::Id::new(("asked", &to.id)), menu.is_some(), theme::lasts(0.3));
+        let line_top = place.top();
+        let place = place.with_min_y(line_top - tall);
+        let mut now_tall = 0.0;
         let under = ui.painter().add(egui::Shape::Noop);
         if glass {
             // A discussion may be under it: nothing of it answers through the bar.
-            ui.interact(place.with_max_y(place.top() + self.roulette.bar - 4.0), egui::Id::new("roulette-bar-ground"), Sense::click());
+            ui.interact(place.with_max_y(line_top + self.roulette.bar - 4.0), egui::Id::new("roulette-bar-ground"), Sense::click());
         }
         let drawn = ui.scope_builder(egui::UiBuilder::new().id_salt("roulette-bar").max_rect(place), |ui| {
-            egui::Frame::new().fill(if glass { Color32::TRANSPARENT } else { theme::CARD() }).corner_radius(16.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::Frame::new().corner_radius(16.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 let room = ui.available_width();
                 ui.set_width(room);
                 let (shown, cut) = elide_plain(&name, 40);
                 let shown = if cut { shown } else { format!("{shown}…") };
+                if let Some(menu) = &menu {
+                    let from = ui.cursor().top();
+                    ui.scope(|ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(Rect::everything_below(line_top - tall * open)));
+                        self.question(ui, to, menu, place.height() * 0.5, true);
+                        ui.add_space(4.0);
+                    });
+                    now_tall = ui.cursor().top() - from;
+                }
                 self.waiting_pictures(ui, to);
-                let (asked, _) = self.draft_field(ui, to, room, &format!("Écris à {shown}  (Maj+Entrée : à la ligne)"), false);
+                let hint = menu.as_ref().map_or_else(|| format!("Écris à {shown}  (Maj+Entrée : à la ligne)"), |menu| asked::hint(menu).to_owned());
+                let (asked, _) = self.draft_field(ui, to, room, &hint, false);
                 send = asked;
                 ui.allocate_ui_with_layout(vec2(room, 34.0), Layout::right_to_left(Align::Center), |ui| {
                     send |= self.send_button(ui, to);
@@ -1043,11 +1065,19 @@ impl App {
         }).inner;
         // Writing to an agent is told by a light rainbow round the bar.
         let time = self.drift(ui.ctx());
-        if glass {
-            ui.painter().set(under, glass::shape(drawn, 24.0, theme::CARD(), 0.45, 1.0));
+        let round = if glass { 24.0 } else { 16.0 };
+        let shown = drawn.with_min_y(egui::lerp((drawn.top() + now_tall)..=drawn.top(), open));
+        let tint = if menu.is_some() { asked::ground(theme::CARD()) } else { theme::CARD() };
+        // More of its colour under a question: a conversation is behind it.
+        let amount = if menu.is_some() { 0.86 } else { 0.45 };
+        ui.painter().set(under, if glass { glass::shape(shown, round, tint, amount, 1.0) } else { egui::Shape::rect_filled(shown, round, tint) });
+        if menu.is_some() {
+            ui.painter().rect_stroke(shown, round, asked::edge(), egui::StrokeKind::Inside);
+            self.chats.entry(to.id.clone()).or_default().asked.set_tall(ui.ctx(), now_tall);
+        } else {
+            theme::living_edge(ui.painter(), shown, round, time, led);
         }
-        theme::living_edge(ui.painter(), drawn, if glass { 24.0 } else { 16.0 }, time, led);
-        let tall = drawn.height() + 4.0;
+        let tall = drawn.height() - now_tall + 4.0;
         if (self.roulette.bar - tall).abs() > 0.5 {
             self.roulette.bar = tall;
             ui.ctx().request_repaint();
@@ -1060,7 +1090,7 @@ impl App {
         if !send {
             return None;
         }
-        self.send_draft(to);
+        self.answer_draft(to, menu.as_ref());
         (!own).then(|| faces[target].pane.clone())
     }
 }
