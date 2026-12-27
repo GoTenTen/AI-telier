@@ -188,6 +188,18 @@ pub fn find_prompt_box(rows: &[Vec<(char, bool)>]) -> Option<PromptBox> {
     Some(PromptBox { first, last, empty: !written })
 }
 
+/// What Claude Code shows in its empty line without predicting anything: how to start, and its own tips.
+const NOT_PREDICTED: [&str; 4] = ["Try \"", "Press ", "Type /", "Message @"];
+
+/// The next message Claude Code predicts, dim in its empty input line. Cut over
+/// several rows in a narrow window, it is put back in one.
+pub fn find_suggestion(rows: &[Vec<(char, bool)>]) -> Option<String> {
+    let found = find_prompt_box(rows).filter(|found| found.empty)?;
+    let text: String = rows[found.first + 1..found.last].iter().flat_map(|row| row.iter().map(|cell| cell.0).chain([' '])).collect();
+    let text = text.trim().trim_start_matches(['❯', '>']).split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty() && !NOT_PREDICTED.iter().any(|tip| text.starts_with(tip))).then_some(text)
+}
+
 /// A session stopped on a question only the player answers, with its own words for it.
 pub fn asks_the_player(screen: &str) -> bool {
     ["Requesting permission for", "Run this command?", "Do you trust", "Do you want to"].iter().any(|words| screen.contains(words))
@@ -258,20 +270,43 @@ impl Terminal {
 
     /// Where the program's own input line is on its screen, when it shows one.
     pub fn prompt_box(&self) -> Option<PromptBox> {
+        find_prompt_box(&self.rows()?)
+    }
+
+    /// The next message its program predicts, while nothing is written in its line.
+    pub fn suggestion(&self) -> Option<String> {
+        if self.spec.kind != "claude" || !self.alive() {
+            return None;
+        }
+        find_suggestion(&self.rows()?)
+    }
+
+    /// Its screen, each letter with whether it is dim. Nothing while scrolled back.
+    fn rows(&self) -> Option<Vec<Vec<(char, bool)>>> {
+        use alacritty_terminal::term::cell::Flags;
         let term = self.term.lock();
         if term.grid().display_offset() != 0 {
             return None;
         }
         let mut rows: Vec<Vec<(char, bool)>> = Vec::new();
         let mut line = None;
+        let mut cursor = false;
         for item in term.renderable_content().display_iter {
             if line != Some(item.point.line) {
+                cursor = false;
                 rows.push(Vec::new());
                 line = Some(item.point.line);
             }
-            rows.last_mut().expect("just pushed").push((item.cell.c, item.cell.flags.contains(alacritty_terminal::term::cell::Flags::DIM)));
+            let row = rows.last_mut().expect("just pushed");
+            let dim = item.cell.flags.contains(Flags::DIM);
+            // The cursor drawn on a suggestion's first letter hides that it is dim too.
+            if dim && cursor && let Some(before) = row.last_mut() {
+                before.1 = true;
+            }
+            cursor = item.cell.flags.contains(Flags::INVERSE);
+            row.push((item.cell.c, dim));
         }
-        find_prompt_box(&rows)
+        Some(rows)
     }
 
     /// The row of a shell's prompt: where its cursor is, while nothing full-screen
@@ -456,6 +491,17 @@ mod prompt_box_tests {
     fn claude_codes_box_is_found_with_its_suggestion_as_nothing() {
         let screen = rows(&["talk", "", "◐ medium", RULE, "❯\u{a0}~T~r~y ~i~t", RULE, "⏵⏵ auto mode on"]);
         assert_eq!(find_prompt_box(&screen), Some(PromptBox { first: 3, last: 5, empty: true }));
+    }
+
+    #[test]
+    fn what_claude_code_predicts_is_read_and_its_tips_are_not() {
+        let said = |lines: &[&str]| find_suggestion(&rows(lines));
+        assert_eq!(said(&[RULE, "❯\u{a0}~l~a~n~c~e ~l~e~s ~t~e~s~t~s", RULE]).as_deref(), Some("lance les tests"));
+        assert_eq!(said(&[RULE, "❯\u{a0}~l~a~n~c~e", "  ~l~e~s ~t~e~s~t~s", RULE]).as_deref(), Some("lance les tests"), "over two rows");
+        assert_eq!(said(&[RULE, "❯\u{a0}", RULE]), None);
+        assert_eq!(said(&[RULE, "❯\u{a0}lance", RULE]), None, "written by the player");
+        assert_eq!(said(&[RULE, "❯\u{a0}~T~r~y ~\"~f~i~x ~i~t~\"", RULE]), None, "how to start");
+        assert_eq!(said(&[RULE, "❯\u{a0}~P~r~e~s~s ~u~p", RULE]), None, "a tip");
     }
 
     #[test]

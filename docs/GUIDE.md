@@ -23,6 +23,8 @@ Pour installer l'app, voir [INSTALL.md](../INSTALL.md).
 - **Modèles 3D** : les objets faits avec Blender.
 - En bas du menu : Connexions, Modèle local, Terminal, Paramètres et Arrêter.
 - **Ctrl+K** cherche partout. **Ctrl+F** cherche dans la discussion. **Ctrl+Tab** passe à la suivante.
+- **Prédiction** : quand Claude devine ton prochain message, il l'affiche en gris dans la ligne
+  d'écriture vide. **Tab** ou **→** l'écrit ; tu peux le changer, puis Entrée l'envoie.
 
 Fermer une discussion ne la perd pas : elle reste en pause, et un clic la reprend. Les données
 sont dans `.atelier\app`, dans ton profil Windows.

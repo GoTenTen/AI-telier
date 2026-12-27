@@ -450,8 +450,7 @@ fn a_picture_and_its_words_reach_the_real_claude_together() {
     use atelier::terminal::{Spec, Terminal};
     let top = std::env::temp_dir().join(format!("atelier-send-{}", random_id()));
     let atelier = Atelier::new(Paths::under(&top), Options::default());
-    let hex = format!("{}{}{}{}", random_id(), random_id(), random_id(), random_id()).chars().filter(char::is_ascii_hexdigit).chain("0".repeat(32).chars()).take(32).collect::<String>();
-    let id = format!("{}-{}-4{}-8{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32]);
+    let id = conversation_id();
     let argv = [std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned()).as_str(), "--model", "haiku", "--session-id", &id].map(str::to_owned).to_vec();
     let spec = Spec { title: "Send".to_owned(), argv, folder: std::env::var("ATELIER_REAL_FOLDER").unwrap().into(), env: Default::default(), kind: "claude".to_owned(),
                       task: None, model: String::new(), effort: String::new() };
@@ -518,4 +517,54 @@ fn the_real_plans_in_tokens() {
     }
     println!("{}", fs::read_to_string(top.join(quota::FILE)).unwrap());
     fs::remove_dir_all(top).unwrap();
+}
+
+/// An id for a conversation of a test, to find its file and remove it.
+fn conversation_id() -> String {
+    let hex = format!("{}{}{}{}", random_id(), random_id(), random_id(), random_id()).chars().filter(char::is_ascii_hexdigit).chain("0".repeat(32).chars()).take(32).collect::<String>();
+    format!("{}-{}-4{}-8{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32])
+}
+
+/// What the real Claude Code predicts after an answer is read from its line. Two short
+/// messages to the smallest model. Started in ATELIER_REAL_FOLDER, which the player already trusted.
+#[test]
+#[ignore = "the real Claude Code, and a very little of the plan"]
+fn what_the_real_claude_predicts_is_read() {
+    use atelier::terminal::{Spec, Terminal};
+    let id = conversation_id();
+    let top = std::env::temp_dir().join(format!("atelier-predicts-{}", random_id()));
+    let atelier = Atelier::new(Paths::under(&top), Options::default());
+    let argv = [std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned()).as_str(), "--model", "haiku", "--session-id", &id].map(str::to_owned).to_vec();
+    let spec = Spec { title: "Predicts".to_owned(), argv, folder: std::env::var("ATELIER_REAL_FOLDER").unwrap().into(), env: Default::default(), kind: "claude".to_owned(),
+                      task: None, model: String::new(), effort: String::new() };
+    atelier::system::forget_parent_session();
+    let terminal = Terminal::start(spec, Arc::new(|| {})).unwrap();
+    let wait = |seconds: u64, check: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while started.elapsed().as_secs() < seconds {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    assert!(wait(40, &|| terminal.prompt_box().is_some()), "no prompt:\n{}", terminal.screen_text());
+    std::thread::sleep(Duration::from_secs(1));
+    println!("[real] at the start: {:?}\n{}", terminal.suggestion(), terminal.screen_text());
+    assert_eq!(terminal.suggestion(), None, "how to start is no prediction");
+    // Claude Code predicts from the second answer on.
+    for (message, seconds) in [("Propose en une phrase un plan en deux étapes pour ranger un bureau, sans outil, et demande si tu détailles l'étape 1.", 12), ("Oui, détaille l'étape 1 en une phrase, puis demande si tu passes à l'étape 2.", 45)] {
+        atelier.send_text(&terminal, message);
+        let predicted = wait(seconds, &|| terminal.suggestion().is_some());
+        println!("[real] {predicted} {:?}\n{}", terminal.suggestion(), terminal.screen_text());
+    }
+    let last = terminal.suggestion();
+    terminal.close();
+    let _ = fs::remove_dir_all(&top);
+    let home = std::env::var("USERPROFILE").map(std::path::PathBuf::from).unwrap().join(".claude");
+    for folder in fs::read_dir(home.join("projects")).unwrap().flatten() {
+        let _ = fs::remove_file(folder.path().join(format!("{id}.jsonl"))); // only this test's own conversation
+    }
+    assert!(last.is_some(), "nothing predicted");
 }

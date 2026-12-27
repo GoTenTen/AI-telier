@@ -3588,6 +3588,55 @@ fn the_roulettes_bar_writes_to_the_chief_or_to_the_agent() {
     atelier.shutdown();
 }
 
+/// What Claude Code predicts shows in the empty line of a chat, in the grid and in the
+/// roulette's bar. Tab or the right arrow writes it there; nothing goes before Enter.
+#[test]
+fn what_claude_predicts_is_completed_in_the_line() {
+    let _guard = one_at_a_time();
+    for layout in ["grid", "roulette"] {
+        let world = World::new();
+        let atelier = &world.atelier;
+        for (key, value) in [("layout", layout), ("aesthetic", "on")] {
+            atelier.change_setting(key, value).unwrap();
+        }
+        let mut window = world.window();
+        frames(&mut window);
+        let terminal = atelier.open_free_session("claude").unwrap();
+        wait_until(&mut window, "its input line", || terminal.prompt_box().is_some());
+        window.state_mut().show_terminal(&terminal.id);
+        turned(&mut window);
+        let line = |w: &Harness<'_, App>| w.get_by_label("Message à Claude").value().unwrap_or_default();
+        for key in [egui::Key::Tab, egui::Key::ArrowRight] {
+            atelier.send_text(&terminal, "suggest:lance les tests");
+            wait_until(&mut window, "the prediction", || terminal.suggestion().as_deref() == Some("lance les tests"));
+            window.get_by_label("Message à Claude").focus();
+            frames(&mut window);
+            assert_eq!(line(&window), "", "only shown");
+            window.key_press(key);
+            frames(&mut window);
+            assert_eq!(line(&window), "lance les tests", "{layout} {key:?}");
+            assert!(!terminal.screen_text().contains("received: lance"), "not sent yet");
+            // Still in the line, after it.
+            window.get_by_label("Message à Claude").type_text(" vite");
+            window.key_press(egui::Key::Enter);
+            wait_until(&mut window, "sent", || terminal.screen_text().contains("received: lance les tests vite"));
+            frames(&mut window);
+            assert_eq!(line(&window), "");
+        }
+        // Something else written: the prediction is left alone.
+        atelier.send_text(&terminal, "suggest:lance les tests");
+        wait_until(&mut window, "the prediction", || terminal.suggestion().is_some());
+        let field = window.get_by_label("Message à Claude");
+        field.focus();
+        field.type_text("non");
+        frames(&mut window);
+        window.key_press(egui::Key::ArrowRight);
+        frames(&mut window);
+        assert_eq!(line(&window), "non");
+        atelier.shutdown();
+    }
+}
+
 /// What is dictated in the roulette's bar goes into its line, for the agent
 /// in the middle.
 #[test]
