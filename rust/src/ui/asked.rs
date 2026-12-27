@@ -217,7 +217,8 @@ impl App {
         let open = theme::spring(ui.ctx(), egui::Id::new(("asked", &terminal.id)), menu.is_some(), theme::lasts(0.3));
         let Some(menu) = menu else { return };
         let asked = &self.chats.entry(terminal.id.clone()).or_default().asked;
-        let line = if own_line { asked.line } else { 0.0 };
+        // As much as it has without a question, at the least.
+        let line = if own_line { asked.line.max(40.0) } else { 0.0 };
         let (tall, line_top) = (asked.tall, inner.bottom() - line);
         let place = Rect::from_min_max(pos2(inner.left(), line_top - tall), pos2(inner.right(), inner.bottom() + 400.0));
         let shown = Rect::from_min_max(pos2(inner.left(), line_top - tall * open), inner.max).expand(8.0);
