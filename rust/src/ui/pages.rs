@@ -6,17 +6,16 @@ use std::collections::HashMap;
 use super::sign::Sign;
 use super::*;
 
-/// The places of the side bar, in order: the page, its name, its icon, and the
-/// small heading over it, if one starts there.
-const PLACES: [(Tab, &str, char, Option<&str>); 7] = [
-    (Tab::Home, "Accueil", icon::HOME, None),
-    (Tab::Work, "Travail", icon::TASK, None),
-    (Tab::Projects, "Mes projets", icon::FOLDER, None),
-    (Tab::Models, "Modèles 3D", icon::CUBE, None),
-    (Tab::Links, "Connexions", icon::LINK, Some("")),
-    (Tab::Model, "Modèle local", icon::ROBOT, None),
-    (Tab::Settings, "Paramètres", icon::SETTINGS, None),
+/// The places of the side bar, in order: the page, its name and its icon.
+const PLACES: [(Tab, &str, char); 4] = [
+    (Tab::Home, "Accueil", icon::HOME),
+    (Tab::Work, "Travail", icon::TASK),
+    (Tab::Projects, "Mes projets", icon::FOLDER),
+    (Tab::Models, "Modèles 3D", icon::CUBE),
 ];
+
+/// The pages opened from the foot of the bar.
+const FOOT: [(Tab, &str); 4] = [(Tab::Usage, "Consommation"), (Tab::Links, "Connexions"), (Tab::Model, "Modèle local"), (Tab::Settings, "Paramètres")];
 
 /// Where the quick search leads.
 #[derive(Clone)]
@@ -403,7 +402,7 @@ impl App {
         let wanted = plain(text.trim());
         let fits = |title: &str, under: &str| wanted.is_empty() || plain(title).contains(&wanted) || plain(under).contains(&wanted);
         let mut found = Vec::new();
-        for (tab, label) in PLACES.iter().map(|place| (place.0, place.1)).chain([(Tab::Usage, "Consommation")]) {
+        for (tab, label) in PLACES.iter().map(|place| (place.0, place.1)).chain(FOOT) {
             if !wanted.is_empty() && fits(label, "") {
                 found.push(("Page", label.to_owned(), "Dans la barre".to_owned(), Found::Page(tab)));
             }
@@ -450,17 +449,13 @@ impl App {
     }
 
     /// Those places of the side bar, one under the other.
-    pub(super) fn nav(&mut self, ui: &mut egui::Ui, places: std::ops::Range<usize>) {
+    pub(super) fn nav(&mut self, ui: &mut egui::Ui) {
         let waiting = self.waiting.len();
         let sessions = self.state["terminals"].as_array().map_or(0, |t| t.iter().filter(|t| t["kind"] != "login").count())
             + self.state["agents"].as_array().map_or(0, |a| a.iter().filter(|a| a["status"] == "running" || a["status"] == "queued").count());
         let current = self.current_project();
         let models = self.library.models().iter().filter(|m| m["project"] == current.as_str()).count();
-        for (tab, label, glyph, heading) in PLACES[places].iter().copied() {
-            if heading.is_some() {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
-                ui.painter().hline(rect.x_range().shrink(10.0), rect.center().y, egui::Stroke::new(1.0, theme::EDGE()));
-            }
+        for (tab, label, glyph) in PLACES {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
             let chosen = self.tab == tab;
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, label));
@@ -491,12 +486,6 @@ impl App {
                 let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.center().y - 9.0), size);
                 painter.rect_filled(pill, 9.0, if chosen { theme::ACCENT().gamma_multiply(0.18) } else { theme::IDLE() });
                 painter.galley(pill.center() - words.size() / 2.0, words, colour);
-            }
-            // The local model's state, on its own line: nothing while it is off.
-            if tab == Tab::Model {
-                if let Some(light) = self.model_light() {
-                    painter.circle_filled(egui::pos2(rect.right() - 18.0, rect.center().y), 4.0, light);
-                }
             }
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 // The places go back to their top: a project's page closes.
