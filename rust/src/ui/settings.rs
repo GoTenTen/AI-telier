@@ -44,7 +44,7 @@ enum Panel {
 }
 
 /// The widest the settings go, the narrowest column of panels, and what is between two.
-const WIDEST: f32 = 1180.0;
+pub(super) const WIDEST: f32 = 1180.0;
 const COLUMN: f32 = 320.0;
 const GAP: f32 = 14.0;
 

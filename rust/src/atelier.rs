@@ -2979,7 +2979,7 @@ impl Atelier {
             "text_size" => value.parse::<u32>().is_ok_and(|size| (100..=200).contains(&size)),
             "layout" => value == "roulette" || value == "grid",
             "aesthetic_for" => ["both", "claude", "antigravity"].contains(&value),
-            "page" => ["home", "work", "projects", "models", "connections", "model", "settings"].contains(&value),
+            "page" => ["home", "work", "projects", "models", "connections", "model", "settings", "usage"].contains(&value),
             "page_project" => value.is_empty() || self.has_project(value),
             _ => false,
         };

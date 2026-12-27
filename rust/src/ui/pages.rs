@@ -225,6 +225,7 @@ impl App {
             Tab::Links => "connections",
             Tab::Model => "model",
             Tab::Settings => "settings",
+            Tab::Usage => "usage",
         };
         let _ = self.atelier.change_setting("page", page);
         let _ = self.atelier.change_setting("page_project", self.project_open.as_deref().filter(|_| self.tab == Tab::Projects).unwrap_or(""));
@@ -263,6 +264,8 @@ impl App {
         // Escape leaves a project's page; in a session, it is the session's.
         if back || (escape && !typing && self.project_open.is_some() && matches!(self.tab, Tab::Projects | Tab::Settings)) {
             self.back();
+        } else if escape && !typing && self.tab == Tab::Usage {
+            self.leave_usage();
         }
         // Not over a session: the keys are its own there.
         if new_task && self.tab != Tab::Work && !typing {
@@ -400,7 +403,7 @@ impl App {
         let wanted = plain(text.trim());
         let fits = |title: &str, under: &str| wanted.is_empty() || plain(title).contains(&wanted) || plain(under).contains(&wanted);
         let mut found = Vec::new();
-        for (tab, label, _, _) in PLACES {
+        for (tab, label) in PLACES.iter().map(|place| (place.0, place.1)).chain([(Tab::Usage, "Consommation")]) {
             if !wanted.is_empty() && fits(label, "") {
                 found.push(("Page", label.to_owned(), "Dans la barre".to_owned(), Found::Page(tab)));
             }
