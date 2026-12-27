@@ -304,15 +304,16 @@ impl App {
         self.state["settings"]["layout"] != "grid"
     }
 
-    /// The choice between the team and the two ways to show its sessions, at the right of the sessions' title.
-    pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect, size: f32) {
+    /// The choice between the team and the two ways to show its sessions, over the sessions, at the right.
+    pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
+        const SIZE: f32 = 13.5;
         let roulette = self.shows_roulette();
         let mut right = row.right() - 2.0;
         let mut places = Rect::NOTHING;
         let under = ui.painter().add(egui::Shape::Noop);
         for (label, value, on) in [("Grille", "grid", !self.team && !roulette), ("Roulette", "roulette", !self.team && roulette), ("Équipe", "team", self.team)] {
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(size), Color32::PLACEHOLDER);
-            let place = Rect::from_min_size(pos2(right - galley.size().x - size, row.top()), vec2(galley.size().x + size, row.height()));
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(SIZE), Color32::PLACEHOLDER);
+            let place = Rect::from_min_size(pos2(right - galley.size().x - SIZE, row.top()), vec2(galley.size().x + SIZE, row.height()));
             let response = ui.interact(place, egui::Id::new(("layout", value)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Affichage : {label}")));
             places = places.union(place);
@@ -472,14 +473,13 @@ impl App {
         let whole = ui.available_rect_before_wrap();
         ui.allocate_rect(whole, Sense::hover());
         let glass = self.finish() == Finish::Glass;
-        ground(ui, whole);
         // How far the middle card goes under the controls, sliding from one to the other.
         let over = glass && aside.is_none() && self.goes_under(&faces[self.roulette.index], open);
         let under = theme::spring(ui.ctx(), egui::Id::new("roulette-under"), over, theme::lasts(0.25));
         let floor = whole.bottom();
         let whole = whole.with_max_y(floor - 12.0 * under);
-        // With glass even one session has its icon, beside the button that puts it under or above.
-        let medals = if (count > 1 || glass) && whole.height() > 420.0 { MEDALS } else { 0.0 };
+        // Even one session has its icon; with glass, the button that puts it under or above is beside it.
+        let medals = if whole.height() > 420.0 { MEDALS } else { 0.0 };
         self.turning(ui, &faces, under, Rect::from_min_max(pos2(whole.left(), whole.bottom() - self.roulette.bar - medals), whole.right_bottom() - vec2(0.0, self.roulette.bar)));
         // Blender is looked at, not written to: beside it, the bar is for the other.
         let here = match aside {
@@ -579,7 +579,7 @@ impl App {
         }
     }
 
-    /// Whether the medallions are in one bar of glass, or free as they always were.
+    /// Whether the medallions are in one bar, or free as they always were.
     pub(super) fn medals_in_bar(&self) -> bool {
         self.state["settings"]["medals"] == "bar"
     }
@@ -940,7 +940,7 @@ impl App {
     fn medals(&mut self, ui: &mut egui::Ui, faces: &[Face], row: Rect) -> Option<usize> {
         let (index, offset, count) = (self.roulette.index, self.roulette.offset, faces.len());
         let glass = self.finish() == Finish::Glass;
-        let in_bar = glass && self.medals_in_bar();
+        let in_bar = self.medals_in_bar();
         // Closer together when there are many.
         let step = if in_bar { 52.0_f32 } else { MEDAL_STEP }.min((row.width() - 80.0) / count as f32);
         if in_bar {
@@ -949,7 +949,11 @@ impl App {
             let middle = row.center().x;
             let place = Rect::from_min_max(pos2(middle + first * step - 32.0, row.top() + 8.0), pos2(middle + last * step + 32.0, row.top() + 68.0));
             ui.interact(place, egui::Id::new("medals-bar"), Sense::click());
-            glass::pane(ui.painter(), place, 30.0, theme::CARD(), 0.4);
+            if glass {
+                glass::pane(ui.painter(), place, 30.0, theme::CARD(), 0.4);
+            } else {
+                ui.painter().rect(place, 30.0, theme::CARD(), Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
+            }
         }
         let mut chosen = None;
         let mut order: Vec<(usize, f32)> = (0..count).map(|at| (at, distance(at, index, offset, count))).collect();
@@ -1131,20 +1135,15 @@ fn conversation(painter: &egui::Painter, body: Rect, items: &[Item]) {
     }
 }
 
-/// The dark ground behind the sessions, up to the top of the window when the way to
-/// look at them is over them. Glass has the window's background instead.
-pub(super) fn ground(ui: &egui::Ui, whole: Rect) {
+/// The dark ground behind the sessions and the choice of how to look at them, which is
+/// drawn after it. Glass has the window's background instead.
+pub(super) fn ground(ui: &egui::Ui) {
     if theme::is_glass() {
         return;
     }
-    let place = whole.expand(8.0);
-    if theme::is_plain() {
-        let mut painter = ui.painter().clone();
-        painter.set_clip_rect(ui.ctx().content_rect());
-        painter.rect_filled(place.with_min_y(0.0), 0.0, theme::DEEP());
-    } else {
-        ui.painter().rect_filled(place, 0.0, theme::DEEP());
-    }
+    let mut painter = ui.painter().clone();
+    painter.set_clip_rect(ui.ctx().content_rect());
+    painter.rect_filled(ui.available_rect_before_wrap().expand(8.0), 0.0, theme::DEEP());
 }
 
 /// A round button at a side of the stage. True when clicked.

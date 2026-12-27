@@ -1683,9 +1683,8 @@ impl App {
             // Nothing in it may widen the panel: what is too long is cut.
             ui.set_max_width(width);
             block(ui, |ui| self.start_area(ui));
-            // Dressed otherwise, what is set once waits at the foot with the figures.
-            let places = if self.finish() == Finish::Usual { 0..7 } else { 0..4 };
-            block(ui, |ui| self.nav(ui, places));
+            // What is set once waits at the foot, with the figures.
+            block(ui, |ui| self.nav(ui));
             self.running(ui);
         });
     }
@@ -1832,9 +1831,6 @@ impl App {
     fn sessions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         ui.painter().text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "En cours", theme::bold(12.5), theme::WEAK());
-        if self.finish() == Finish::Usual {
-            self.layout_switch(ui, rect, 12.0);
-        }
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
@@ -2889,54 +2885,12 @@ impl App {
         });
     }
 
+    /// The foot of the menu: the plans, then what is set once. The same in every finish.
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        hub(ui, |ui| self.footer_block(ui));
-    }
-
-    fn footer_block(&mut self, ui: &mut egui::Ui) {
-        if self.finish() != Finish::Usual {
+        hub(ui, |ui| {
             self.rings(ui);
             self.dock(ui);
-            return;
-        }
-        let most = self.state["usage"]["limits"].as_array().into_iter().flatten().filter_map(|l| l["percent"].as_f64()).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p))));
-        let open = self.tab == Tab::Usage;
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
-        let painter = ui.painter();
-        if response.hovered() {
-            painter.rect_filled(rect, 6.0, theme::IDLE());
-        } else if open {
-            painter.rect_filled(rect, 6.0, theme::ACCENT().gamma_multiply(0.16));
-        }
-        painter.text(egui::pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
-        let arrow = egui::pos2(rect.right() - 12.0, rect.center().y);
-        match theme::icon_font(10.0) {
-            Some(font) => painter.text(arrow, egui::Align2::CENTER_CENTER, icon::CHEVRON_RIGHT, font, theme::WEAK()),
-            None => painter.text(arrow, egui::Align2::CENTER_CENTER, "▸", egui::FontId::proportional(12.0), theme::WEAK()),
-        };
-        // The plan's highest figure says enough here.
-        if let Some(most) = most {
-            let colour = if most >= 90.0 { BAD } else if most >= 70.0 { WAIT } else { OK };
-            let said = painter.text(egui::pos2(rect.right() - 28.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("Claude {most:.0} %"), egui::FontId::proportional(12.0), theme::TEXT());
-            painter.circle_filled(egui::pos2(said.left() - 9.0, rect.center().y), 3.0, colour);
-        }
-        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Voir le détail de la consommation").clicked() && !open {
-            self.go(Tab::Usage, None);
-        }
-        block_rule(ui);
-        ui.horizontal(|ui| {
-            let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-            if icon_button(ui, Some(icon::TERMINAL), "Terminal", Look::Plain, Some(half)).clicked() {
-                match self.atelier.open_shell() {
-                    Ok(terminal) => self.reveal_terminal(&terminal.id),
-                    Err(problem) => self.notice = problem.to_string(),
-                }
-            }
-            if icon_button(ui, Some(icon::POWER), "Arrêter", Look::Danger, Some(half)).on_hover_text("Ferme l'Ai-telier et tout ce qui tourne dedans").clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
         });
     }
 
@@ -3046,13 +3000,14 @@ impl App {
             self.welcome(ui);
             return;
         }
-        if self.finish() != Finish::Usual {
-            // The way to look at the sessions, over them, at the right.
-            let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            self.layout_switch(ui, strip.with_max_x(strip.right() - 6.0).shrink2(vec2(0.0, 2.0)), 13.5);
-        }
         // A session asked for is shown where it can be worked in.
         self.team &= self.reveal.is_none();
+        if self.team || self.shows_roulette() {
+            roulette::ground(ui);
+        }
+        // The way to look at the sessions, over them, at the right.
+        let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        self.layout_switch(ui, strip.with_max_x(strip.right() - 6.0).shrink2(vec2(0.0, 2.0)));
         if self.team {
             // No session has the keyboard here: what is typed or pasted goes to none unseen.
             self.focused = None;
@@ -3316,10 +3271,6 @@ impl App {
             if let Some(steps) = steps.as_ref().filter(|_| self.shows_roulette()) {
                 self.steps_words(ui, steps);
             }
-            if self.finish() == Finish::Usual {
-                self.session_actions(ui, terminal, task.as_ref());
-                return;
-            }
             self.session_menu(ui, terminal);
         }));
         if with_tools {
@@ -3390,7 +3341,7 @@ impl App {
         }
     }
 
-    /// What can be done with a session: one after the other in its top bar, or in its menu.
+    /// What can be done with a session, in its menu.
     fn session_actions(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, task: Option<&Value>) {
         self.chat_switch(ui, terminal);
         if let Some(task) = task {
@@ -3405,9 +3356,6 @@ impl App {
                     self.notice = problem.to_string();
                 }
                 self.read_state();
-            }
-            if self.finish() == Finish::Usual {
-                self.tests_state(ui, task);
             }
             if tiny(ui, "Pause").clicked() {
                 self.atelier.close_terminal(&terminal.id);
@@ -4704,28 +4652,7 @@ impl App {
         }
     }
 
-    /// The side panel folded away: a button to bring it back, and how many sessions wait.
-    fn rail(&mut self, ui: &mut egui::Ui) {
-        if self.finish() != Finish::Usual {
-            return self.rail_bubble(ui);
-        }
-        ui.vertical_centered(|ui| {
-            ui.add_space(4.0);
-            if fold_button(ui, false).clicked() {
-                self.setting("side", "open");
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            self.home_button(ui, rect);
-            let waiting = self.waiting.len();
-            if waiting > 0 {
-                ui.add_space(8.0);
-                ui.label(RichText::new(waiting.to_string()).font(theme::bold(14.0)).color(WAIT))
-                    .on_hover_text(format!("{waiting} session(s) t'attendent"));
-            }
-        });
-    }
-
-    /// Where that bubble is: taller with a number under its arrow.
+    /// Where the bubble of the folded side panel is: taller with a number under its arrow.
     fn rail_place(&self, ctx: &egui::Context) -> egui::Rect {
         let number = !self.waiting.is_empty() || !self.atelier.terminals().is_empty() || !self.atelier.agents().is_empty();
         egui::Rect::from_min_size(ctx.content_rect().min + vec2(6.0, 8.0), vec2(36.0, if number { 94.0 } else { 70.0 }))
@@ -4898,8 +4825,8 @@ impl App {
         // A probe shows one moment of it folding: ATELIER_PROBE_FOLD=0.6.
         let moment = std::env::var("ATELIER_PROBE_FOLD").ok().filter(|_| self.probe.is_some()).and_then(|at| at.parse().ok());
         let shown = moment.unwrap_or(shown);
-        // Glass keeps a little room around it.
-        let off = if glass { 8.0 } else { 0.0 };
+        // The room glass keeps around it; the others too, so that every button keeps its place.
+        let off = 8.0;
         let margin = (6.0 + (6.0 + off) * shown).round() as i8;
         let frame = egui::Frame::new().fill(if glass { Color32::TRANSPARENT } else { theme::SIDE() }).inner_margin(margin);
         egui::Panel::left("side").exact_size(RAIL + (SIDE + off - RAIL) * shown).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
@@ -4934,7 +4861,7 @@ impl App {
             if shown >= 1.0 {
                 self.side(ui);
             } else if shown <= 0.0 {
-                self.rail(ui);
+                self.rail_bubble(ui);
             }
         });
         self.keys(&ctx);

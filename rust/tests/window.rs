@@ -158,12 +158,16 @@ fn settings(window: &mut Harness<'_, App>, subject: &str) {
     frames(window);
 }
 
+/// The menu of what can be done with a session.
+const ACTIONS: &str = "Actions de la session";
+
 fn click(window: &mut Harness<'_, App>, label: &str) {
     // What the bar keeps folded: unfolded first.
     if window.query_by_label(label).is_none() {
         let behind = match label {
             "Session libre" | "Nouveau super agent" | "Nouvel agent local" => Some("Autres façons de commencer"),
             "Ajouter un compte" => Some("Réglages des sessions"),
+            "Voir le terminal" | "Voir le chat" | "Changements" | "Pause" | "Supprimer" | "Fermer" => Some(ACTIONS),
             _ => None,
         };
         if let Some(behind) = behind {
@@ -233,6 +237,8 @@ fn a_new_task_starts_from_its_dialog() {
     assert!(run["cwd"].as_str().unwrap().ends_with("tache-1"));
     assert!(git(&["branch", "--list", "atelier/*"], &world.repo).unwrap().contains("atelier/"));
     wait_until(&mut window, "its panel to appear", || !world.atelier.terminals().is_empty());
+    frames(&mut window);
+    click(&mut window, ACTIONS);
     assert!(window.query_by_label("Changements").is_some());
     assert!(window.query_by_label("Pause").is_some());
     click(&mut window, "Pause");
@@ -295,7 +301,6 @@ fn a_session_libre_and_a_missing_program() {
     click(&mut window, "Session libre");
     wait_until(&mut window, "the session", || !world.cli_runs().is_empty());
     assert!(world.cli_runs()[0]["cwd"].as_str().unwrap().ends_with("conductor"));
-    assert!(window.query_by_label("Fermer").is_some());
     click(&mut window, "Fermer");
     assert!(world.atelier.terminals().is_empty());
 }
@@ -1755,7 +1760,7 @@ fn the_places_are_listed_down_the_side_bar() {
     let world = World::new();
     let mut window = world.window();
     frames(&mut window);
-    let names = ["Accueil", "Travail", "Mes projets", "Modèles 3D", "Connexions", "Modèle local", "Paramètres"];
+    let names = ["Accueil", "Travail", "Mes projets", "Modèles 3D"];
     let rects: Vec<egui::Rect> = names.iter().map(|name| window.get_by_label(name).rect()).collect();
     for pair in rects.windows(2) {
         assert!(pair[0].bottom() <= pair[1].top() + 0.5, "one under the other, in order: {rects:?}");
@@ -3375,7 +3380,8 @@ fn the_aesthetic_mode_shows_an_antigravity_session_as_a_chat() {
     assert!(atelier.change_setting("aesthetic_for", "nobody").is_err());
     atelier.change_setting("aesthetic_for", "claude").unwrap();
     wait_for(&mut window, "its terminal", |w| w.query_by_label("Message à Antigravity").is_none());
-    assert!(window.query_by_label("Voir le chat").is_none() && window.query_by_label("Voir le terminal").is_none(), "no switch either");
+    click(&mut window, ACTIONS);
+    assert!(window.query_by_label("Fermer").is_some() && window.query_by_label("Voir le chat").is_none() && window.query_by_label("Voir le terminal").is_none(), "no switch either");
     atelier.change_setting("aesthetic_for", "antigravity").unwrap();
     wait_for(&mut window, "the chat again", |w| w.query_by_label("Message à Antigravity").is_some());
 
@@ -3398,6 +3404,7 @@ fn the_aesthetic_mode_shows_an_antigravity_session_as_a_chat() {
     wait_for(&mut window, "the question", |w| w.query_by_label("Répondre dans le terminal").is_some());
     click(&mut window, "Répondre dans le terminal");
     assert!(window.query_by_label("Message à Antigravity").is_none(), "its terminal");
+    click(&mut window, ACTIONS);
     assert!(window.query_by_label("Voir le chat").is_some(), "and back on demand");
     atelier.shutdown();
 }
@@ -4428,9 +4435,7 @@ fn the_plans_have_their_page_in_every_finish() {
     world.atelier.shutdown();
 }
 
-/// The three finishes are chosen in the settings. Dressed otherwise than usual, the ways to
-/// look at the sessions are over them and what is done with one is in its menu; with glass,
-/// a discussion goes under the roulette's controls or stops above them, from a button.
+/// The three finishes are chosen in the settings, and do the same things; with glass, a discussion goes under the roulette's controls or stops above them, from a button.
 #[test]
 fn the_window_is_dressed_in_glass_or_without_effects() {
     let _guard = one_at_a_time();
@@ -4448,15 +4453,14 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
     window.state_mut().show_terminal(&session.id);
     turned(&mut window);
     let (over, above) = ("Laisser la discussion passer derrière les commandes", "Arrêter la discussion au-dessus des commandes");
-    assert!(window.query_by_label("Actions de la session").is_none() && window.query_by_label(over).is_none(), "nothing new in the usual one");
-    assert!(window.query_by_label("Voir le terminal").is_some());
+    assert!(window.query_by_label("Actions de la session").is_some() && window.query_by_label(over).is_none(), "nothing goes under what is not glass");
 
     for (label, finish) in [("Verre", "glass"), ("Performance", "performance"), ("Classique", "usual"), ("Verre", "glass")] {
         settings(&mut window, "Apparence");
         click(&mut window, label);
         frames(&mut window);
         assert_eq!(atelier.config()["settings"]["finish"], finish);
-        assert_eq!(window.query_by_label("Dans une barre").is_some(), finish == "glass", "the icons' choice is for glass");
+        assert!(window.query_by_label("Dans une barre").is_some(), "{finish}: the icons' choice");
         window.state_mut().show_terminal(&session.id);
         turned(&mut window);
         for view in ["Équipe", "Grille", "Roulette"] {
@@ -4465,8 +4469,7 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
         }
         window.state_mut().show_terminal(&session.id);
         turned(&mut window);
-        assert_eq!(window.query_by_label("Voir le terminal").is_some(), finish == "usual");
-        assert_eq!(window.query_by_label("Actions de la session").is_some(), finish != "usual");
+        assert!(window.query_by_label("Actions de la session").is_some(), "{finish}");
         assert_eq!(window.query_by_label(over).is_some(), finish == "glass");
         assert!(window.query_by_label("Message à Claude").is_some(), "{finish}: still written to");
     }
@@ -4839,7 +4842,47 @@ fn the_version_before_can_be_put_back() {
     world.atelier.shutdown();
 }
 
-/// The foot of the menu in the new finishes: rings that unfold the figures, then icons that all have a name.
+/// Whatever the finish, the same buttons at the same place: in the menu, folded or not, and over a session.
+#[test]
+fn every_button_keeps_its_place_in_every_finish() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on")] {
+        world.atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let session = world.atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    window.state_mut().show_terminal(&session.id);
+    let menu = ["Replier le menu", "Thème clair", "Nouvelle tâche", "Autres façons de commencer", "Accueil", "Travail", "Mes projets", "Modèles 3D",
+                "Consommation", "Connexions", "Modèle local", "Terminal", "Paramètres", "Arrêter", "Affichage : Équipe", "Affichage : Roulette", "Affichage : Grille"];
+    let folded = ["Déplier le menu", "Accueil"];
+    let mut first: Vec<egui::Rect> = Vec::new();
+    // Glass first: a test window wears its spacing only once a finish is chosen.
+    for finish in ["glass", "usual", "performance"] {
+        world.atelier.change_setting("finish", finish).unwrap();
+        wait_for(&mut window, "the finish", |w| atelier::theme::finish() == atelier::theme::finish_named(finish) && w.query_by_label("Replier le menu").is_some());
+        turned(&mut window);
+        let mut places: Vec<egui::Rect> = menu.iter().map(|name| window.query_by_label(name).unwrap_or_else(|| panic!("{finish}: no {name}")).rect()).collect();
+        assert!(window.query_by_label("Actions de la session").is_some(), "{finish}");
+        click(&mut window, "Replier le menu");
+        turned(&mut window);
+        places.extend(folded.iter().map(|name| window.get_by_label(name).rect()));
+        // Not by a click in the middle of the bubble: Home is there.
+        world.atelier.change_setting("side", "open").unwrap();
+        turned(&mut window);
+        if first.is_empty() {
+            first = places;
+            continue;
+        }
+        for (name, (was, is)) in menu.iter().chain(&folded).zip(first.iter().zip(&places)) {
+            assert!((was.center() - is.center()).length() < 2.0, "{finish}: {name} moved from {was:?} to {is:?}");
+        }
+    }
+    world.atelier.shutdown();
+}
+
+/// The foot of the menu: rings that open the figures, then icons that all have a name.
 #[test]
 fn the_foot_of_the_menu_is_rings_and_icons() {
     let _guard = one_at_a_time();
