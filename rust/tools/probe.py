@@ -11,7 +11,7 @@ SIDE   open or closed    LONG  the first conversation is long    TABLE  it has a
 SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
 sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
-ATELIER_PROBE_TEAM=1, ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
+ATELIER_PROBE_TEAM=1, ATELIER_PROBE_SWITCH=0,0.5 (another team, that moment of the change), ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
 USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """

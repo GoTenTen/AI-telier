@@ -4083,12 +4083,25 @@ fn the_team_shows_who_leads_whom() {
     assert!(top.bottom() < go.top() && go.top() == sounds.top() && go.bottom() < doors.top(), "{top:?} {go:?} {doors:?} {sounds:?}");
     assert!((doors.center().x - go.center().x).abs() < 1.0, "under its own leader");
 
-    // The session apart starts one of its own: it joins the team, its agent under it.
+    // The session apart starts one of its own: it has its own team, seen once it takes the other's place.
     let own = json!({"task": "Lights", "project": "Demo", "asked_by": atelier.lasting_id(&apart)});
     assert_eq!(atelier.route("POST", &["api".to_owned(), "subagents".to_owned()], own).0, 200);
-    wait_for(&mut window, "its own agent", |w| w.query_by_label("Sub agent : Lights").is_some());
-    assert!(window.query_by_label_contains("À part : ").is_none());
-    assert_eq!(window.query_all_by_label_contains("Chef d'orchestre : ").count(), 2);
+    wait_until(&mut window, "its own agent", || atelier.terminals().len() == 6);
+    frames(&mut window);
+    assert!(window.query_by_label("Sub agent : Lights").is_none(), "one team at a time");
+    let (first, second) = ("Session libre 1", "Session libre 2");
+    let pill = place(&window, "À part : ").center();
+    click(&mut window, &format!("À part : {second}"));
+    turned(&mut window);
+    turned(&mut window);
+    assert!(window.query_by_label(&format!("Chef d'orchestre : {second}")).is_some() && window.query_by_label("Sub agent : Lights").is_some());
+    assert!(window.query_by_label("Super agent : Go").is_none());
+    assert!((place(&window, "À part : ").center() - pill).length() < 1.0, "each at the other's place");
+    assert_eq!(atelier.chief().unwrap().id, chief.id, "who gets the requests does not change");
+    click(&mut window, &format!("À part : {first}"));
+    turned(&mut window);
+    turned(&mut window);
+    assert!(window.query_by_label("Sub agent : Doors").is_some() && window.query_by_label("Sub agent : Lights").is_none());
 
     // What is typed there goes to no session unseen.
     window.input_mut().events.push(egui::Event::Text("nowhere".to_owned()));
