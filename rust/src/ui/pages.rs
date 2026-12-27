@@ -110,7 +110,7 @@ pub(super) fn badge_colour(name: &str) -> Color32 {
 }
 
 /// A square with a name's first letter.
-fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
+pub(super) fn badge(painter: &egui::Painter, rect: egui::Rect, name: &str) {
     painter.rect_filled(rect, 6.0, badge_colour(name));
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(rect.height() * 0.55), Color32::WHITE);

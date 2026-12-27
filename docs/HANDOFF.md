@@ -917,3 +917,12 @@ son allure (blocs encadrés, coins à 7 px, néon).
   Propre à Performance : le fond animé, grisé.
 - Corrigé : en Performance, Équipe/Roulette/Grille était recouvert par le fond de la roulette,
   donc invisible. `roulette::ground` est maintenant peint avant (`App::panels`).
+
+## Projets et discussions récents dans la barre (2026-12-27)
+
+- `ui/recent.rs`, sous « En cours » : « Projets récents » puis « Discussions récentes »,
+  4 lignes au plus chacun (`SHOWN`, limite voulue par le joueur pour l'instant).
+- Un projet est classé par sa dernière discussion ; un clic ouvre sa page sans changer le
+  projet actif. Au-delà de 4, « Tout voir › » mène à « Mes projets ».
+- Les discussions sont celles en pause : les ouvertes et les sessions libres sont déjà listées
+  dans « En cours », les terminées sont dans les archives.

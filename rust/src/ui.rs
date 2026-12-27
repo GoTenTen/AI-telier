@@ -27,6 +27,7 @@ mod opening;
 mod pages;
 mod pictures;
 mod progress;
+mod recent;
 mod roulette;
 mod settings;
 mod sign;
@@ -1686,6 +1687,7 @@ impl App {
             // What is set once waits at the foot, with the figures.
             block(ui, |ui| self.nav(ui));
             self.running(ui);
+            self.recent(ui);
         });
     }
 
