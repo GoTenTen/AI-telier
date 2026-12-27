@@ -830,7 +830,7 @@ impl App {
                         for agent in &agents {
                             let status = agent["status"].as_str().unwrap_or("");
                             let title = agent["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Agent local");
-                            if self.row(ui, Mark::Dot, status_colour(status), title, &format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)))) {
+                            if self.row(ui, agent["id"].as_str().unwrap_or(""), Mark::Dot, status_sign(status), title, &format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)))) {
                                 self.go(Tab::Work, None);
                                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
                             }
@@ -868,16 +868,7 @@ impl App {
     /// whose trunk comes down from `trunk`; says where the next one goes on from.
     fn discussion_row(&mut self, ui: &mut egui::Ui, task: &Value, terminal: Option<&Value>, placed: Placed) -> f32 {
         let (colour, mut state) = task_state(task, terminal);
-        let led = task["super"] == true || task["subagent"] == true;
-        let sign = match terminal {
-            None => Sign::Paused,
-            Some(t) if t["asking"] == true => Sign::Asks,
-            // As on the home page: a question in its last words counts.
-            Some(t) if self.atelier.terminals().iter().any(|open| t["id"] == open.id.as_str() && team::asks_in_words(open, t["working"] == true, led)) => Sign::Asks,
-            Some(t) if t["waiting"] == true => Sign::Done,
-            Some(t) if t["working"] == true => Sign::Works,
-            Some(_) => Sign::Ready,
-        };
+        let sign = terminal.map_or(Sign::Paused, |t| self.session_sign(t));
         if terminal.is_some() {
             state = sign.said().to_owned();
         }
@@ -924,7 +915,7 @@ impl App {
             painter.extend(Mark::of(task).shapes(egui::pos2(rect.left() + 16.0, rect.center().y), 6.0, colour));
             rect.left() + 30.0
         } else {
-            self.sign(ui, response.id, egui::pos2(rect.left() + 22.0, rect.center().y), 16.0, sign);
+            self.sign(ui.painter(), response.id, egui::pos2(rect.left() + 22.0, rect.center().y), 16.0, sign);
             rect.left() + 40.0
         };
         // At the right end what it did, and its three small buttons before, under the pointer only.

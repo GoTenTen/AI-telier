@@ -4145,12 +4145,25 @@ fn the_team_shows_who_leads_whom() {
     assert!(top.bottom() < go.top() && go.top() == sounds.top() && go.bottom() < doors.top(), "{top:?} {go:?} {doors:?} {sounds:?}");
     assert!((doors.center().x - go.center().x).abs() < 1.0, "under its own leader");
 
-    // The session apart starts one of its own: it joins the team, its agent under it.
+    // The session apart starts one of its own: it has its own team, seen once it takes the other's place.
     let own = json!({"task": "Lights", "project": "Demo", "asked_by": atelier.lasting_id(&apart)});
     assert_eq!(atelier.route("POST", &["api".to_owned(), "subagents".to_owned()], own).0, 200);
-    wait_for(&mut window, "its own agent", |w| w.query_by_label("Sub agent : Lights").is_some());
-    assert!(window.query_by_label_contains("À part : ").is_none());
-    assert_eq!(window.query_all_by_label_contains("Chef d'orchestre : ").count(), 2);
+    wait_until(&mut window, "its own agent", || atelier.terminals().len() == 6);
+    frames(&mut window);
+    assert!(window.query_by_label("Sub agent : Lights").is_none(), "one team at a time");
+    let (first, second) = ("Session libre 1", "Session libre 2");
+    let pill = place(&window, "À part : ").center();
+    click(&mut window, &format!("À part : {second}"));
+    turned(&mut window);
+    turned(&mut window);
+    assert!(window.query_by_label(&format!("Chef d'orchestre : {second}")).is_some() && window.query_by_label("Sub agent : Lights").is_some());
+    assert!(window.query_by_label("Super agent : Go").is_none());
+    assert!((place(&window, "À part : ").center() - pill).length() < 1.0, "each at the other's place");
+    assert_eq!(atelier.chief().unwrap().id, chief.id, "who gets the requests does not change");
+    click(&mut window, &format!("À part : {first}"));
+    turned(&mut window);
+    turned(&mut window);
+    assert!(window.query_by_label("Sub agent : Doors").is_some() && window.query_by_label("Sub agent : Lights").is_none());
 
     // What is typed there goes to no session unseen.
     window.input_mut().events.push(egui::Event::Text("nowhere".to_owned()));
@@ -4316,6 +4329,48 @@ fn a_session_shows_how_far_it_is() {
     assert!(window.query_by_label("2 sur 3").is_none(), "gone everywhere");
     atelier.open_free_session("claude").unwrap();
     assert!(asked_before && !told(&rules), "and no session is asked for its steps any more");
+    atelier.shutdown();
+}
+
+/// A page a session made opens beside its discussion, from its card or its menu. The page
+/// itself needs a real window: see tools/window_check.py.
+#[test]
+fn a_mock_up_opens_beside_its_discussion() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "grid"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let session = atelier.open_free_session("claude").unwrap();
+    atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("boutique.html");
+    fs::write(&page, "<h1>Boutique</h1>").unwrap();
+    let show = |id: &str, path: &std::path::Path, title: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "mcp__atelier__show_mockup",
+        "input": {"path": path.to_string_lossy().replace('\\', "/"), "title": title}}]}}));
+    let talk = format!("{}\n", json!({"type": "user", "message": {"content": "Une maquette ?"}})) + &show("m1", &page, "La boutique") + &show("m2", &folder.join("gone.html"), "Le menu");
+    fs::write(folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap())), talk).unwrap();
+    atelier.read_spent();
+    wait_for(&mut window, "its cards", |w| w.query_by_label("Ouvrir la maquette : La boutique").is_some() && w.query_by_label("Ouvrir la maquette : Le menu").is_some());
+    assert!(window.query_by_label("Fermer la maquette").is_none());
+    click(&mut window, "Ouvrir la maquette : La boutique");
+    wait_for(&mut window, "its panel", |w| w.query_by_label("Fermer la maquette").is_some());
+    let place = |label: &str| window.get_by_label(label).rect();
+    let (card, close) = (place("Ouvrir la maquette : La boutique"), place("Fermer la maquette"));
+    assert!(card.right() < close.left(), "the discussion beside it: {card:?} {close:?}");
+    click(&mut window, "Agrandir la maquette");
+    wait_for(&mut window, "all the room", |w| w.query_by_label("Réduire la maquette").is_some() && w.query_by_label("Ouvrir la maquette : La boutique").is_none());
+    click(&mut window, "Réduire la maquette");
+    wait_for(&mut window, "the discussion again", |w| w.query_by_label("Ouvrir la maquette : La boutique").is_some());
+    click(&mut window, "Fermer la maquette");
+    wait_for(&mut window, "closed", |w| w.query_by_label("Fermer la maquette").is_none());
+    let rules = fs::read_to_string(atelier.paths.data.join("conductor").join("CLAUDE.md")).unwrap();
+    assert!(rules.contains("show_mockup") && rules.contains("Never open it in a browser"));
     atelier.shutdown();
 }
 

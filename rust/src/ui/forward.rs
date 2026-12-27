@@ -60,8 +60,11 @@ impl App {
         let (open, tall) = (forward.open, forward.tall);
         let eased = egui::emath::easing::cubic_out(along);
         let face = &member.face;
-        let behind = ui.interact(whole, egui::Id::new("team-behind"), Sense::click());
-        ui.painter().rect_filled(whole.expand(8.0), 0.0, theme::DEEP().gamma_multiply(VEIL * eased));
+        // Up to the window's top: the choice of views is above the team, with nothing else there.
+        let window = ui.ctx().content_rect();
+        let dark = whole.expand(8.0).with_min_y(window.top()).intersect(window);
+        let behind = ui.interact(dark, egui::Id::new("team-behind"), Sense::click());
+        ui.painter().with_clip_rect(dark).rect_filled(dark, 0.0, theme::DEEP().gamma_multiply(VEIL * eased));
         let size = vec2(WIDE.min(whole.width() - 24.0), tall.min(whole.height() - 24.0));
         let place = Rect::from_center_size(whole.center(), size);
         let card = Rect::from_min_max(from.min.lerp(place.min, eased), from.max.lerp(place.max, eased));

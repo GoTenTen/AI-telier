@@ -605,6 +605,20 @@ Paramètres.
   `ATELIER_PROBE_TEAM=1`, et dans `ATELIER_PROBE_SESSIONS` `under:titre` pour un
   sub agent du dernier super agent, `own:titre` pour un de la dernière session libre.
 
+## Changer d'équipe (2026-12-28)
+
+- Une équipe = une session que personne ne dirige, et ceux sous elle. Chacune a
+  son propre chef, pour sa fonctionnalité (dit par le joueur) : montrer une autre
+  équipe ne change pas `Atelier::chief`.
+- Une seule en grand, à l'échelle qui la montre entière (`fit`, 0,35 à 1,2).
+  Les autres dans la barre du bas, un point de couleur par membre. Choisi par le joueur sur
+  `docs/maquettes/equipes.html` (n° 3). Un clic échange les places (`Teams::order`).
+- L'animation (`Switch`) : l'ancienne rentre dans la barre, la fiche du chef vient, puis
+  chaque lien pousse et fait apparaître son agent. Rien sans le fond animé. Sonde :
+  `ATELIER_PROBE_SWITCH=0,0.5` (place dans la barre, moment en secondes).
+- Un terminal ou Blender est aussi dans la barre ; un clic l'ouvre.
+- Le voile derrière une fiche va jusqu'en haut de la fenêtre.
+
 ## Lire et répondre depuis l'équipe (2026-12-20)
 
 - **Trois points jaunes** en haut à droite d'une cartouche : l'agent a une
@@ -665,7 +679,7 @@ graphique ne peut pas, `FAILED` donne un fond uni. Verre sur les commandes
 seulement : menu, choix de la vue, icônes, flèches, ligne d'écriture. Le fond
 animé est peint une fois sous toute la fenêtre (`App::draw`).
 - La carte passe derrière les commandes (`goes_under`) seulement pour un chat ;
-  jamais pour un terminal. Une question s'ouvre par-dessus (voir la dernière section).
+  jamais pour un terminal. Une question s'ouvre par-dessus (voir « Une question ouvre la ligne d'écriture »).
 - Les tests n'exécutent pas les `PaintCallback` : le verre se vérifie en photo.
 
 **Performance**. Tout passe par `theme::is_plain()`, `theme::lasts()`,
@@ -791,8 +805,8 @@ fermer, double-clic ou glisser pour restaurer). En fenêtre normale, celle de Wi
 Trois points tirés du guide d'Apple, validés sur maquette. **Pour le visuel, le joueur
 veut qu'on s'inspire d'Apple seulement**, pas des autres guides (Fluent, Carbon…).
 
-- `ui/sign.rs` : un signe par état (`Sign`), sur l'Accueil et la page Projet ; le menu de
-  gauche garde ses ronds et ses losanges. Bulle à trois points : question. Cercle ouvert
+- `ui/sign.rs` : un signe par état (`Sign`), sur l'Accueil, la page Projet, et depuis le
+  2026-12-28 le menu de gauche, la roulette et la grille (voir la fin du fichier). Bulle à trois points : question. Cercle ouvert
   qui tourne : travaille. Coche : a fini. Triangle : erreur (agents locaux). Deux barres :
   en pause. Rond : ouverte, sans rien faire. `becoming` dessine les passages : chaque
   signe a les mêmes morceaux (`Parts`) et se déforme en n'importe quel autre ; travail vers
@@ -960,3 +974,37 @@ jaune d'avant. La discussion ne bouge plus quand Claude pose une question.
 - Les chiffres du clavier choisissent seulement quand rien n'est en train d'être écrit.
 - Contrôle avec le vrai Claude : `cargo test --test real a_question_of -- --ignored`
   (`ATELIER_REAL_CLAUDE`, `ATELIER_REAL_FOLDER`). Photo : `FAKE_CLI_ASKS=1` avec `probe.py`.
+
+## Signes d'état dans le menu et la roulette (branche `claude/menu-signs`)
+
+Maquette validée par le joueur (`docs/maquettes/icones-et-maquettes.html`).
+
+- Le signe dit l'état ; qui dirige (`Mark` : rond de chef, losange de super agent) est en
+  petit et gris après le nom. La vue Équipe garde ses marques, elle dit déjà les rôles.
+- `App::session_sign` : la même réponse partout. Une question dans les derniers mots compte ;
+  elle est lue une fois par seconde dans `read_state` (`asks_in_words`), pas à chaque image.
+- « En petit, on ne voit pas les points bouger » : les trois points d'une question sautent
+  l'un après l'autre (`hop`), au lieu de seulement s'éclaircir.
+- Corrigé : au repos, l'anneau de « travaille » ne tournait pas (`Shown::ring`).
+
+## Maquettes dans l'app (branche `claude/mockups-in-app`)
+
+Demandé par le joueur : qu'un agent montre une maquette « sans ouvrir un onglet google ».
+
+- L'agent écrit un fichier .html et appelle `show_mockup` (`mcp.rs`, consigne dans
+  `assets/mockup.md`, donnée à toutes les sessions). La discussion montre une carte ; un clic
+  ouvre la page à droite (`ui/mockup.rs`). Aussi : « Voir la maquette » dans « ··· », et un clic
+  sur le lien d'un .html. Une session déjà ouverte avant la mise à jour n'a pas l'outil.
+- `page.rs` : la page est dessinée par WebView2 (moteur d'Edge, fourni avec Windows 11), avec
+  le paquet `wry`. C'est une fenêtre posée sur la nôtre : **rien de nous ne peut être dessiné
+  dessus**. Quand un menu, une bulle ou une fenêtre passe dessus, on la remplace par sa
+  photo, puis elle revient (`place_mockup`).
+- Ce que la page peut lire : les fichiers de page (html, css, js, images, sons) de son dossier,
+  et les bibliothèques de cdnjs, jsdelivr, unpkg et Google Fonts. Pas d'autre site, pas de
+  compte, pas de mémoire, pas de téléchargement. Un lien demande avant d'ouvrir le navigateur.
+- Le fichier est réécrit : la page se recharge seule (regardé toutes les 0,7 s).
+- À côté d'une maquette, la grille montre une discussion à la fois, comme la roulette.
+- Voir : `ATELIER_PROBE_MOCKUP=page.html` avec `tools/probe.py` (la photo de la page) ou, pour la
+  vraie page, `SHOTS=9 python tools/window_check.py out.png` (le reste de l'app n'y est pas).
+- Pas vérifié sur l'écran du joueur : le clavier qui passe de la page à la discussion
+  (`Page::leave`), et l'image pendant qu'on redimensionne.

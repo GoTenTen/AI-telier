@@ -2,7 +2,7 @@
 //! which keeps running behind. See `crate::chat` for what is read and how.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Stroke};
@@ -288,7 +288,7 @@ impl App {
         // A question the chat cannot draw as buttons (Antigravity's own): answered in the terminal.
         let elsewhere = alive && menu.is_none() && crate::terminal::asks_the_player(&screen);
         // In the roulette, the card is its frame.
-        if !self.shows_roulette() {
+        if !self.one_by_one() {
             ui.painter().rect_filled(rect, 8.0, theme::PANEL());
             ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
         }
@@ -522,6 +522,7 @@ impl App {
                 }
             }
         };
+        let showing = self.mockup.as_ref().map(|open| open.file.clone());
         let first = items.len().saturating_sub(chat.shown);
         if first > 0 {
             ui.vertical_centered(|ui| {
@@ -558,6 +559,15 @@ impl App {
                 }
                 Item::Note(text) => {
                     ui.vertical_centered(|ui| ui.label(RichText::new(text).small().color(theme::WEAK())));
+                }
+                Item::Tools(tools) if tools.family == Family::Mockup && !tools.failed() => {
+                    for call in &tools.calls {
+                        let file = PathBuf::from(call.detail.replace('/', "\\"));
+                        if mockup::card(ui, &call.title, &file, showing.as_ref() == Some(&file)) {
+                            // Its discussion stays beside it.
+                            self.reveal = Some(format!("t-{}", terminal.id));
+                        }
+                    }
                 }
                 Item::Tools(tools) => {
                     let open = chat.open.contains(&at);
@@ -989,6 +999,7 @@ fn family_icon(family: Family) -> char {
         Family::Plan => icon::CHECK,
         Family::Agent => icon::ROBOT,
         Family::Atelier => icon::TASK,
+        Family::Mockup => icon::SCREEN,
         Family::Other => '\u{E90F}',  // a tool
     }
 }

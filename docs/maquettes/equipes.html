@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Maquette vue Équipe</title>
+<meta name="claude:search" content="Maquette interactive de la vue Équipe de l'Ai-telier : une équipe d'agents en grand, les autres en petit à part. On clique sur une petite équipe pour échanger les places avec une animation de zoom, et on compare trois présentations. Fond sombre violet et bleu.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;padding:16px;background:#131217;color:#f1f0f4;font:15px/1.45 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto}h1{font-size:24px;line-height:1.1;margin:0 0 4px;font-weight:600}p{margin:0 0 12px;color:#b4b2bf;max-width:75ch}
+button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2px solid #7f99ff;outline-offset:2px}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.pick button{min-height:44px;padding:6px 16px;border-radius:22px;border:1px solid #4a4957;background:#1d1c23}
+.pick button[aria-pressed=true]{background:#33427f;border-color:#7f99ff}
+#box{position:relative;overflow:hidden;border-radius:14px;border:1px solid #34333d}
+#st{position:relative;width:1090px;height:800px;transform-origin:0 0;overflow:hidden;font-size:13px;
+background:radial-gradient(520px 420px at 42% 12%,#4a3570aa,transparent),radial-gradient(560px 460px at 88% 82%,#2f4588aa,transparent),radial-gradient(420px 420px at 0 88%,#12483f99,transparent),#101016}
+.team{position:absolute;left:0;top:0;transform-origin:0 0;transition:transform .62s cubic-bezier(.3,.05,.15,1),opacity .4s;z-index:3}
+.team.mini{pointer-events:none;z-index:2}.team.gone{opacity:0}
+.team svg.t{position:absolute;inset:0;overflow:visible}
+.k{position:absolute;width:212px;height:130px;background:#1b1a1e;border:1.2px solid #45434e;border-radius:11px;padding:9px 13px;transition:background .5s,border-color .5s;white-space:nowrap}
+.k.w{border-color:#6d8bff;box-shadow:0 0 14px #6d8bff55}.k.q{border-color:#e5b454}.k.o{border-color:#4c8258}
+.k>div{transition:opacity .35s}.r{display:flex;align-items:center;gap:9px}.k b,.f b{font-size:13.500px;font-weight:600}.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.m{color:#a9a7b3;font-size:12px}.ln{height:3px;border-radius:2px;background:#383741;margin:6px 0}.ln i{display:block;height:3px;border-radius:2px;background:#7f99ff}.o .ln i{background:#6abe78}
+.d{width:8px;height:8px;border-radius:50%;flex:none;background:#6abe78}.d.w{background:#7f99ff}.d.q{background:#e5b454}.d.c{background:#77757f}
+.k .big{position:absolute;inset:0;display:grid;place-items:center;opacity:0}.mini .k>div{opacity:0}.mini .k .big{opacity:1}
+.mini .k.w{background:#33427f}.mini .k.q{background:#77592a}.mini .k.o{background:#2f5539}.mini .k{border-width:4px;border-radius:26px}
+.f{position:absolute;border:1px solid #ffffff1f;background:#17161bd9;border-radius:16px;text-align:left;padding:0;box-shadow:0 8px 24px #0006;transition:background .15s,border-color .15s,transform .15s;z-index:1;animation:in .5s .15s both}
+@keyframes in{from{opacity:0}}
+.f:hover{background:#26252e;border-color:#ffffff4d;transform:translateY(-2px)}.f.q{border-color:#e5b454}
+.f .x{position:absolute;display:flex;flex-direction:column;gap:3px;justify-content:center}
+.q .say{color:#f0c674}.w .say{color:#a9baff}
+.cap{position:absolute;color:#b4b2bf;font-weight:600;z-index:1}
+.dots{display:flex;gap:4px;align-items:center}
+.pill{border-radius:24px!important;display:flex;align-items:center;gap:10px;padding:0 16px!important}
+.tot{position:absolute;right:18px;top:16px;text-align:right;color:#b4b2bf;font-size:12.500px;z-index:4}.ti{position:absolute;left:18px;top:14px;font-size:16px;font-weight:600;z-index:4}
+#say{min-height:3em;margin-top:12px}
+@media(prefers-reduced-motion:reduce){.team,.f,.k,.k>div{transition:none;animation:none}}
+</style></head><body><main>
+<h1>Changer d'équipe</h1><p>Clique sur une équipe à part : elle vient en grand et l'autre prend une place à part. Sessions inventées pour l'exemple.</p>
+<div class="pick" id="pick"><button data-v="0">1. Vignettes en bas</button><button data-v="1">2. Colonne à droite</button><button data-v="2">3. Barre compacte</button></div>
+<div id="box"><div id="st"></div></div><p id="say" aria-live="polite"></p></main>
+<script>{
+// name, model, state (w works, q asks, o done, c calm), doing, steps done, steps, tokens, leader
+const T=[
+{n:"Vaisseau du hub",m:[["Vaisseau du hub","Opus 5.6","w","Relit les sons",2,4,204],["Sons du vaisseau","Opus 5.6","w","Règle la distance",1,3,161,0],["Coque et ailes","Opus 5.6","o","Terminé",5,5,213,0],["Essai du lobby","Sonnet 5.6","w","Lance les tests",1,3,99,1]]},
+{n:"Boutique du labo",m:[["Boutique du labo","Opus 5.6","q","Te pose une question",3,6,310],["Prix des armes","Sonnet 5.6","o","Terminé",4,4,88,0],["Menu de gauche","Sonnet 5.6","w","Dessine les boutons",2,5,120,0]]},
+{n:"Idées saison 2",g:1,m:[["Idées saison 2","Gemini 3.8","c","Prête",0,0,42]]},
+{n:"Refonte map PVE",m:[["Refonte map PVE","Opus 5.6","w","Répartit le travail",4,8,420],["Grotte","Opus 5.6","w","Pose les rochers",2,4,190,0],["Forêt","Opus 5.6","w","Plante les arbres",3,6,230,0],["Village","Opus 5.6","o","Terminé",3,3,140,0],["Lumières","Sonnet 5.6","w","Règle les torches",1,3,60,1],["Rivière","Sonnet 5.6","o","Terminé",2,2,75,2],["Ponts","Sonnet 5.6","w","Mesure les écarts",1,2,51,2],["Marchands","Sonnet 5.6","o","Terminé",4,4,97,3]]}];
+const st=document.getElementById("st"),W=212,H=130,G=26,D=74;let v=0,cur=0,slots=[1,2,3];
+const lo=(g,s)=>g?`<svg width="${s}" height="${s}" viewBox="0 0 20 20" fill="none" stroke-width="3.4" stroke-linecap="round" style="flex:none"><path d="M3 17C6 14 7 3 10 3" stroke="#5b9cf5"/><path d="M10 3c3 0 4 11 7 14" stroke="#f0a04b"/></svg>`:`<svg width="${s}" height="${s}" viewBox="0 0 20 20" stroke="#dd7a57" stroke-width="2.2" style="flex:none"><path d="M10 1v18M1 10h18M3.6 3.6l12.8 12.8M16.4 3.6L3.6 16.4"/></svg>`;
+T.forEach((t,ti)=>{let x=0,deep=0;const P=[];const put=(i,l)=>{deep=Math.max(deep,l);const c=t.m.map((a,j)=>a[7]===i?j:-1).filter(j=>j>=0);c.forEach(j=>put(j,l+1));P[i]=[c.length?(P[c[0]][0]+P[c[c.length-1]][0])/2:(x+=W+G)-W-G,l*(H+D)]};put(0,0);
+t.w=x-G;t.h=deep*(H+D)+H;const e=document.createElement("div");e.className="team";e.style.width=t.w+"px";e.style.height=t.h+"px";t.e=e;
+e.innerHTML=`<svg class="t" width="${t.w}" height="${t.h}">${t.m.map((a,i)=>{if(a[7]==null)return"";const p=P[a[7]],q=P[i],X=p[0]+W/2,Y=p[1]+H,x2=q[0]+W/2;return`<path d="M${X} ${Y}C${X} ${Y+37} ${x2} ${Y+33} ${x2} ${q[1]}" fill="none" stroke="${a[2]=="o"?"#4c8258":a[2]=="q"?"#e5b454":"#6272a8"}" stroke-width="2"/>`}).join("")}</svg>`+t.m.map((a,i)=>`<div class="k ${a[2]}" style="left:${P[i][0]}px;top:${P[i][1]}px"><div class="big">${lo(t.g,64)}</div><div><div class="r">${lo(t.g,19)}<b class="e">${a[0]}</b></div><div class="m" style="padding-left:28px;margin-top:-2px">${a[1]}</div><div class="r"><span class="d ${a[2]}"></span><span class="e">${a[3]}</span><span class="m">${a[5]?a[4]+" sur "+a[5]:""}</span></div><div class="ln"><i style="width:${a[5]?a[4]/a[5]*100:0}%"></i></div><div class="m"><b style="color:#f1f0f4">${a[6]} k</b> tokens</div></div></div>`).join("");st.append(e)});
+const fit=(t,r,max)=>{const s=Math.min(r[2]/t.w,r[3]/t.h,max);return`translate(${r[0]+(r[2]-t.w*s)/2}px,${r[1]+(r[3]-t.h*s)/2}px) scale(${s})`};
+const note=t=>{const q=t.m.filter(a=>a[2]=="q").length,w=t.m.filter(a=>a[2]=="w").length;return q?["q","T'attend"]:w?["w",w+" au travail"]:["","Prête"]};
+const size=t=>t.m.length>1?`${t.m.length-1} agent${t.m.length>2?"s":""}`:"Seule";const tok=t=>{const n=t.m.reduce((s,a)=>s+a[6],0);return n<1000?n+" k":(n/1000).toFixed(1).replace(".",",")+" M"};
+const words=["Chaque équipe à part garde sa vraie forme en miniature, avec les couleurs de chacun. Quand il y en a beaucoup, la rangée défile.","Même idée, rangée sur le côté : plus de place pour les équipes hautes, moins pour les équipes larges.","Presque toute la place va à l'équipe en grand. À part, un point de couleur par agent, sans miniature."];
+function draw(){st.querySelectorAll(".f,.cap,.tot,.ti").forEach(e=>e.remove());
+const area=[[40,64,1010,500],[36,64,770,690],[40,64,1010,620]][v];
+T.forEach((t,i)=>{t.e.classList.toggle("mini",i!=cur)});T[cur].e.style.transform=fit(T[cur],area,1.2);T[cur].e.classList.remove("gone");
+let h=`<div class="ti">${T[cur].n}</div><div class="tot">${tok(T[cur])} tokens<br>${size(T[cur])}</div>`;
+const n=slots.length;let px=0;const pw=slots.map(i=>126+T[i].n.length*7.4+T[i].m.length*12),sum=pw.reduce((a,b)=>a+b+12,-12);
+h+=v==1?`<div class="cap" style="left:836px;top:62px">Autres équipes</div>`:v==0?`<div class="cap" style="left:${545-(n*326-14)/2+4}px;top:606px">Autres équipes</div>`:"";
+slots.forEach((i,k)=>{const t=T[i],[c,s]=note(t);let b,mini,x;
+if(v==0){const L=545-(n*326-14)/2+k*326;b=[L,634,312,132];mini=[L+14,648,128,104];x=`left:158px;top:0;bottom:0;right:12px`}
+if(v==1){const Y=90+k*222;b=[834,Y,238,208];mini=[850,Y+14,206,112];x=`left:16px;right:12px;top:134px;bottom:8px`}
+if(v==2){const L=545-sum/2+px;px+=pw[k]+12;b=[L,730,pw[k],46];mini=[L+pw[k]/2-12,740,24,24]}
+t.e.style.transform=fit(t,mini,.5);t.e.classList.toggle("gone",v==2);
+h+=v==2?`<button class="f pill ${c}" data-t="${i}" style="left:${b[0]}px;top:${b[1]}px;width:${b[2]}px;height:46px">${lo(t.g,17)}<b class="e">${t.n}</b><span class="dots">${t.m.map(a=>`<span class="d ${a[2]}"></span>`).join("")}</span></button>`
+:`<button class="f ${c}" data-t="${i}" style="left:${b[0]}px;top:${b[1]}px;width:${b[2]}px;height:${b[3]}px"><span class="x" style="${x}"><b class="e" style="flex:none">${t.n}</b><span class="say">${s}</span><span class="m">${size(t)} · ${tok(t)} tokens</span></span></button>`});
+st.insertAdjacentHTML("beforeend",h);document.getElementById("say").textContent=words[v];
+document.querySelectorAll("#pick button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v==v))}
+st.addEventListener("click",e=>{const f=e.target.closest(".f");if(!f)return;const to=+f.dataset.t;slots[slots.indexOf(to)]=cur;cur=to;draw()});
+document.getElementById("pick").addEventListener("click",e=>{const b=e.target.closest("button");if(b){v=+b.dataset.v;draw()}});
+const box=document.getElementById("box"),size2=()=>{const s=box.clientWidth/1090;st.style.transform=`scale(${s})`;box.style.height=800*s+"px"};
+const ro=new ResizeObserver(size2);ro.observe(box);size2();draw();
+if(/^#v\d/.test(location.hash)){const [a,b]=location.hash.slice(2).split("-");v=+a;draw();if(b)st.querySelector(`[data-t="${b}"]`).click()}
+}</script></body></html>

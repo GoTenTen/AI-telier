@@ -21,7 +21,7 @@ use crate::backend::Backend;
 use crate::chat::Menu;
 use crate::claude_info;
 use crate::config::{self, Paths};
-use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS, STEPS_TOOL, SUPER_TOOLS};
+use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS, STEPS_TOOL, MOCKUP_TOOL, SUPER_TOOLS};
 use crate::opencode::{Agent, AgentSetup, Helper, MAX_HELPS, QUIET as AGENT_QUIET, test_forms};
 use crate::projects::{self, Projects, command_of};
 use crate::system::{git, git_bash, git_value, head, new_ident, now, quiet, tail};
@@ -194,7 +194,15 @@ fn console_block(text: &str) -> String {
 }
 
 fn drafts_in(path: &Path) -> Value {
-    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+    config::read_kept(path, Value::is_object).unwrap_or(Value::Null)
+}
+
+/// A kept list, empty when there is none or its file was put aside.
+fn kept_list(path: &Path) -> Vec<Value> {
+    match config::read_kept(path, Value::is_array) {
+        Some(Value::Array(list)) => list,
+        _ => Vec::new(),
+    }
 }
 
 /// Waits for a session's menu to be as wanted. False if it is not in three seconds.
@@ -325,6 +333,8 @@ fn mission_rules(provider: &str) -> String {
 }
 /// How a session keeps the list of steps its card shows: Antigravity has a tool of its own for it.
 const STEPS_BRIEF: &str = include_str!("../assets/steps.md");
+/// How a session shows a page it made: in the window, never in a browser.
+const MOCKUP_BRIEF: &str = include_str!("../assets/mockup.md");
 const STEPS_BRIEF_AGY: &str = "Your steps (update_steps) show on your card in the Ai-telier: write their titles in French, 2 to 5 words, and keep them up to date.";
 const CHIEF_BRIEF: &str = include_str!("../assets/chief.md");
 /// A sub agent's rules, then how it writes: few words, its chief needs no more.
@@ -560,6 +570,9 @@ pub struct Atelier {
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
     requests: Mutex<Vec<Value>>,
+    /// Held from the copy of the state to the end of its write, so that the last
+    /// one saved is the newest. Taken before the state's own lock.
+    saving: Mutex<()>,
     /// Each project's groups of commands asked, and how often: see `request_family`.
     request_counts: Mutex<Vec<Value>>,
     mission_settings: Option<Value>,
@@ -576,6 +589,8 @@ pub struct Atelier {
     chosen_chief: Mutex<Option<String>>,
     /// What is still to say to whoever leads an agent: the super agent that started it ("" for the chief), and the line.
     unread_reports: Mutex<Vec<(String, String)>>,
+    /// A chief's messages for agents stopped on a question, in order: the agent's task, and the line.
+    kept_messages: Mutex<Vec<(String, String)>>,
     /// What the sessions running now write, by panel: agents' results, and tokens.
     followed: Mutex<HashMap<String, crate::chat::Follower>>,
     logins: Mutex<HashMap<String, Value>>,
@@ -672,8 +687,7 @@ impl Atelier {
         let tasks = load_tasks(&paths);
         let free_sessions = load_free_sessions(&paths);
         let requests = load_requests(&paths);
-        let request_counts: Vec<Value> = fs::read_to_string(paths.data.join("request_counts.json")).ok()
-            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let request_counts = kept_list(&paths.data.join("request_counts.json"));
         for (name, text) in [("agent.md", AGENT_NOTES), ("luau.md", LUAU_NOTES)] {
             let folder = paths.data.join("notes");
             let _ = fs::create_dir_all(&folder);
@@ -714,9 +728,11 @@ impl Atelier {
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
                 requests: Mutex::new(requests),
+                saving: Mutex::new(()),
                 request_counts: Mutex::new(request_counts),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
+                kept_messages: Mutex::new(Vec::new()),
                 followed: Default::default(),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
@@ -773,6 +789,7 @@ impl Atelier {
     }
 
     fn save_config(&self) {
+        let _saving = self.saving.lock().unwrap();
         let _ = config::write(&self.paths.data.join("config.json"), &self.config());
     }
 
@@ -1473,6 +1490,7 @@ impl Atelier {
     }
 
     fn save_free_sessions(&self) {
+        let _saving = self.saving.lock().unwrap();
         let kept: Vec<Value> = self.free_sessions.lock().unwrap().iter().map(|entry| {
             let mut entry = entry.clone();
             entry.as_object_mut().map(|e| e.remove("terminal"));
@@ -1490,11 +1508,13 @@ impl Atelier {
 
     /// What was being written to a session when the window closed.
     pub fn kept_draft(&self, lasting: &str) -> String {
+        let _saving = self.saving.lock().unwrap(); // a broken file is put aside here too
         drafts_in(&self.paths.data.join("drafts.json"))[lasting].as_str().unwrap_or("").to_owned()
     }
 
     /// Keeps what is being written to a session; those of sessions removed since go.
     pub fn keep_draft(&self, lasting: &str, text: &str) {
+        let _saving = self.saving.lock().unwrap();
         let mut known: HashSet<String> = HashSet::new();
         for list in [&self.tasks, &self.free_sessions] {
             known.extend(list.lock().unwrap().iter().filter_map(|entry| entry["id"].as_str().map(str::to_owned)));
@@ -1503,7 +1523,7 @@ impl Atelier {
         let mut drafts = drafts_in(&path).as_object().cloned().unwrap_or_default();
         drafts.insert(lasting.to_owned(), json!(text));
         drafts.retain(|id, text| known.contains(id) && text.as_str().is_some_and(|text| !text.trim().is_empty()));
-        let _ = config::write(&path, &Value::Object(drafts));
+        let _ = config::write_unflushed(&path, &Value::Object(drafts));
     }
 
     /// The file Claude Code writes a session's conversation to, for the chat view.
@@ -1662,18 +1682,18 @@ impl Atelier {
 
     /// The tools a sub agent uses without being asked each time.
     fn subagent_allowed() -> String {
-        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(["tell_chief"].iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL, MOCKUP_TOOL].iter()).chain(["tell_chief"].iter()).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// The tools a chief uses without being asked each time. Starting a super agent or a sub agent stays the player's to allow.
     fn chief_allowed() -> String {
-        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent", "merge_task", "push_branch"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL, MOCKUP_TOOL].iter()).chain(CHIEF_TOOLS.iter().filter(|name| !["start_mission", "start_subagent", "merge_task", "push_branch"].contains(*name))).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// What a Claude super agent uses without being asked: its own tools, those for its
     /// sub agents and the local agents. Starting a sub agent stays the player's to allow.
     fn mission_allowed() -> String {
-        AGENT_TOOLS.iter().chain([STEPS_TOOL].iter()).chain(MISSION_TOOLS.iter()).chain(SUPER_TOOLS.iter().filter(|name| **name != "start_subagent")).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
+        AGENT_TOOLS.iter().chain([STEPS_TOOL, MOCKUP_TOOL].iter()).chain(MISSION_TOOLS.iter()).chain(SUPER_TOOLS.iter().filter(|name| **name != "start_subagent")).chain(BLENDER_LOOKING.iter()).map(|name| format!("mcp__atelier__{name}")).collect::<Vec<_>>().join(",")
     }
 
     /// A Claude mission's limits, as Antigravity's: the same list of commands it runs
@@ -1721,7 +1741,7 @@ impl Atelier {
         let folder = folder.to_path_buf();
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         for (name, steps) in [("CLAUDE.md", STEPS_BRIEF), ("GEMINI.md", STEPS_BRIEF_AGY)] {
-            let rules = if self.shows_progress() { format!("{CONDUCTOR}\n{steps}\n") } else { CONDUCTOR.to_owned() };
+            let rules = if self.shows_progress() { format!("{CONDUCTOR}\n{MOCKUP_BRIEF}\n{steps}\n") } else { format!("{CONDUCTOR}\n{MOCKUP_BRIEF}\n") };
             fs::write(folder.join(name), rules).map_err(|e| e.to_string())?;
         }
         let servers = self.mcp_server(None);
@@ -1793,6 +1813,7 @@ impl Atelier {
     // it is deleted.
 
     fn save_tasks(&self) {
+        let _saving = self.saving.lock().unwrap();
         let tasks: Vec<Value> = self.tasks.lock().unwrap().iter().map(|task| {
             let mut task = task.clone();
             task.as_object_mut().map(|t| t.remove("terminal"));
@@ -2132,6 +2153,8 @@ impl Atelier {
             brief.push_str("\n\n");
             brief.push_str(&mission_rules(&account.provider));
         }
+        brief.push_str("\n\n");
+        brief.push_str(MOCKUP_BRIEF);
         if self.shows_progress() {
             brief.push_str("\n\n");
             brief.push_str(if account.provider == "claude" { STEPS_BRIEF } else { STEPS_BRIEF_AGY });
@@ -2339,6 +2362,11 @@ impl Atelier {
     fn tell_chief(&self, request: &mut Value) {
         let task = self.task(request["task"].as_str().unwrap_or("")).unwrap_or_default();
         let Some(chief) = self.leader(&led_by(&task)) else { return };
+        // Stopped on a question to the player: the Enter after a message would answer it.
+        // Left untold, so that it is tried again.
+        if stopped_on_a_question(&chief) {
+            return;
+        }
         let line = format!(
             "[Ai-telier] Demande {} du super agent « {} » : lancer `{}` dans sa copie. Sa raison, donnée par lui : {}. Applique tes règles sur les demandes, puis réponds avec answer_request.",
             request["id"].as_str().unwrap_or(""), console_line(request["title"].as_str().unwrap_or(""), 80),
@@ -2367,9 +2395,39 @@ impl Atelier {
         Ok(json!({"told": told, "note": if told { "your chief has it" } else { "your chief cannot read now: it will get this as soon as it can" }}))
     }
 
-    /// What the chief and the super agents have not read yet, to those that can read it now.
+    /// What the chief and the super agents have not read yet, to those that can read it now:
+    /// reports, then requests not told yet, then the messages kept for agents.
     pub fn deliver_waiting_reports(&self) {
         self.deliver_reports(&mut self.unread_reports.lock().unwrap());
+        {
+            // The asker only retries while it polls: after that, this is who tells.
+            let mut requests = self.requests.lock().unwrap();
+            let mut told = false;
+            for request in requests.iter_mut().filter(|r| r["status"] == "waiting" && r["told"] != true) {
+                self.tell_chief(request);
+                told |= request["told"] == true;
+            }
+            if told {
+                self.save_requests(&requests);
+            }
+        }
+        // One message for each agent: a second paste right away would join the first.
+        let mut looked_at: Vec<String> = Vec::new();
+        self.kept_messages.lock().unwrap().retain(|(ident, line)| {
+            if self.task(ident).is_err() {
+                return false;
+            }
+            if looked_at.contains(ident) {
+                return true;
+            }
+            looked_at.push(ident.clone());
+            let Ok(mission) = self.running_mission(ident) else { return true };
+            if stopped_on_a_question(&mission) {
+                return true;
+            }
+            send_message(&mission, line);
+            false
+        });
     }
 
     fn deliver_reports(&self, waiting: &mut Vec<(String, String)>) {
@@ -2451,7 +2509,8 @@ impl Atelier {
             let new = follower.follow(Some(path));
             let (talk, tokens) = (&follower.conversation, follower.conversation.tokens());
             *terminal.spent.lock().unwrap() = json!({"read": tokens.read, "written": tokens.written, "again": tokens.again, "doing": crate::chat::doing(&talk.items),
-                                                   "steps": talk.steps.as_ref().map(crate::steps::Steps::value)});
+                                                   "steps": talk.steps.as_ref().map(crate::steps::Steps::value),
+                                                   "mockup": talk.mockup.as_ref().map(|(path, title)| json!({"path": path, "title": title}))});
             if new {
                 *terminal.last_words.lock().unwrap() = crate::chat::result(&talk.items).map(|end| crate::terminal::LastWords {
                     question: crate::chat::ends_on_a_question(&end.words), text: crate::chat::closing(&end.words), for_chief: end.for_chief,
@@ -2484,8 +2543,16 @@ impl Atelier {
         }
         let mission = self.running_mission(ident)?;
         let message = if mission.spec.kind == "antigravity" { self.share_images(&message, &mission.spec.folder)? } else { message };
-        send_message(&mission, &format!("[Ai-telier, de la part de ton chef] {message}"));
-        Ok(json!({"ok": true}))
+        let line = format!("[Ai-telier, de la part de ton chef] {message}");
+        // Held until the message is sent or kept, so that the monitor cannot reorder them.
+        let mut kept = self.kept_messages.lock().unwrap();
+        // Behind those already kept for it, or on a question the Enter would answer.
+        if kept.iter().any(|(agent, _)| agent == ident) || stopped_on_a_question(&mission) {
+            kept.push((ident.to_owned(), line));
+            return Ok(json!({"ok": true, "told": false, "note": "the agent is stopped on a question to the player; it will get this by itself once it is answered, do not send it again"}));
+        }
+        send_message(&mission, &line);
+        Ok(json!({"ok": true, "told": true}))
     }
 
     /// A super agent asks its chief to run a command it may not run itself.
@@ -4035,10 +4102,7 @@ pub const KEPT_REQUESTS: usize = 200;
 /// still waiting, or still running, is left without an answer, and none goes
 /// back to an agent that asks the same again.
 fn load_requests(paths: &Paths) -> Vec<Value> {
-    let read: Vec<Value> = fs::read_to_string(paths.data.join("requests.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let read = kept_list(&paths.data.join("requests.json"));
     let mut kept: Vec<Value> = read.into_iter().filter(|r| r["id"].is_string() && r["command"].is_string()).collect();
     kept.drain(..kept.len().saturating_sub(KEPT_REQUESTS));
     for request in &mut kept {
@@ -4058,10 +4122,7 @@ fn load_requests(paths: &Paths) -> Vec<Value> {
 }
 
 fn load_free_sessions(paths: &Paths) -> Vec<Value> {
-    fs::read_to_string(paths.data.join("free_sessions.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
-        .unwrap_or_default()
+    kept_list(&paths.data.join("free_sessions.json"))
         .into_iter()
         .filter(|entry| entry["id"].is_string())
         .collect()
@@ -4081,10 +4142,7 @@ fn claude_conversation_exists(home: &Path, conversation: &str) -> bool {
 }
 
 fn load_tasks(paths: &Paths) -> Vec<Value> {
-    fs::read_to_string(paths.data.join("tasks.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
-        .unwrap_or_default()
+    kept_list(&paths.data.join("tasks.json"))
         .into_iter()
         .filter(|task| task["folder"].as_str().is_some_and(|folder| Path::new(folder).is_dir()))
         .collect()

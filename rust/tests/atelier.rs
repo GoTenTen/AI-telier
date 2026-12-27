@@ -408,7 +408,7 @@ fn tasks_run_side_by_side_on_their_own_branches() {
     assert!(brief.contains("spawn_agent") && brief.contains("paid quota") && brief.contains("Speak French"));
     assert!(!brief.contains("How you write, to spend few tokens"), "the player reads this one: whole sentences");
     let allowed = first[first.iter().position(|a| *a == "--allowedTools").unwrap() + 1];
-    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len() + 1, "these tools only: {allowed}");
+    assert_eq!(allowed.split(',').count(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::CHIEF_TOOLS.len() - 4 + atelier::mcp::BLENDER_LOOKING.len() + 2, "these tools only: {allowed}");
     assert!(allowed.contains("mcp__atelier__blender_look") && !allowed.contains("blender_run"), "a script in Blender is the player's to allow: {allowed}");
     assert!(!allowed.contains("start_mission") && !allowed.contains("start_subagent"), "the player allows those: {allowed}");
     assert!(allowed.contains("mcp__atelier__wait_agent"));
@@ -853,7 +853,7 @@ fn the_real_program_speaks_mcp_on_its_console_streams() {
     let replies: Vec<Value> = String::from_utf8_lossy(&output.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(replies.len(), 4, "one reply per question, none for the notification");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "atelier");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::BLENDER_TOOLS.len() + 1);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), atelier::mcp::AGENT_TOOLS.len() + atelier::mcp::BLENDER_TOOLS.len() + 2);
     assert_eq!(replies[2]["result"]["isError"], true, "the Atelier is not running on port 1");
     assert_eq!(replies[3]["error"]["code"], -32603);
 }
@@ -1623,6 +1623,107 @@ fn an_agent_that_stops_has_its_result_sent_to_its_chief() {
     turn();
     std::thread::sleep(Duration::from_millis(600));
     assert!(!heard().contains("PLAIN-RESULT"));
+}
+
+/// What was typed in the Claude sessions of a world, so far.
+fn typed_in(world: &World) -> String {
+    fs::read_to_string(format!("{}.typed", world.cli_log.display())).unwrap_or_default()
+}
+
+const QUESTION: &str = "Do you want to proceed?";
+
+/// A request made while the chief is stopped on a question waits, then reaches it
+/// once through the monitor alone: the asker may have stopped polling.
+#[test]
+fn a_request_waits_for_the_chiefs_question() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let chief = atelier.open_free_session("claude").unwrap();
+    world.wait_cli_runs(1);
+    let mission = atelier.start_mission("Build the hub", Some("Demo"), None).unwrap();
+    world.wait_cli_runs(2);
+
+    atelier.send_text(&chief, "show-menu");
+    wait_until("the question", || chief.screen_text().contains(QUESTION));
+    let asked = atelier.ask_chief(mission["id"].as_str().unwrap(), "echo held-request", "to see").unwrap();
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!typed_in(&world).contains("held-request"));
+    assert!(chief.screen_text().contains(QUESTION), "nothing answered it");
+    let waiting = atelier.waiting_requests();
+    assert!(waiting.len() == 1 && waiting[0]["id"] == asked["id"] && waiting[0]["told"] != true, "{waiting:?}");
+
+    atelier.send_text(&chief, "answered");
+    wait_until("the question gone", || !chief.screen_text().contains(QUESTION));
+    atelier.deliver_waiting_reports();
+    wait_until("the request", || typed_in(&world).contains("held-request"));
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(typed_in(&world).matches("held-request").count(), 1);
+    assert_eq!(atelier.waiting_requests()[0]["told"], true);
+}
+
+/// A chief's message to an agent stopped on a question is kept, then sent once.
+#[test]
+fn a_message_waits_for_the_agents_question() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let agent = atelier.start_subagent("Write the shop", Some("Demo"), None).unwrap();
+    let ident = agent["id"].as_str().unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| agent["terminal"] == t.id.as_str()).unwrap();
+    world.wait_cli_runs(1);
+
+    atelier.send_text(&terminal, "show-menu");
+    wait_until("the question", || terminal.screen_text().contains(QUESTION));
+    let told = atelier.tell_mission(ident, "KEPT-MESSAGE").unwrap();
+    assert!(told["ok"] == true && told["told"] == false && told["note"].as_str().unwrap().contains("do not send it again"), "{told}");
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!typed_in(&world).contains("KEPT-MESSAGE"));
+    assert!(terminal.screen_text().contains(QUESTION), "nothing answered it");
+
+    atelier.send_text(&terminal, "answered");
+    wait_until("the question gone", || !terminal.screen_text().contains(QUESTION));
+    atelier.deliver_waiting_reports();
+    wait_until("the message", || typed_in(&world).contains("KEPT-MESSAGE"));
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(typed_in(&world).matches("KEPT-MESSAGE").count(), 1);
+    assert_eq!(atelier.tell_mission(ident, "Now").unwrap()["told"], true);
+}
+
+/// Kept messages arrive one a pass, in order, and a later one goes behind them.
+#[test]
+fn kept_messages_arrive_in_order() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let agent = atelier.start_subagent("Write the shop", Some("Demo"), None).unwrap();
+    let ident = agent["id"].as_str().unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| agent["terminal"] == t.id.as_str()).unwrap();
+    world.wait_cli_runs(1);
+
+    atelier.send_text(&terminal, "show-menu");
+    wait_until("the question", || terminal.screen_text().contains(QUESTION));
+    assert_eq!(atelier.tell_mission(ident, "ORDER-ONE").unwrap()["told"], false);
+    assert_eq!(atelier.tell_mission(ident, "ORDER-TWO").unwrap()["told"], false);
+    atelier.send_text(&terminal, "answered");
+    wait_until("the question gone", || !terminal.screen_text().contains(QUESTION));
+    // The question is gone, but two are still to be said before this one.
+    assert_eq!(atelier.tell_mission(ident, "ORDER-THREE").unwrap()["told"], false);
+    for (word, next) in [("ORDER-ONE", "ORDER-TWO"), ("ORDER-TWO", "ORDER-THREE")] {
+        atelier.deliver_waiting_reports();
+        wait_until(word, || typed_in(&world).contains(word));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!typed_in(&world).contains(next), "one a pass: {}", typed_in(&world));
+    }
+    atelier.deliver_waiting_reports();
+    wait_until("the last", || typed_in(&world).contains("ORDER-THREE"));
+    let typed = typed_in(&world);
+    let at = |word: &str| typed.find(word).unwrap();
+    assert!(at("ORDER-ONE") < at("ORDER-TWO") && at("ORDER-TWO") < at("ORDER-THREE"), "{typed:?}");
 }
 
 /// The chief leads super agents, a super agent its own sub agents, a sub agent nobody.
@@ -2738,4 +2839,41 @@ fn a_task_renamed_by_hand_keeps_its_name() {
     assert!(fs::read_to_string(world.atelier.paths.data.join("tasks.json")).unwrap().contains("Ma boutique"));
     assert!(world.atelier.rename_task(id, "   ").is_err());
     assert_eq!(world.atelier.rename_task("nope", "x"), Err(Problem::NotFound));
+}
+
+#[test]
+fn broken_kept_files_are_put_aside_and_never_overwritten() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let data = world.atelier.paths.data.clone();
+    world.atelier.shutdown();
+    let names = ["tasks", "free_sessions", "requests", "request_counts", "drafts"];
+    for name in names {
+        fs::write(data.join(format!("{name}.json")), format!("[{{\"id\": \"{name} cut")).unwrap();
+    }
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    assert_eq!(again.kept_draft("anything"), "");
+    assert!(again.recent_requests().is_empty());
+    let aside = |name: &str| -> Vec<String> {
+        fs::read_dir(&data).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{name}.illisible-")))
+            .map(|p| fs::read_to_string(p).unwrap()).collect()
+    };
+    let kept = |name: &str| vec![format!("[{{\"id\": \"{name} cut")];
+    for name in names {
+        assert_eq!(aside(name), kept(name), "{name}");
+        assert!(!data.join(format!("{name}.json")).exists(), "{name}: nothing read from it, so none yet");
+    }
+    // Saved again, from empty lists.
+    let task = again.start_task("After", Some("Demo"), Vec::new(), None).unwrap();
+    let session = again.open_free_session("claude").unwrap();
+    again.keep_draft(&again.lasting_id(&session).unwrap(), "hello");
+    let list = |name: &str| -> Vec<Value> { serde_json::from_str(&fs::read_to_string(data.join(name)).unwrap()).unwrap() };
+    assert_eq!(list("tasks.json").len(), 1);
+    assert_eq!(list("tasks.json")[0]["id"], task["id"]);
+    assert_eq!(list("free_sessions.json").len(), 1);
+    for name in names {
+        assert_eq!(aside(name), kept(name), "{name}: left alone");
+    }
+    again.shutdown();
 }

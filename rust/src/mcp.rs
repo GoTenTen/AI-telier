@@ -37,6 +37,8 @@ const BLENDER_WAIT: Duration = Duration::from_secs(60);
 const BLENDER_START: Duration = Duration::from_secs(60);
 /// For every session: the list of its steps, read from its conversation (`steps.rs`). The tool itself does nothing.
 pub const STEPS_TOOL: &str = "show_steps";
+/// For every session: a page it made, shown in the window. Read from its conversation too.
+pub const MOCKUP_TOOL: &str = "show_mockup";
 /// What a super agent has, besides the local agents.
 pub const MISSION_TOOLS: [&str; 4] = ["ask_chief", "tell_chief", "run_python", "run_blender"];
 /// What a super agent has for the sub agents it started, and for no other task.
@@ -116,6 +118,10 @@ fn all_tools() -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object",
                    "properties": {"title": {"type": "string", "description": "in French, 2 to 5 words"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}},
                    "required": ["title", "status"]}}}, "required": ["steps"]}}),
+        json!({"name": MOCKUP_TOOL,
+               "description": "Show the user a mock-up or any page you made, inside the Ai-telier: never open a browser for it. One .html file with its style and scripts in it; images and scripts beside it in its folder work too, and libraries from cdnjs, jsdelivr or unpkg.",
+               "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "the absolute path of the .html file"},
+                   "title": {"type": "string", "description": "its name for the user, in French, 1 to 4 words"}}, "required": ["path", "title"]}}),
         json!({"name": "tell_chief",
                "description": "Tell your chief something it must know: you are blocked, you need a decision, or your mission is over (your one final report, in French). It arrives in its session at once.",
                "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}),
@@ -161,7 +167,7 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
         json!({"name": "mission_screen", "description": "What a super agent or a Claude sub agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
-        json!({"name": "tell_mission", "description": "Write a message to a running super agent or Claude sub agent, in its session: an answer, a correction, the next step.",
+        json!({"name": "tell_mission", "description": "Write a message to a running super agent or Claude sub agent, in its session: an answer, a correction, the next step. While the agent waits on a question to the player, the message is kept and sent once it is answered.",
                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "message": {"type": "string"}}, "required": ["id", "message"]}}),
         json!({"name": "list_requests", "description": "The requests from super agents waiting for your answer.",
                "inputSchema": {"type": "object", "properties": {}}}),
@@ -187,7 +193,7 @@ impl Mcp {
     /// Who gets what: a free session is a chief, a Claude task can be one, a super agent
     /// asks and leads its own sub agents, a sub agent reports and starts nobody.
     fn allowed(&self, name: &str) -> bool {
-        if BLENDER_TOOLS.contains(&name) || name == STEPS_TOOL {
+        if BLENDER_TOOLS.contains(&name) || name == STEPS_TOOL || name == MOCKUP_TOOL {
             return true;
         }
         match &self.task {
@@ -409,6 +415,14 @@ impl Mcp {
         }
         match name {
             STEPS_TOOL => json!({"shown": true}),
+            MOCKUP_TOOL => {
+                let path = args["path"].as_str().unwrap_or("");
+                if crate::page::is_page(std::path::Path::new(path)) {
+                    json!({"shown": true, "how": "The user has a card in the discussion that opens it in the window. Write the file again to change it: it reloads by itself."})
+                } else {
+                    json!({"error": "no such page: give the absolute path of an .html file that exists on this PC"})
+                }
+            }
             "spawn_agent" => {
                 let mut body = json!({"task": args["task"], "title": args["title"]});
                 match &self.task {
@@ -557,6 +571,8 @@ mod tests {
             let session = Mcp { port: 1, task, mission: false, chief: false, subagent, blender_port: 1 };
             assert!(session.tools().iter().any(|t| t["name"] == STEPS_TOOL));
             assert_eq!(session.run_tool(STEPS_TOOL, &json!({"steps": []}))["shown"], true);
+            assert!(session.tools().iter().any(|t| t["name"] == MOCKUP_TOOL));
+            assert!(session.run_tool(MOCKUP_TOOL, &json!({"path": "C:/none/at all.html", "title": "Menu"}))["error"].is_string());
         }
         let unknown = mcp.handle(&json!({"id": 4, "method": "nope"}), &tool).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
@@ -566,7 +582,7 @@ mod tests {
     fn a_task_gets_the_local_agents_only() {
         let mcp = Mcp { port: 1, task: Some("t1".to_owned()), mission: false, chief: false, subagent: false, blender_port: 1 };
         let tools = mcp.tools();
-        assert_eq!(tools.len(), AGENT_TOOLS.len() + BLENDER_TOOLS.len() + 1, "and its steps to show");
+        assert_eq!(tools.len(), AGENT_TOOLS.len() + BLENDER_TOOLS.len() + 2, "and its steps and mock-ups to show");
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap();
         assert!(spawn["inputSchema"]["properties"].get("project").is_none(), "the task's project");
         assert!(spawn["description"].as_str().unwrap().contains("merge"));

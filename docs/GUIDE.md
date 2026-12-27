@@ -16,7 +16,8 @@ Pour installer l'app, voir [INSTALL.md](../INSTALL.md).
 
 - **Accueil** : ce qui attend ta réponse d'abord, puis ce qui travaille, puis ce qui est en pause.
 - **Travail** : les discussions, en trois vues. *Roulette* (une au milieu, les autres
-  derrière), *Grille* (toutes côte à côte) et *Équipe* (qui a lancé qui).
+  derrière), *Grille* (toutes côte à côte) et *Équipe* (qui a lancé qui, une équipe à la fois ; les autres
+  attendent dans la barre du bas, un clic échange les places).
 - **Mes projets** : n'importe quel dossier (un jeu, un site, des scripts). La page d'un projet
   montre ses discussions, ses tests, ses commits et ses notes. Pour un jeu Roblox, Rojo se lance
   là ou sous le nom du projet, dans le menu.
@@ -28,6 +29,12 @@ Pour installer l'app, voir [INSTALL.md](../INSTALL.md).
 
 Fermer une discussion ne la perd pas : elle reste en pause, et un clic la reprend. Les données
 sont dans `.atelier\app`, dans ton profil Windows.
+
+## Voir une maquette
+
+Demande une maquette à une session : une carte apparaît dans la discussion. Un clic l'ouvre à
+droite, dans l'app. Tu peux y cliquer, l'agrandir, la recharger ou la fermer. Si l'agent la
+corrige, elle se met à jour toute seule.
 
 ## Plusieurs tâches en parallèle
 
