@@ -805,8 +805,8 @@ fermer, double-clic ou glisser pour restaurer). En fenêtre normale, celle de Wi
 Trois points tirés du guide d'Apple, validés sur maquette. **Pour le visuel, le joueur
 veut qu'on s'inspire d'Apple seulement**, pas des autres guides (Fluent, Carbon…).
 
-- `ui/sign.rs` : un signe par état (`Sign`), sur l'Accueil et la page Projet ; le menu de
-  gauche garde ses ronds et ses losanges. Bulle à trois points : question. Cercle ouvert
+- `ui/sign.rs` : un signe par état (`Sign`), sur l'Accueil, la page Projet, et depuis le
+  2026-12-28 le menu de gauche, la roulette et la grille (voir la fin du fichier). Bulle à trois points : question. Cercle ouvert
   qui tourne : travaille. Coche : a fini. Triangle : erreur (agents locaux). Deux barres :
   en pause. Rond : ouverte, sans rien faire. `becoming` dessine les passages : chaque
   signe a les mêmes morceaux (`Parts`) et se déforme en n'importe quel autre ; travail vers
@@ -955,3 +955,15 @@ son allure (blocs encadrés, coins à 7 px, néon).
   projet actif. Au-delà de 4, « Tout voir › » mène à « Mes projets ».
 - Les discussions sont celles en pause : les ouvertes et les sessions libres sont déjà listées
   dans « En cours », les terminées sont dans les archives.
+
+## Signes d'état dans le menu et la roulette (branche `claude/menu-signs`)
+
+Maquette validée par le joueur (`docs/maquettes/icones-et-maquettes.html`).
+
+- Le signe dit l'état ; qui dirige (`Mark` : rond de chef, losange de super agent) est en
+  petit et gris après le nom. La vue Équipe garde ses marques, elle dit déjà les rôles.
+- `App::session_sign` : la même réponse partout. Une question dans les derniers mots compte ;
+  elle est lue une fois par seconde dans `read_state` (`asks_in_words`), pas à chaque image.
+- « En petit, on ne voit pas les points bouger » : les trois points d'une question sautent
+  l'un après l'autre (`hop`), au lieu de seulement s'éclaircir.
+- Corrigé : au repos, l'anneau de « travaille » ne tournait pas (`Shown::ring`).

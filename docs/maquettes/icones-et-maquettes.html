@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Icônes du menu et maquettes dans l'app</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0d;color:#e8e6e3;font:14px/1.45 "Segoe UI Variable Text","Segoe UI",sans-serif;overflow-x:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+button:focus-visible{outline:2px solid #6f8cff;outline-offset:2px}
+#top{display:flex;gap:10px 22px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid #26262b}
+#top span{color:#a5a29d}
+.seg{display:inline-flex;gap:2px;padding:3px;border:1px solid #37373d;border-radius:20px;margin-left:8px}
+.seg button{padding:4px 13px;border-radius:16px;color:#b9b6b1}
+.seg button[aria-pressed=true]{background:#3b3b43;color:#fff}
+.do{padding:6px 14px;border:1px solid #37373d;border-radius:20px}
+.do:hover{background:#232328}
+#fit{position:relative;overflow:hidden}
+#app{position:absolute;left:0;top:0;width:1400px;height:860px;transform-origin:0 0;overflow:hidden;
+ background:radial-gradient(700px 480px at 72% 8%,#3b2d62 0,transparent 75%),radial-gradient(620px 520px at 12% 88%,#0f3a39 0,transparent 75%),radial-gradient(500px 500px at 98% 60%,#232b58 0,transparent 75%),#0f0f12}
+.glass{background:rgba(20,20,22,.72);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(18px)}
+#side{position:absolute;left:8px;top:8px;width:300px;height:844px;border-radius:22px;padding:14px 18px;display:flex;flex-direction:column}
+.brand{font-size:19px;font-weight:600;margin-bottom:12px}.brand b{color:#7d97ff}
+.proj{display:flex;gap:10px;align-items:center;padding:4px 14px 12px}
+.proj i{width:28px;height:28px;border-radius:7px;background:#2c5f56;font-style:normal;font-weight:700;display:grid;place-items:center}
+.proj small{display:block;color:#a5a29d}
+.new{height:30px;border-radius:16px;border:1.5px solid #8a78e8;background:#3b2f6b;display:flex;align-items:center;padding:0 14px;margin-bottom:6px}
+.new.free{background:#26262a;border-color:#4a4a50}
+.go{height:30px;display:flex;align-items:center;padding:0 12px;border-radius:9px;color:#d6d3ce}
+.go.on{background:#263052;color:#fff}.go em{margin-left:auto;font-style:normal;font-size:12px;background:#33406e;border-radius:10px;padding:1px 8px}
+h4{margin:14px 4px 4px;font-size:12.5px;color:#a5a29d;font-weight:600}
+.row{display:flex;align-items:center;gap:9px;width:100%;height:28px;padding:0 6px;border-radius:7px;text-align:left}
+.row:hover{background:#26262b}
+.row .n{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .ro{margin-left:-7px}.row .t{margin-left:auto;font-size:12px;color:#a5a29d;white-space:nowrap}
+.row svg{flex:none}
+.role{width:11px;height:11px;margin-left:5px;vertical-align:-1px}
+.foot{margin-top:auto;background:rgba(40,64,62,.5);border-radius:18px;padding:12px;display:flex;justify-content:space-around}
+.foot div{font-size:12.5px;display:flex;align-items:center;gap:8px}.foot small{display:block;color:#a5a29d}
+.gauge{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600}
+.gauge u{width:32px;height:32px;border-radius:50%;background:#1b2a2a;display:grid;place-items:center;text-decoration:none}
+#views{position:absolute;right:14px;top:10px;border-radius:18px;padding:3px;display:flex}
+#views b{font-weight:400;padding:4px 12px;border-radius:14px;color:#b9b6b1}#views b.on{background:#45414f;color:#fff}
+.back{position:absolute;background:#111113;border:1px solid #2c2c31;border-radius:14px;transition:opacity .35s}
+#card{position:absolute;left:534px;top:48px;width:640px;height:804px;border-radius:18px;background:#151515;border:1px solid #3c3c42;transition:left .45s cubic-bezier(.25,1,.35,1),width .45s cubic-bezier(.25,1,.35,1);overflow:hidden}
+#app.open #card{left:324px;width:1064px}
+#app.open .back,#app.open .arrow{opacity:0;pointer-events:none}
+.arrow{position:absolute;top:432px;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;transition:opacity .3s;font-size:18px}
+#talk{position:absolute;left:0;top:0;bottom:0;width:100%;transition:width .45s cubic-bezier(.25,1,.35,1)}
+#app.open #talk{width:430px}
+.head{height:54px;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid #2f2f35}
+.head strong{display:block;line-height:1.2}.head small{color:#a5a29d}
+.claude{width:20px;height:20px;color:#e07a55;flex:none}
+.head .st{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:13px}
+.msgs{padding:16px 22px;display:flex;flex-direction:column;gap:14px}
+.me{align-self:flex-end;background:#2c3553;border-radius:14px;padding:9px 14px;max-width:88%}
+.it{align-self:flex-start;background:#1e1e1f;border-radius:14px;padding:11px 14px;max-width:88%}
+.mk{align-self:stretch;display:flex;gap:13px;align-items:center;text-align:left;background:#1e1e1f;border:1px solid #3a3a41;border-radius:14px;padding:10px}
+.mk:hover{border-color:#6f8cff}
+.mk .p{width:104px;height:66px;border-radius:8px;background:#f2f1ed;flex:none;padding:7px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.mk .p i{background:#c9d2f3;border-radius:3px}.mk .p i:first-child{grid-column:1/4;background:#4c63c9}
+.mk small{color:#a5a29d;display:block}.mk .o{margin-left:auto;color:#9db0ff;white-space:nowrap;padding-right:6px}
+#medals{position:absolute;left:50%;transform:translateX(-50%);bottom:106px;height:58px;border-radius:30px;display:flex;align-items:center;gap:12px;padding:0 14px}
+.medal{position:relative;width:40px;height:40px;border-radius:50%;background:#2a2a2c;display:grid;place-items:center}
+.medal.mid{width:47px;height:47px;box-shadow:0 0 0 2px #6f8cff}
+.medal .bd{position:absolute;right:-6px;bottom:-5px;width:20px;height:20px;border-radius:50%;background:#101012;display:grid;place-items:center}
+#write{position:absolute;left:16px;right:16px;bottom:18px;height:74px;border-radius:22px;border:1.5px solid #6b72c9;background:#19191b;padding:11px 14px;color:#a5a29d}
+#write div{margin-top:8px;color:#e8e6e3;display:flex;justify-content:space-between}
+#view{position:absolute;left:430px;right:0;top:0;bottom:0;border-left:1px solid #2f2f35;display:flex;flex-direction:column;opacity:0;pointer-events:none;transform:translateX(26px);transition:opacity .3s .1s,transform .45s cubic-bezier(.25,1,.35,1)}
+#app.open #view{opacity:1;pointer-events:auto;transform:none}
+#app.big #view{left:0;z-index:3;background:#151515}
+.tool{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#d6d3ce}.tool:hover{background:#2b2b31}
+.tool svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+#page{flex:1;margin:10px;border-radius:12px;background:#f2f1ed;color:#22242c;padding:26px;overflow:auto}
+#page h2{margin:0 0 4px;font-size:22px}#page p{margin:0 0 16px;color:#5c5e68}
+#page .tabs{display:flex;gap:8px;margin-bottom:16px}
+#page .tabs button{padding:7px 15px;border-radius:18px;background:#e1e0da}#page .tabs button[aria-pressed=true]{background:#4c63c9;color:#fff}
+#page .g{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+#page .g div{background:#fff;border-radius:12px;padding:14px}#page .g i{display:block;height:74px;border-radius:8px;background:#c9d2f3;margin-bottom:10px}
+#page .g small{color:#5c5e68;display:block}
+#tip{padding:10px 16px;color:#a5a29d}
+#legend{display:flex;flex-wrap:wrap;gap:8px 24px;padding:4px 16px 18px}
+#legend div{display:flex;align-items:center;gap:8px}
+</style>
+</head>
+<body>
+<div id="top">
+  <div><span>Icônes</span><div class="seg" id="ic"><button aria-pressed="false" data-v="old">Avant</button><button aria-pressed="true" data-v="new">Après</button></div></div>
+  <button class="do" id="play">Faire avancer les sessions</button>
+  <button class="do" id="mock">Ouvrir la maquette dans l'app</button>
+</div>
+<div id="fit"><div id="app">
+  <div id="side" class="glass">
+    <div class="brand"><b>Ai</b>-telier</div>
+    <div class="proj"><i>L</i><div>LaMenace<small>Jeu Roblox</small></div></div>
+    <div class="new">Nouvelle tâche</div><div class="new free">Session libre</div>
+    <div style="height:10px"></div>
+    <div class="go">Accueil</div><div class="go on">Travail<em>5</em></div><div class="go">Mes projets</div><div class="go">Modèles 3D</div>
+    <h4>En cours</h4><div id="rows"></div>
+    <h4>Discussions récentes</h4><div id="rest"></div>
+    <div class="foot"><div><span class="gauge" style="background:conic-gradient(#7d97ff 24%,#3a4a4a 0)"><u>24%</u></span><span>Claude<small>semaine</small></span></div><div><span class="gauge" style="background:conic-gradient(#e6b04c 75%,#3a4a4a 0)"><u>75%</u></span><span>Antigravity<small>demain 4:55</small></span></div></div>
+  </div>
+  <div class="back" style="left:320px;top:436px;width:200px;height:400px"></div><div class="back" style="left:1190px;top:436px;width:198px;height:400px"></div>
+  <div class="back" style="left:390px;top:210px;width:300px;height:594px"></div><div class="back" style="left:1020px;top:210px;width:298px;height:594px"></div>
+  <div id="views" class="glass"><b>Équipe</b><b class="on">Roulette</b><b>Grille</b></div>
+  <div id="card">
+    <div id="talk">
+      <div class="head"><svg class="claude" viewBox="0 0 20 20"><path d="M10 1v18M1 10h18M3.6 3.6l12.8 12.8M16.4 3.6 3.6 16.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><div><strong>Refaire la boutique</strong><small>Dessiner la maquette</small></div><div class="st" id="hs"></div></div>
+      <div class="msgs">
+        <div class="me">Fais-moi une maquette de la boutique avant de coder.</div>
+        <div class="it">La maquette est prête. Clique sur les onglets pour l'essayer.</div>
+        <button class="mk" id="mk"><span class="p"><i></i><i></i><i></i><i></i></span><span>Boutique<small>Maquette, mise à jour à l'instant</small></span><span class="o" id="mko">Ouvrir</span></button>
+      </div>
+      <div id="medals" class="glass"></div>
+      <div id="write">Écris à Refaire la boutique…<div><span>+ &nbsp; À : Refaire la boutique</span><span>Opus 5.6</span></div></div>
+    </div>
+    <div id="view">
+      <div class="head"><div><strong>Boutique</strong><small>Maquette</small></div><div class="st">
+        <button class="tool" id="re" aria-label="Recharger" title="Recharger"><svg viewBox="0 0 16 16"><path d="M13.5 8A5.5 5.5 0 1 1 11.8 4M12 1.5V4.3H9.2"/></svg></button>
+        <button class="tool" id="bg" aria-label="Agrandir" title="Agrandir"><svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button>
+        <button class="tool" id="cl" aria-label="Fermer la maquette" title="Fermer"><svg viewBox="0 0 16 16"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9"/></svg></button></div></div>
+      <div id="page"><h2>Boutique</h2><p>1 250 pièces</p><div class="tabs"><button aria-pressed="true">Vaisseaux</button><button aria-pressed="false">Armes</button><button aria-pressed="false">Tenues</button></div><div class="g"></div></div>
+    </div>
+  </div>
+  <div class="arrow glass" style="left:320px">‹</div><div class="arrow glass" style="left:1352px">›</div>
+</div></div>
+<div id="tip">Clique sur une session du menu pour la faire changer d'état.</div>
+<div id="legend"></div>
+<script>
+const COL={asks:'#e6b04c',works:'#8aa2ff',done:'#6cc083',failed:'#e8776c',paused:'#9b9893',ready:'#6cc083'},
+SAID={asks:'question',works:'travaille',done:'a fini',failed:'erreur',paused:'en pause',ready:'ouverte'},
+HALF=32,OPEN=.72,TURN=1.3,still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],
+btw=(v,s,e)=>{const t=Math.min(1,Math.max(0,(v-s)/(e-s)));return t*t*(3-2*t)},
+spr=(v,s,e)=>{const t=Math.pow(Math.min(1,Math.max(0,(v-s)/(e-s))),1.35)-1;return 1+2.2*t*t*t+1.2*t*t};
+function spread(l,n){const d=l.slice(1).map((p,i)=>Math.hypot(p[0]-l[i][0],p[1]-l[i][1])),w=d.reduce((a,b)=>a+b,0);
+ return Array.from({length:n},(_,k)=>{let r=w*k/(n-1);for(let i=0;i<d.length;i++){if(r<=d[i]&&d[i]>0)return mix(l[i],l[i+1],r/d[i]);r-=d[i]}return l[l.length-1]})}
+const arc=(share,turn,r)=>{const n=Math.max(1,Math.ceil(share*40));return Array.from({length:n+1},(_,i)=>{const a=2*Math.PI*(turn+share*i/n);return[8+r*Math.sin(a),8-r*Math.cos(a)]})};
+const bubble=(()=>{const p=[[8,2.5]];for(const[x,y,f]of[[12,4.5,0],[12,9,1],[4,9,2],[4,4.5,3]]){if(f==2)p.push([8,11],[4.8,13.8],[4.8,11]);for(let s=0;s<=5;s++){const a=(f+s/5)*Math.PI/2;p.push([x+2*Math.sin(a),y-2*Math.cos(a)])}}p.push([8,2.5]);return p})();
+const halves=l=>{const a=spread(l,2*HALF-1);return[a.slice(0,HALF),a.slice(HALF-1)]};
+function parts(s,turn){const m=[8,8],one=(p,r)=>[[p,p],[[p,r],[p,r],[p,r]]];let l,c,b,w=1;
+ if(s=='asks'){l=bubble;c=1;b=[[[8,6.8],[8,6.8]],[5.3,8,10.7].map(x=>[[x,6.8],.95])];w=.88}
+ if(s=='works'){l=arc(OPEN,turn,6);c=0;b=one(m,2)}
+ if(s=='done'){l=[[13.5,4.2],[6.2,12.2],[2.5,8.5]];c=0;b=one(m,0)}
+ if(s=='failed'){l=[[8,1.8],[14.5,13.8],[1.5,13.8],[8,1.8]];c=1;b=[[[8,6.4],[8,9.4]],[0,0,0].map(()=>[[8,11.7],.95])];w=.94}
+ if(s=='ready'){l=arc(1,0,3.1);c=1;b=one(m,4)}
+ if(s=='paused'){b=one(m,0);return{h:[spread([[10.5,4],[10.5,12]],HALF),spread([[5.5,12],[5.5,4]],HALF)],c:0,bar:b[0],bd:0,d:b[1],w:1}}
+ return{h:halves(l),c,bar:b[0],bd:s=='failed'?1:0,d:b[1],w}}
+const simple=(l,dot,w)=>({h:halves(l),c:0,bar:[[8,8],[8,8]],bd:0,d:[0,0,0].map(()=>[[8,8],dot]),w});
+function tick(s,e,k){const a=[2.5,8.5],b=[6.2,12.2],c=[13.5,4.2],B=.326,on=t=>t<B?mix(a,b,t/B):mix(b,c,(t-B)/(1-B)),p=[on(e)];if(s<B&&e>B)p.push(b);p.push(on(s));return p.map(q=>[8+(q[0]-8)*k,8+(q[1]-8)*k])}
+const hex=(a,b,t)=>{const f=h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16)),x=f(a),y=f(b);return`rgb(${x.map((v,i)=>Math.round(v+(y[i]-v)*t))})`};
+const long=(a,b)=>a=='works'&&b=='done'?1.1:a=='done'&&b=='works'?1.15:b=='failed'?.85:.7;
+function becoming(f,t,n,turn){const o=COL[f],w=COL[t];
+ if(f=='works'&&t=='done'){const c=btw(n,0,.38);if(n<.4)return{p:simple(arc(OPEN+(1-OPEN)*c,turn,6),2*(1-btw(n,0,.32)),1),k:hex(o,w,c)};const g=btw(n,.76,1.1),s=.62+.38*g;return{p:simple(tick(0,Math.max(.02,btw(n,.36,.76)),s),0,s),k:w,r:1-g}}
+ if(f=='done'&&t=='works'){const s=btw(n,0,.32),k=hex(o,w,btw(n,.5,.9)),d=n>.48?2*spr(n,.48,.9):0,g=btw(n,.28,.6);if(g<.98){const q=1-.38*s;return{p:simple(tick(g,1,q),d,q),k,r:s}}return{p:simple(arc(1-(1-OPEN)*btw(n,.6,1.15),turn,6),d,1),k}}
+ const e=f=='works'?turn+(Math.round(turn)-turn)*btw(n,0,.49):turn,a=parts(f,e),b=parts(t,turn),late=a.c&&b.c?0:.16,al=i=>{const s=late*i/(2*HALF);return spr(n,s,s+.7-late)},all=spr(n,0,.7);
+ return{p:{h:[0,1].map(h=>a.h[h].map((q,i)=>mix(q,b.h[h][i],al(h*(HALF-1)+i)))),c:a.c&&b.c,bar:[0,1].map(i=>mix(a.bar[i],b.bar[i],all)),bd:a.bd+(b.bd-a.bd)*btw(n,b.bd?0:.05,.3),d:[0,1,2].map(i=>[mix(a.d[i][0],b.d[i][0],all),a.d[i][1]+(b.d[i][1]-a.d[i][1])*(b.d[i][1]==0?btw(n,0,.22):all)]),w:a.w+(b.w-a.w)*btw(n,0,.7)},k:hex(o,w,btw(n,.08,.42)),x:t=='failed'?(()=>{const u=Math.min(1,Math.max(0,(n-.45)/.4));return .9*(1-u)*Math.sin(u*3*Math.PI)})():0}}
+const line=(l,c,k,w)=>`<path d="M${l.map(p=>p[0].toFixed(2)+' '+p[1].toFixed(2)).join('L')}${c?'Z':''}" fill="none" stroke="${k}" stroke-width="${(1.7*w).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+function draw(m,turn){const{p,k}=m;let s=`<g transform="translate(${m.x||0} 0)">`;if(m.r>.01)s+=`<g opacity="${m.r}">${line(arc(1,turn,6),1,k,1)}</g>`;
+ s+=line(p.h[0].concat(p.h[1].slice(0)),p.c,k,p.w).replace(/^.*$/,x=>x);
+ if(p.split)s='';if(p.bd>.02)s+=line(p.bar,0,k,p.bd);for(const[q,r]of p.d)if(r>0)s+=`<circle cx="${q[0]}" cy="${q[1]}" r="${r}" fill="${k}"/>`;return s+'</g>'}
+function drawAll(m,turn){const same=Math.hypot(m.p.h[0][HALF-1][0]-m.p.h[1][0][0],m.p.h[0][HALF-1][1]-m.p.h[1][0][1])<.01;
+ if(same)return draw(m,turn);const one=draw({...m,p:{...m.p,h:[m.p.h[0],m.p.h[0].slice(-1)]}},turn);return one+`<g transform="translate(${m.x||0} 0)">${line(m.p.h[1],0,m.k,m.p.w)}</g>`}
+const S=[{n:'Refaire la boutique',s:'works',r:'chief',t:'12 min'},{n:'Sons du lobby',s:'works',r:'super',t:'8 min'},{n:'Tester le vaisseau',s:'asks',r:'',t:'3 min'},{n:'Session libre 5',s:'done',r:'',t:'41 min'},{n:'Session libre 6',s:'ready',r:'',t:'0 s'}],
+R=[{n:'Menu du jeu',s:'paused',t:'hier'},{n:'Classement',s:'paused',t:'hier'},{n:'Écran de fin',s:'paused',t:'26 déc.'}];
+[...S,...R].forEach(x=>{x.f=x.s;x.at=-9});
+const NEXT={works:'done',done:'works',asks:'works',ready:'works',failed:'works',paused:'works'};
+const now=()=>performance.now()/1000;
+function set(x,s){if(x.s==s)return;x.f=x.s;x.s=s;x.at=now();label()}
+let icons='new';
+const role=r=>r=='super'?'<svg class="role" viewBox="0 0 12 12" role="img" aria-label="Super agent"><path d="M6 1 11 6 6 11 1 6Z" fill="none" stroke="#a5a29d" stroke-width="1.3"/></svg>':r=='chief'?'<svg class="role" viewBox="0 0 12 12" role="img" aria-label="Chef d\'orchestre"><circle cx="6" cy="6" r="4.6" fill="none" stroke="#a5a29d" stroke-width="1.3"/><circle cx="6" cy="6" r="1.6" fill="#a5a29d"/></svg>':'';
+function old(x){const k={asks:COL.asks,works:COL.works,done:COL.done,failed:COL.failed,paused:'#6b6965',ready:COL.ready}[x.s];
+ return x.r=='super'?`<path d="M8 2.5 13.5 8 8 13.5 2.5 8Z" fill="none" stroke="${k}" stroke-width="1.4"/><path d="M8 5.6 10.4 8 8 10.4 5.6 8Z" fill="${k}"/>`:x.r=='chief'?`<circle cx="8" cy="8" r="4.6" fill="none" stroke="${k}" stroke-width="1.4"/><circle cx="8" cy="8" r="2.2" fill="${k}"/>`:`<circle cx="8" cy="8" r="4" fill="${k}"/>`}
+const $=q=>document.querySelector(q);
+const row=(x,i,p)=>`<button class="row" data-i="${i}" data-p="${p}"><svg width="16" height="16" viewBox="0 0 16 16" data-s="${p}${i}"></svg><span class="n">${x.n}</span><span class="ro"></span><span class="t"></span></button>`;
+$('#rows').innerHTML=S.map((x,i)=>row(x,i,'S')).join('');$('#rest').innerHTML=R.map((x,i)=>row(x,i,'R')).join('');
+const cl=(z)=>`<svg width="${z}" height="${z}" viewBox="0 0 20 20" style="color:#e07a55"><path d="M10 1v18M1 10h18M3.6 3.6l12.8 12.8M16.4 3.6 3.6 16.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+$('#medals').innerHTML=[3,1,0,2,4].map(i=>`<div class="medal${i?'':' mid'}">${cl(i?20:24)}<span class="bd"><svg width="14" height="14" viewBox="0 0 16 16" data-s="S${i}"></svg></span></div>`).join('');
+$('#hs').innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" data-s="S0"></svg><span id="hst"></span>';
+const L=['asks','works','done','failed','paused','ready'].map(s=>({s,f:s,at:-9,r:''}));
+$('#legend').innerHTML=L.map((x,i)=>`<div><svg width="20" height="20" viewBox="0 0 16 16" data-s="L${i}"></svg>${SAID[x.s]}</div>`).join('')+`<div>${role('chief')} chef d'orchestre</div><div>${role('super')} super agent</div>`;
+const G={S,R,L};
+function label(){document.querySelectorAll('.row').forEach(b=>{const x=G[b.dataset.p][b.dataset.i];b.querySelector('.t').textContent=b.dataset.p=='R'&&x.s=='paused'?x.t:`${SAID[x.s]} · ${x.t}`;b.querySelector('.ro').innerHTML=icons=='new'?role(x.r):''});$('#hst').textContent=SAID[S[0].s];$('#hst').style.color=COL[S[0].s]}
+function frame(){const n=now(),turn=still?.1:(n/TURN)%1;document.querySelectorAll('[data-s]').forEach(e=>{const x=G[e.dataset.s[0]][e.dataset.s[1]];if(icons=='old'&&e.dataset.s[0]!='L'){e.innerHTML=old(x);return}
+ const a=n-x.at,m=!still&&x.f!=x.s&&a<long(x.f,x.s)?becoming(x.f,x.s,a,turn):{p:parts(x.s,turn),k:COL[x.s]};e.innerHTML=drawAll(m,turn)});if(!still)requestAnimationFrame(frame)}
+document.querySelectorAll('.row').forEach(b=>b.onclick=()=>{const x=G[b.dataset.p][b.dataset.i];set(x,NEXT[x.s]);if(still)frame()});
+document.querySelectorAll('#ic button').forEach(b=>b.onclick=()=>{icons=b.dataset.v;document.querySelectorAll('#ic button').forEach(o=>o.setAttribute('aria-pressed',o==b));label();if(still)frame()});
+const STEPS=[[[0,'done'],[2,'works']],[[1,'asks'],[3,'works']],[[0,'works'],[4,'works']],[[2,'done'],[4,'failed']],[[1,'works'],[3,'done']],[[2,'asks'],[4,'ready']]];let step=0;
+$('#play').onclick=()=>{STEPS[step++%6].forEach(([i,s],k)=>setTimeout(()=>{set(S[i],s);if(still)frame()},k*250))};
+const app=$('#app');
+function open(v){app.classList.toggle('open',v);if(!v)app.classList.remove('big');$('#mko').textContent=v?'Ouverte':'Ouvrir';$('#mock').textContent=v?"Fermer la maquette":"Ouvrir la maquette dans l'app"}
+$('#mk').onclick=()=>open(true);$('#mock').onclick=()=>open(!app.classList.contains('open'));$('#cl').onclick=()=>open(false);
+$('#bg').onclick=()=>{const b=app.classList.toggle('big');$('#bg').title=b?'Réduire':'Agrandir';$('#bg').setAttribute('aria-label',$('#bg').title)};
+const T=[['Fusée','Croiseur','Navette'],['Laser','Canon','Bouclier'],['Pilote','Pirate','Robot']],tabs=[...document.querySelectorAll('#page .tabs button')];
+function tab(i){tabs.forEach((t,j)=>t.setAttribute('aria-pressed',i==j));$('#page .g').innerHTML=T[i].map((n,k)=>`<div><i></i>${n}<small>${(k+1)*250} pièces</small></div>`).join('')}
+tabs.forEach((t,i)=>t.onclick=()=>tab(i));tab(0);$('#re').onclick=()=>tab(0);
+function fit(){const k=Math.min(1,document.documentElement.clientWidth/1400);app.style.transform=`scale(${k})`;$('#fit').style.height=860*k+'px';}
+addEventListener('resize',fit);fit();label();frame();
+</script>
+</body>
+</html>

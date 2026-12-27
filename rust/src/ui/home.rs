@@ -169,7 +169,7 @@ impl App {
         let says = question.map_or_else(|| "Te pose une question".to_owned(), |question| format!("Te pose une question : « {question} »"));
         let says = line(painter, &says, FontId::proportional(13.0), wait_ink(), space - 22.0);
         let below = rect.center().y + 3.0;
-        self.sign(ui, who(face), pos2(x + 8.0, below + says.size().y / 2.0 + 0.5), 16.0, Sign::Asks);
+        self.sign(ui.painter(), who(face), pos2(x + 8.0, below + says.size().y / 2.0 + 0.5), 16.0, Sign::Asks);
         ui.painter().galley(pos2(x + 22.0, below), says, wait_ink());
         response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
@@ -185,7 +185,7 @@ impl App {
         glass::slab(painter, rect, theme::round(10.0), theme::mix(theme::CARD(), theme::HOVER(), lit), Stroke::new(1.0, theme::mix(theme::EDGE(), theme::ACCENT(), 0.6 * lit)));
         let y = rect.top() + 29.0;
         logo(painter, pos2(rect.left() + 26.0, y), 20.0, &face.kind);
-        self.sign(ui, who(face), pos2(rect.right() - 24.0, y), 16.0, member.sign());
+        self.sign(ui.painter(), who(face), pos2(rect.right() - 24.0, y), 16.0, member.sign());
         // How many steps are done, before its sign.
         let mut count = Rect::from_center_size(pos2(rect.right() - 24.0, y), vec2(16.0, 16.0));
         if let Some(steps) = &face.steps {
@@ -222,7 +222,7 @@ impl App {
             let painter = ui.painter();
             panel_row(painter, row, radius, (at == 0, at + 1 == lately.len()), lit);
             let y = row.center().y;
-            self.sign(ui, response.id, pos2(row.left() + 20.0, y), 16.0, Sign::Paused);
+            self.sign(ui.painter(), response.id, pos2(row.left() + 20.0, y), 16.0, Sign::Paused);
             let verb = painter.text(pos2(row.right() - 16.0, y), Align2::RIGHT_CENTER, "Reprendre", FontId::proportional(14.0), theme::mix(theme::ACCENT(), theme::TEXT(), 0.25 + 0.5 * lit));
             let when = painter.text(pos2(verb.left() - 12.0, y), Align2::RIGHT_CENTER, pages::day_of(entry["used"].as_f64().unwrap_or(0.0)), FontId::proportional(12.0), theme::WEAK());
             let name = line(painter, name, FontId::proportional(14.0), theme::TEXT(), when.left() - row.left() - 50.0);
