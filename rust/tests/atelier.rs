@@ -2739,3 +2739,40 @@ fn a_task_renamed_by_hand_keeps_its_name() {
     assert!(world.atelier.rename_task(id, "   ").is_err());
     assert_eq!(world.atelier.rename_task("nope", "x"), Err(Problem::NotFound));
 }
+
+#[test]
+fn broken_kept_files_are_put_aside_and_never_overwritten() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let data = world.atelier.paths.data.clone();
+    world.atelier.shutdown();
+    let names = ["tasks", "free_sessions", "requests", "request_counts", "drafts"];
+    for name in names {
+        fs::write(data.join(format!("{name}.json")), format!("[{{\"id\": \"{name} cut")).unwrap();
+    }
+    let again = Atelier::new(world.atelier.paths.clone(), Options { opencode: Some(vec![]), ..Options::default() });
+    assert_eq!(again.kept_draft("anything"), "");
+    assert!(again.recent_requests().is_empty());
+    let aside = |name: &str| -> Vec<String> {
+        fs::read_dir(&data).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{name}.illisible-")))
+            .map(|p| fs::read_to_string(p).unwrap()).collect()
+    };
+    let kept = |name: &str| vec![format!("[{{\"id\": \"{name} cut")];
+    for name in names {
+        assert_eq!(aside(name), kept(name), "{name}");
+        assert!(!data.join(format!("{name}.json")).exists(), "{name}: nothing read from it, so none yet");
+    }
+    // Saved again, from empty lists.
+    let task = again.start_task("After", Some("Demo"), Vec::new(), None).unwrap();
+    let session = again.open_free_session("claude").unwrap();
+    again.keep_draft(&again.lasting_id(&session).unwrap(), "hello");
+    let list = |name: &str| -> Vec<Value> { serde_json::from_str(&fs::read_to_string(data.join(name)).unwrap()).unwrap() };
+    assert_eq!(list("tasks.json").len(), 1);
+    assert_eq!(list("tasks.json")[0]["id"], task["id"]);
+    assert_eq!(list("free_sessions.json").len(), 1);
+    for name in names {
+        assert_eq!(aside(name), kept(name), "{name}: left alone");
+    }
+    again.shutdown();
+}
