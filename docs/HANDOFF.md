@@ -671,7 +671,7 @@ animé est peint une fois sous toute la fenêtre (`App::draw`).
 `theme::shadow()` et `App::moving()` : une animation nouvelle doit s'en servir,
 et `busy(ui)` remplace `ui.spinner()`, qui redemande une image sans arrêt.
 
-**Les deux** : Équipe/Roulette/Grille en haut à droite, Connexions, Modèle local
+**Tous les styles** (depuis `claude/same-places`) : Équipe/Roulette/Grille en haut à droite, Connexions, Modèle local
 et Paramètres en bas avec les jauges, actions d'une session dans « ··· ».
 
 **Coût mesuré** (version de test, cinq sessions, 60 images par seconde environ) :
@@ -711,11 +711,11 @@ menu en version A, les anneaux). Branche `claude/settings-rework`.
   panneaux (`Panel`), sur une à trois colonnes selon la place (`in_columns`). Le
   sujet ouvert est dans `project_open`, comme un projet : retour et Échap marchent.
   Un réglage nouveau va dans un panneau, avec `switch`, `segments` ou `previews`.
-- **Bas du menu**, sauf style Actuel : anneaux (`rings`, un clic déplie le détail)
+- **Bas du menu** : anneaux (`rings`, un clic ouvre la page Consommation)
   puis rangée d'icônes (`dock`).
 - **Boutons** : `push`, `push_as`, `push_if`, `tiny`, `tick` au lieu de
   `ui.button`, `ui.small_button` et `ui.checkbox`. Ils restent ceux d'egui dans
-  le style Actuel et dans les menus, et prennent la forme de pilule ailleurs.
+  le style Classique et dans les menus, et prennent la forme de pilule ailleurs.
 - **Jeu Roblox** : interrupteur sur la page du projet (`set_project_roblox`, qui
   garde une commande `serve` personnelle dans `serve_before`). Rojo se lance et
   s'arrête là et sous le nom du projet dans le menu (`rojo_line`). Un Rojo qui
@@ -742,11 +742,10 @@ partout ». Branche `claude/glass-everywhere`.
   simple texte. Le verre est ce qui flotte dessus : le bandeau du haut
   (`glass::band`, `App::banded`, et `terminal_panel` en grille), la barre, les
   icônes. La conversation défile dessous. Les fiches de l'Équipe sont unies aussi.
-- `App::home_button` : Accueil dans la bulle du menu replié, et sous la flèche
-  dans les autres styles.
+- `App::home_button` : Accueil dans la bulle du menu replié.
 - `glass::ground` : une seule copie du fond, partagée par les cartes posées
   dessus ; une carte sur un autre verre garde la sienne.
-- Coût, mesuré ensemble : accueil 67 % d'un cœur en Verre, 64 % en Actuel (c'est
+- Coût, mesuré ensemble : accueil 67 % d'un cœur en Verre, 64 % en Classique (c'est
   le logo qui flotte, pas le verre) ; carte graphique 12 à 14 % contre 8 %.
   Page d'un projet : 17 à 19 % d'un cœur, 3 % de carte graphique.
 - **À trouver** : le joueur voit parfois le contour d'une fenêtre, un dixième de
@@ -886,6 +885,38 @@ de 5 heures (pourcentages, tokens depuis le 0 %), et une estimation des tokens p
 - Claude Code 2.1.358 écrit `· 2h 53m of 5h` avant `resets` : `parse_usage` lit les deux formes.
 - Dans Git Bash, `claude -p /usage` devient un chemin Windows et part comme une vraie
   question : mettre `MSYS_NO_PATHCONV=1` devant.
+
+## Page « Consommation » (branche `claude/usage-page`)
+
+Maquette faite dans le chat et validée par le joueur. `src/ui/usage.rs`, `Tab::Usage`.
+
+- S'ouvre d'un clic sur les anneaux et par
+  Ctrl+K. Elle remplace le détail qui se dépliait dans le menu ; « Ce PC » (processeur, carte) y est.
+- Les pourcentages viennent du dernier relevé (`state["usage"]`, `state["agy_usage"]`) ; les
+  estimations et l'historique de `consommation.json`, relu hors de l'image quand il a changé.
+- Barre hachurée : tranche sans tokens, donc faite ailleurs que sur ce PC.
+- Style Performance : pas de dégradé dans les limites, pas de barres qui poussent, rien de redessiné au repos.
+- Photo : `USAGE=1 ATELIER_PROBE_TAB=usage`, avec `ATELIER_PROBE_AI="Antigravity Gemini"` pour l'autre onglet.
+- Le style « Actuel » s'appelle « Classique » à l'écran ; dans la config c'est toujours `usual`.
+
+## Mêmes boutons au même endroit dans les trois styles (branche `claude/same-places`)
+
+Demandé par le joueur : « juste avoir les boutons à la même place », et chaque style doit
+pouvoir tout faire. Classique a pris la disposition de Verre et de Performance ; il garde
+son allure (blocs encadrés, coins à 7 px, néon).
+
+- **Un style change l'allure, jamais la place ni la présence d'un bouton.** Le test
+  `every_button_keeps_its_place_in_every_finish` le vérifie, menu ouvert et replié : y ajouter
+  tout nouveau bouton du menu.
+- Classique : Connexions, Modèle local et Paramètres sont passés en bas (`dock`), la ligne
+  Consommation est devenue les anneaux, Équipe/Roulette/Grille est au-dessus des sessions, les
+  actions d'une session sont dans « ··· », le menu replié est la bulle.
+- « Dans une barre » (icônes de la roulette) marche dans les trois styles, et une session
+  seule a son icône partout.
+- Reste propre au Verre : la discussion qui passe derrière les commandes (grisée ailleurs).
+  Propre à Performance : le fond animé, grisé.
+- Corrigé : en Performance, Équipe/Roulette/Grille était recouvert par le fond de la roulette,
+  donc invisible. `roulette::ground` est maintenant peint avant (`App::panels`).
 
 ## Projets et discussions récents dans la barre (2026-12-27)
 
