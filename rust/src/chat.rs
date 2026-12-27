@@ -172,6 +172,8 @@ pub struct Call {
     pub name: String,
     /// What it was asked, in a line or a few.
     pub detail: String,
+    /// The name of a mock-up.
+    pub title: String,
     /// What it answered, cut short. Empty until it answers.
     pub result: String,
     pub failed: bool,
@@ -190,6 +192,8 @@ pub enum Family {
     Plan,
     Agent,
     Atelier,
+    /// A page it made, to be looked at.
+    Mockup,
     Other,
 }
 
@@ -203,6 +207,7 @@ impl Family {
             "WebFetch" | "WebSearch" => Family::Web,
             "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode" | "EnterPlanMode" => Family::Plan,
             "mcp__atelier__show_steps" => Family::Plan,
+            "mcp__atelier__show_mockup" => Family::Mockup,
             "Task" | "Agent" => Family::Agent,
             name if name.starts_with("mcp__atelier__") => Family::Atelier,
             _ => Family::Other,
@@ -236,6 +241,7 @@ impl Tools {
             Family::Plan => "A mis à jour sa liste de tâches".to_owned(),
             Family::Agent => format!("A lancé un sous-agent : {}", first_line(&first.detail, 60)),
             Family::Atelier => format!("Ai-telier : {}", first.name.trim_start_matches("mcp__atelier__").replace('_', " ")),
+            Family::Mockup => "A montré une maquette".to_owned(),
             Family::Other => format!("Outil : {}", short_tool_name(&first.name)),
         }
     }
@@ -300,6 +306,13 @@ fn text_of(content: &Value) -> String {
     }
 }
 
+/// A mock-up's name: the one given, or its file's.
+fn mockup_title(input: &Value) -> String {
+    let named = |key: &str| input[key].as_str().unwrap_or("").trim().to_owned();
+    let title = first_line(&named("title"), 60);
+    if title.is_empty() { std::path::Path::new(&named("path")).file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() } else { title }
+}
+
 /// What a tool was asked, for a person.
 fn detail_of(name: &str, input: &Value) -> String {
     let field = |key: &str| input[key].as_str().unwrap_or("").to_owned();
@@ -313,6 +326,7 @@ fn detail_of(name: &str, input: &Value) -> String {
             let command = field("command");
             if command.is_empty() { field("description") } else { command }
         }
+        Family::Mockup => field("path"),
         Family::Web => [field("query"), field("url")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
         Family::Agent => {
             let description = field("description");
@@ -360,6 +374,8 @@ pub struct Conversation {
     pub model: String,
     /// How far it is, when it keeps a list of its steps.
     pub steps: Option<Steps>,
+    /// The last mock-up it showed: its file, then its name.
+    pub mockup: Option<(String, String)>,
     /// What the answers before the last one spent, then the last one: Claude Code
     /// writes one answer over several lines, each with the tokens of the whole.
     spent: Tokens,
@@ -526,8 +542,11 @@ impl Conversation {
         if let Some(steps) = Steps::given(&name, input) {
             self.steps = Some(steps);
         }
+        if Family::of(&name) == Family::Mockup && let Some(path) = input["path"].as_str().filter(|path| !path.is_empty()) {
+            self.mockup = Some((path.to_owned(), mockup_title(input)));
+        }
         let (added, removed) = lines_changed(&name, input);
-        let call = Call { id: block["id"].as_str().unwrap_or("").to_owned(), detail: detail_of(&name, input), name: name.clone(),
+        let call = Call { id: block["id"].as_str().unwrap_or("").to_owned(), detail: detail_of(&name, input), title: if Family::of(&name) == Family::Mockup { mockup_title(input) } else { String::new() }, name: name.clone(),
                           result: String::new(), failed: false, added, removed };
         let family = Family::of(&name);
         if let Some(Item::Tools(last)) = self.items.last_mut()

@@ -305,6 +305,11 @@ impl App {
         self.state["settings"]["layout"] != "grid"
     }
 
+    /// One session at a time: a grid has no room beside a mock-up.
+    pub(super) fn one_by_one(&self) -> bool {
+        self.shows_roulette() || self.mockup.is_some()
+    }
+
     /// The choice between the team and the two ways to show its sessions, over the sessions, at the right.
     pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
         const SIZE: f32 = 13.5;
@@ -515,12 +520,14 @@ impl App {
             }
             None => (stage, None),
         };
-        let middle = if second.is_some() { stage } else { middle_place(stage) };
+        // Beside a mock-up there is no room for the others either.
+        let alone = second.is_some() || self.mockup.is_some();
+        let middle = if alone { stage } else { middle_place(stage) };
         self.roulette.middle = Some(middle);
 
         // The furthest first: each covers those behind it.
         // Side by side, the two cards take all the room: the others are only medallions.
-        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index && second.is_none()).map(|at| (at, distance(at, index, offset, count)))
+        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index && !alone).map(|at| (at, distance(at, index, offset, count)))
             .filter(|(_, far)| far.abs() < 2.95 && seen(*far, count) > 0.01).collect();
         behind.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         let mut chosen = None;
@@ -543,17 +550,17 @@ impl App {
             self.voice_bubble(ui, to, middle);
         }
         // Side by side, the arrows go at both ends of the medallions.
-        let (arrows, y) = match second {
-            Some(_) => {
+        let (arrows, y) = match alone {
+            true => {
                 let out = ((count as f32 + 1.0) * MEDAL_STEP / 2.0 + 24.0).min(row.width() / 2.0 - 22.0);
                 (vec2(row.center().x - out, row.center().x + out), row.top() + 38.0)
             }
-            None => (vec2(stage.left() + 22.0, stage.right() - 22.0), stage.center().y),
+            false => (vec2(stage.left() + 22.0, stage.right() - 22.0), stage.center().y),
         };
         for (by, label, x) in [(-1, "Session précédente", arrows.x), (1, "Session suivante", arrows.y)] {
             // Two sessions do not go round; one has nowhere to go.
             let wanted = index as i32 + by;
-            let goes = (count > 2 || (wanted >= 0 && wanted < count as i32)) && (second.is_none() || medals > 0.0);
+            let goes = (count > 2 || (wanted >= 0 && wanted < count as i32)) && (!alone || (second.is_some() && medals > 0.0));
             if goes && arrow(ui, pos2(x, y), by, label) {
                 chosen = Some(wanted.rem_euclid(count as i32) as usize);
             }

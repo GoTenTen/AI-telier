@@ -967,3 +967,25 @@ Maquette validée par le joueur (`docs/maquettes/icones-et-maquettes.html`).
 - « En petit, on ne voit pas les points bouger » : les trois points d'une question sautent
   l'un après l'autre (`hop`), au lieu de seulement s'éclaircir.
 - Corrigé : au repos, l'anneau de « travaille » ne tournait pas (`Shown::ring`).
+
+## Maquettes dans l'app (branche `claude/mockups-in-app`)
+
+Demandé par le joueur : qu'un agent montre une maquette « sans ouvrir un onglet google ».
+
+- L'agent écrit un fichier .html et appelle `show_mockup` (`mcp.rs`, consigne dans
+  `assets/mockup.md`, donnée à toutes les sessions). La discussion montre une carte ; un clic
+  ouvre la page à droite (`ui/mockup.rs`). Aussi : « Voir la maquette » dans « ··· », et un clic
+  sur le lien d'un .html. Une session déjà ouverte avant la mise à jour n'a pas l'outil.
+- `page.rs` : la page est dessinée par WebView2 (moteur d'Edge, fourni avec Windows 11), avec
+  le paquet `wry`. C'est une fenêtre posée sur la nôtre : **rien de nous ne peut être dessiné
+  dessus**. Quand un menu, une bulle ou une fenêtre passe dessus, on la remplace par sa
+  photo, puis elle revient (`place_mockup`).
+- Ce que la page peut lire : les fichiers de page (html, css, js, images, sons) de son dossier,
+  et les bibliothèques de cdnjs, jsdelivr, unpkg et Google Fonts. Pas d'autre site, pas de
+  compte, pas de mémoire, pas de téléchargement. Un lien demande avant d'ouvrir le navigateur.
+- Le fichier est réécrit : la page se recharge seule (regardé toutes les 0,7 s).
+- À côté d'une maquette, la grille montre une discussion à la fois, comme la roulette.
+- Voir : `ATELIER_PROBE_MOCKUP=page.html` avec `tools/probe.py` (la photo de la page) ou, pour la
+  vraie page, `SHOTS=9 python tools/window_check.py out.png` (le reste de l'app n'y est pas).
+- Pas vérifié sur l'écran du joueur : le clavier qui passe de la page à la discussion
+  (`Page::leave`), et l'image pendant qu'on redimensionne.

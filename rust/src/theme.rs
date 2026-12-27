@@ -269,6 +269,9 @@ pub mod icon {
     pub const PICTURE: char = '\u{E8B9}';
     pub const VIDEO: char = '\u{E714}';
     pub const SCREEN: char = '\u{E7F4}';
+    pub const CLOSE: char = '\u{E711}';
+    pub const BIGGER: char = '\u{E740}';
+    pub const SMALLER: char = '\u{E73F}';
 }
 
 static ICONS: AtomicBool = AtomicBool::new(false);

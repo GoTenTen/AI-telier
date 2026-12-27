@@ -24,6 +24,7 @@ mod chat;
 mod forward;
 mod home;
 mod insight;
+mod mockup;
 mod opening;
 mod pages;
 mod pictures;
@@ -551,6 +552,8 @@ pub struct App {
     waiting: Vec<String>,
     /// The sessions whose last words, or whose screen, ask the player something.
     asks_in_words: HashSet<String>,
+    /// The mock-up shown beside the sessions.
+    mockup: Option<mockup::Mockup>,
     probe: Option<Probe>,
     window_bar: window_bar::WindowBar,
     /// Frames drawn since the start: a probe writes how many beside its picture.
@@ -1585,7 +1588,7 @@ impl App {
         Self { atelier, state, opening: None, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights, usage: usage::UsagePage::starting(),
-               project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(), asks_in_words: HashSet::new(),
+               project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(), asks_in_words: HashSet::new(), mockup: None,
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), teams: Default::default(), forward: None, after_menu: None, bar_to: None }
     }
@@ -3060,12 +3063,23 @@ impl App {
         }
         // A session asked for is shown where it can be worked in.
         self.team &= self.reveal.is_none();
-        if self.team || self.shows_roulette() {
+        if self.team || self.one_by_one() {
             roulette::ground(ui);
         }
         // The way to look at the sessions, over them, at the right.
         let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         self.layout_switch(ui, strip.with_max_x(strip.right() - 6.0).shrink2(vec2(0.0, 2.0)));
+        let (left, right) = self.mockup_room(ui.available_rect_before_wrap());
+        if let Some(room) = left {
+            ui.scope_builder(egui::UiBuilder::new().id_salt("sessions").max_rect(room), |ui| self.views(ui, terminals, agents, blender));
+        }
+        if let Some(room) = right {
+            self.mockup_panel(ui, room);
+        }
+    }
+
+    /// The sessions, the way the player looks at them.
+    fn views(&mut self, ui: &mut egui::Ui, terminals: Vec<Arc<Terminal>>, agents: Vec<Arc<Agent>>, blender: bool) {
         if self.team {
             // No session has the keyboard here: what is typed or pasted goes to none unseen.
             self.focused = None;
@@ -3073,7 +3087,8 @@ impl App {
             return;
         }
         self.forward = None;
-        if self.shows_roulette() {
+        // Beside a mock-up, a grid has no room: one discussion at a time.
+        if self.one_by_one() {
             self.show_roulette(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
             return;
         }
@@ -3244,7 +3259,7 @@ impl App {
 
     /// Where each session on show sits, as the tests see it: as a roulette, only the middle one and the one beside it.
     pub fn pane_places(&self) -> Vec<(Pane, egui::Rect)> {
-        if self.shows_roulette() {
+        if self.one_by_one() {
             return self.middle_card().into_iter().chain(self.aside_card()).collect();
         }
         self.tree.active_tiles().into_iter().filter_map(|tile| {
@@ -3328,7 +3343,7 @@ impl App {
                     }
                 }
             }
-            if let Some(steps) = steps.as_ref().filter(|_| self.shows_roulette()) {
+            if let Some(steps) = steps.as_ref().filter(|_| self.one_by_one()) {
                 self.steps_words(ui, steps);
             }
             self.session_menu(ui, terminal);
@@ -3337,7 +3352,7 @@ impl App {
             self.tools(ui, terminal, tools_place);
         }
         // As a roulette, the line is on the card's head.
-        if let Some(steps) = steps.as_ref().filter(|_| !self.shows_roulette()) {
+        if let Some(steps) = steps.as_ref().filter(|_| !self.one_by_one()) {
             let working = self.life_of(ui.ctx(), &terminal.id, &view) == roulette::Life::Working;
             self.steps_row(ui, steps, working);
         }
@@ -3404,6 +3419,12 @@ impl App {
     /// What can be done with a session, in its menu.
     fn session_actions(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, task: Option<&Value>) {
         self.chat_switch(ui, terminal);
+        // The last one, for a session shown as a terminal, or whose card is far up.
+        let made = terminal.view()["spent"]["mockup"].clone();
+        if let Some(path) = made["path"].as_str() && tiny(ui, "Voir la maquette").clicked() {
+            self.open_mockup(PathBuf::from(path.replace('/', "\\")), made["title"].as_str().unwrap_or("Maquette").to_owned());
+            ui.close();
+        }
         if let Some(task) = task {
             let ident = task["id"].as_str().unwrap_or("").to_owned();
             ui.small(task["branch"].as_str().unwrap_or(""));
@@ -4592,7 +4613,7 @@ impl eframe::App for App {
         self.tick(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
         if self.probe.is_some() {
             for cause in ui.ctx().repaint_causes() {
@@ -4600,10 +4621,12 @@ impl eframe::App for App {
             }
         }
         self.draw(ui);
+        self.place_mockup(ui.ctx(), frame);
         self.signs_sheet(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.mockup = None;
         self.keep_drafts(true);
         self.atelier.shutdown();
     }
@@ -4612,7 +4635,9 @@ impl eframe::App for App {
 impl App {
     /// What happens between frames: news from the background, the title, the probe's picture.
     pub fn tick(&mut self, ctx: &egui::Context) {
-        let front = ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false));
+        let front = ctx.input(|i| (i.viewport().focused.unwrap_or(true), !i.viewport().minimized.unwrap_or(false)));
+        // Clicked in, a mock-up's page has the keyboard: the player is still here.
+        let front = front.1 && (front.0 || (self.mockup.is_some() && crate::page::ours_in_front()));
         // A probe's window is never in front: it can be told to act as if it were.
         let told = self.probe.is_some() && std::env::var("ATELIER_PROBE_AWAKE").is_ok();
         self.atelier.front.store(front || told, Ordering::Relaxed);
@@ -4870,6 +4895,18 @@ impl App {
         let ctx = ui.ctx().clone();
         self.window_bar(&ctx);
         self.bar_to = None;
+        // A probe opens one by itself: ATELIER_PROBE_MOCKUP=page.html.
+        if self.probe.is_some() && self.mockup.is_none() && self.frames == 40 && let Ok(file) = std::env::var("ATELIER_PROBE_MOCKUP") {
+            self.open_mockup(PathBuf::from(file), "Boutique".to_owned());
+        }
+        // And opens the search over it: ATELIER_PROBE_OVER=seconds before the picture.
+        if let Some(probe) = &self.probe && matches!(self.dialog, Dialog::None) && let Ok(before) = std::env::var("ATELIER_PROBE_OVER")
+            && probe.until.saturating_duration_since(Instant::now()).as_secs_f32() < before.parse().unwrap_or(0.0) {
+            self.dialog = Dialog::Search { text: String::new(), chosen: 0 };
+        }
+        if let Some((file, title)) = ctx.data_mut(|d| d.remove_temp::<(PathBuf, String)>(egui::Id::new("mockup asked"))) {
+            self.open_mockup(file, title);
+        }
         self.answer_after_menu(&ctx);
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.

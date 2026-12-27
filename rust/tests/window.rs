@@ -4270,6 +4270,48 @@ fn a_session_shows_how_far_it_is() {
     atelier.shutdown();
 }
 
+/// A page a session made opens beside its discussion, from its card or its menu. The page
+/// itself needs a real window: see tools/window_check.py.
+#[test]
+fn a_mock_up_opens_beside_its_discussion() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "grid"), ("aesthetic", "on")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    let session = atelier.open_free_session("claude").unwrap();
+    atelier.open_free_session("claude").unwrap();
+    wait_until(&mut window, "its input line", || session.prompt_box().is_some());
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+    let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+    fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("boutique.html");
+    fs::write(&page, "<h1>Boutique</h1>").unwrap();
+    let show = |id: &str, path: &std::path::Path, title: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "mcp__atelier__show_mockup",
+        "input": {"path": path.to_string_lossy().replace('\\', "/"), "title": title}}]}}));
+    let talk = format!("{}\n", json!({"type": "user", "message": {"content": "Une maquette ?"}})) + &show("m1", &page, "La boutique") + &show("m2", &folder.join("gone.html"), "Le menu");
+    fs::write(folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap())), talk).unwrap();
+    atelier.read_spent();
+    wait_for(&mut window, "its cards", |w| w.query_by_label("Ouvrir la maquette : La boutique").is_some() && w.query_by_label("Ouvrir la maquette : Le menu").is_some());
+    assert!(window.query_by_label("Fermer la maquette").is_none());
+    click(&mut window, "Ouvrir la maquette : La boutique");
+    wait_for(&mut window, "its panel", |w| w.query_by_label("Fermer la maquette").is_some());
+    let place = |label: &str| window.get_by_label(label).rect();
+    let (card, close) = (place("Ouvrir la maquette : La boutique"), place("Fermer la maquette"));
+    assert!(card.right() < close.left(), "the discussion beside it: {card:?} {close:?}");
+    click(&mut window, "Agrandir la maquette");
+    wait_for(&mut window, "all the room", |w| w.query_by_label("Réduire la maquette").is_some() && w.query_by_label("Ouvrir la maquette : La boutique").is_none());
+    click(&mut window, "Réduire la maquette");
+    wait_for(&mut window, "the discussion again", |w| w.query_by_label("Ouvrir la maquette : La boutique").is_some());
+    click(&mut window, "Fermer la maquette");
+    wait_for(&mut window, "closed", |w| w.query_by_label("Fermer la maquette").is_none());
+    let rules = fs::read_to_string(atelier.paths.data.join("conductor").join("CLAUDE.md")).unwrap();
+    assert!(rules.contains("show_mockup") && rules.contains("Never open it in a browser"));
+    atelier.shutdown();
+}
+
 /// Messages and code are copied from their button; Ctrl+F goes from one message with the words to the next.
 #[test]
 fn a_chat_is_copied_from_and_looked_through() {
