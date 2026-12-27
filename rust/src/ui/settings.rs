@@ -44,7 +44,7 @@ enum Panel {
 }
 
 /// The widest the settings go, the narrowest column of panels, and what is between two.
-const WIDEST: f32 = 1180.0;
+pub(super) const WIDEST: f32 = 1180.0;
 const COLUMN: f32 = 320.0;
 const GAP: f32 = 14.0;
 
@@ -375,13 +375,7 @@ impl App {
         ui.add_space(12.0);
         let panels: Vec<Panel> = match subject.id {
             "look" => {
-                let mut panels = vec![Panel::Style, Panel::Theme, Panel::Accent];
-                // The other looks have their icons one way only.
-                if self.finish() == Finish::Glass {
-                    panels.push(Panel::Medals);
-                }
-                panels.extend([Panel::TextSize, Panel::Motion, Panel::Talks]);
-                panels
+                vec![Panel::Style, Panel::Theme, Panel::Accent, Panel::Medals, Panel::TextSize, Panel::Motion, Panel::Talks]
             }
             "accounts" => self.atelier.logins().into_iter().map(|(account, login)| Panel::Account(account, login)).chain([Panel::NewAccount]).collect(),
             "agents" => vec![Panel::Supers, Panel::Locals],
@@ -444,8 +438,11 @@ impl App {
                     self.setting("medals", id);
                 }
                 ui.add_space(4.0);
-                let mut over = self.wants_overlap();
-                if switch(ui, &mut over, "Discussion derrière les commandes", "Le petit bouton rond à droite des icônes fait la même chose").changed() {
+                // Nothing would be seen through controls that are not glass.
+                let (glass, mut over) = (self.finish() == Finish::Glass, self.wants_overlap());
+                let words = if glass { "Le petit bouton rond à droite des icônes fait la même chose" } else { "Seulement avec le style Verre : les autres ne laissent rien voir à travers" };
+                over &= glass;
+                if ui.add_enabled_ui(glass, |ui| switch(ui, &mut over, "Discussion derrière les commandes", words)).inner.changed() {
                     self.setting("overlap", if over { "on" } else { "off" });
                 }
             }

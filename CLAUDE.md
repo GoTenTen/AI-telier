@@ -71,6 +71,18 @@ fais ce morceau toi-même.
 3. Rends compte au joueur : ce qui est prêt, sur quelle branche, ce qu'il
    doit vérifier en jeu.
 
+## Les branches
+
+- `main` marche toujours : rien n'y va sans que le joueur dise « merge ».
+- Une branche par fonctionnalité ou correctif, partie de `main`. Pas de
+  `develop` ni de `release`.
+- **Une fois fusionnée, une branche est supprimée.** `merge_task` et le bouton
+  « Fusionner » le font. Après une fusion à la main : `git branch -d <branche>`,
+  jamais `-D`, qui supprime aussi du travail pas fusionné. Une branche encore
+  ouverte dans une copie de travail attend que cette copie soit retirée.
+- Une branche pas fusionnée, ou une branche sur GitHub, ne se supprime
+  qu'avec l'accord du joueur.
+
 ## Règles du projet LaMenace (`C:\Dev\LaMenace`)
 
 Lis `C:\Dev\LaMenace\CLAUDE.md` et `docs/HANDOFF.md` avant de lancer quoi que

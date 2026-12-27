@@ -5,7 +5,7 @@ use egui::epaint::CubicBezierShape;
 use egui::{FontId, Pos2, Rect, Stroke, pos2};
 
 use super::progress::progress_line;
-use super::roulette::{Face, Life, Open, ground, living_state, logo};
+use super::roulette::{Face, Life, Open, living_state, logo};
 use super::sign::Sign;
 use super::*;
 
@@ -264,7 +264,6 @@ impl App {
         let (team, apart): (Vec<(usize, Member)>, Vec<(usize, Member)>) = self.members(ui.ctx(), open).into_iter().enumerate().partition(|(_, m)| !m.role.is_empty());
         let leaders: Vec<Option<usize>> = team.iter().map(|(_, m)| m.leader.and_then(|leader| team.iter().position(|(at, _)| *at == leader))).collect();
         let whole = ui.available_rect_before_wrap();
-        ground(ui, whole);
         let mut opened = None;
         self.forward_along(ui.ctx());
         // To see it in a probe's picture, by its place: ATELIER_PROBE_FORWARD=1.

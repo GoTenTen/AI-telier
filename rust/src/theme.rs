@@ -26,7 +26,7 @@ pub enum Finish {
 }
 
 /// Their names in the settings, and for the player.
-pub const FINISHES: [(&str, &str, Finish); 3] = [("usual", "Actuel", Finish::Usual), ("glass", "Verre", Finish::Glass), ("performance", "Performance", Finish::Plain)];
+pub const FINISHES: [(&str, &str, Finish); 3] = [("usual", "Classique", Finish::Usual), ("glass", "Verre", Finish::Glass), ("performance", "Performance", Finish::Plain)];
 
 thread_local! {
     /// Of the window drawn by this thread: more than colours depends on it.

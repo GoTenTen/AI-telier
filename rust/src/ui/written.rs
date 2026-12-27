@@ -328,7 +328,7 @@ fn vs_code() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn open_file(path: &Path, line: Option<u32>) {
+pub(super) fn open_file(path: &Path, line: Option<u32>) {
     let (program, given) = opener(path, line, vs_code());
     let _ = std::process::Command::new(program).args(given).env_remove("ELECTRON_RUN_AS_NODE").spawn();
 }
