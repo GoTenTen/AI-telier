@@ -2772,9 +2772,31 @@ fn the_bar_shows_what_is_open_and_leads_to_what_is_paused() {
     let mut window = world.window();
     frames(&mut window);
     assert!(window.query_all_by_label("Make the shop").next().is_some(), "open: in the bar");
-    assert!(window.query_by_label("Fix the jump").is_none(), "paused: not in the bar");
+    assert!(window.query_by_label("Fix the jump").is_none(), "paused: not with the open ones");
+    assert!(window.query_by_label("Discussion récente : Fix the jump").is_some(), "but with the recent ones");
+    assert!(window.query_by_label("Discussion récente : Make the shop").is_none(), "open: listed once");
     click(&mut window, "1 discussion en pause ›");
     assert!(window.query_by_label("Discussion : Fix the jump").is_some(), "in its project's page");
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_bar_leads_to_the_last_projects_and_discussions() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    for title in ["One", "Two", "Three", "Four", "Five"] {
+        let task = world.atelier.start_task(title, Some("Demo"), Vec::new(), None).unwrap();
+        world.atelier.close_task(task["id"].as_str().unwrap()).unwrap();
+    }
+    let mut window = world.window();
+    frames(&mut window);
+    assert_eq!(window.query_all_by_label_contains("Discussion récente : ").count(), 4, "four at most");
+    click(&mut window, "Projet récent : Demo");
+    assert!(window.query_by_label("Discussion : Five").is_some(), "the project's page");
+    let shown = window.query_all_by_label_contains("Discussion récente : ").next().unwrap();
+    shown.scroll_to_me();
+    shown.click();
+    wait_until(&mut window, "its session again", || world.atelier.terminals().len() == 1);
     world.atelier.shutdown();
 }
 

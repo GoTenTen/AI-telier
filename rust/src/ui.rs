@@ -27,6 +27,7 @@ mod opening;
 mod pages;
 mod pictures;
 mod progress;
+mod recent;
 mod roulette;
 mod settings;
 mod sign;
@@ -1713,6 +1714,7 @@ impl App {
             let places = if self.finish() == Finish::Usual { 0..7 } else { 0..4 };
             block(ui, |ui| self.nav(ui, places));
             self.running(ui);
+            self.recent(ui);
         });
     }
 
