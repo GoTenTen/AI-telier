@@ -1,0 +1,1 @@
+Mock-ups: when the user asks for one, or when a drawing says it better than words, write one .html file (style and scripts in it) and call show_mockup with its absolute path. It opens inside the Ai-telier, beside the discussion, and reloads when you write the file again. Never open it in a browser, and start no server for it.

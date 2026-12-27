@@ -185,6 +185,7 @@ pub(super) struct Face {
     pub kind: String,
     pub model: String,
     pub mark: Mark,
+    pub sign: Sign,
     pub colour: Color32,
     pub state: String,
     /// It waits for the player's answer.
@@ -304,6 +305,11 @@ impl App {
         self.state["settings"]["layout"] != "grid"
     }
 
+    /// One session at a time: a grid has no room beside a mock-up.
+    pub(super) fn one_by_one(&self) -> bool {
+        self.shows_roulette() || self.mockup.is_some()
+    }
+
     /// The choice between the team and the two ways to show its sessions, over the sessions, at the right.
     pub(super) fn layout_switch(&mut self, ui: &mut egui::Ui, row: Rect) {
         const SIZE: f32 = 13.5;
@@ -402,9 +408,10 @@ impl App {
             let view = terminal.view();
             let task = terminal.spec.task.as_deref().and_then(|id| tasks.iter().find(|t| t["id"] == id));
             let worked = task.map(|t| &t["worked"]).unwrap_or(&view["worked"]).as_i64().unwrap_or(0);
+            let sign = self.session_sign(&view);
             let state = if view["alive"] != true {
                 "Fermée".to_owned()
-            } else if view["asking"] == true {
+            } else if sign == Sign::Asks {
                 "Attend ta réponse".to_owned()
             } else if view["waiting"] == true {
                 "A fini".to_owned()
@@ -415,7 +422,7 @@ impl App {
             };
             let pane = Pane::Terminal(terminal.id.clone());
             Face { name: name(&pane), pane, kind: terminal.spec.kind.clone(), model: view["live_model"].as_str().unwrap_or("").to_owned(),
-                   mark: task.map(Mark::of).unwrap_or(Mark::Dot), colour: session_colour(&view), state, asking: view["asking"] == true,
+                   mark: task.map(Mark::of).unwrap_or(Mark::Dot), sign, colour: if sign == Sign::Asks { WAIT } else { session_colour(&view) }, state, asking: view["asking"] == true,
                    led: task.is_some_and(|t| t["super"] == true || t["subagent"] == true), life,
                    steps: self.steps_of(&view), worked, working: life == Life::Working }
         }).collect();
@@ -423,12 +430,12 @@ impl App {
             let view = agent.view();
             let status = view["status"].as_str().unwrap_or("");
             let pane = Pane::Agent(agent.setup.ident.clone());
-            faces.push(Face { name: name(&pane), pane, kind: "agent".to_owned(), model: "Modèle local".to_owned(), mark: Mark::Dot,
+            faces.push(Face { name: name(&pane), pane, kind: "agent".to_owned(), model: "Modèle local".to_owned(), mark: Mark::Dot, sign: status_sign(status),
                               colour: status_colour(status), state: capitalised(status_label(status)), asking: false, led: true,
                               life: if status == "running" { Life::Working } else { Life::Calm }, steps: None, worked: 0, working: false });
         }
         if open.blender {
-            faces.push(Face { pane: Pane::Blender, name: "Blender".to_owned(), kind: "blender".to_owned(), model: String::new(), mark: Mark::Dot,
+            faces.push(Face { pane: Pane::Blender, name: "Blender".to_owned(), kind: "blender".to_owned(), model: String::new(), mark: Mark::Dot, sign: Sign::Ready,
                               colour: OK, state: String::new(), asking: false, led: true, life: Life::Calm, steps: None, worked: 0, working: false });
         }
         faces
@@ -513,12 +520,14 @@ impl App {
             }
             None => (stage, None),
         };
-        let middle = if second.is_some() { stage } else { middle_place(stage) };
+        // Beside a mock-up there is no room for the others either.
+        let alone = second.is_some() || self.mockup.is_some();
+        let middle = if alone { stage } else { middle_place(stage) };
         self.roulette.middle = Some(middle);
 
         // The furthest first: each covers those behind it.
         // Side by side, the two cards take all the room: the others are only medallions.
-        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index && second.is_none()).map(|at| (at, distance(at, index, offset, count)))
+        let mut behind: Vec<(usize, f32)> = (0..count).filter(|at| *at != index && !alone).map(|at| (at, distance(at, index, offset, count)))
             .filter(|(_, far)| far.abs() < 2.95 && seen(*far, count) > 0.01).collect();
         behind.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         let mut chosen = None;
@@ -541,17 +550,17 @@ impl App {
             self.voice_bubble(ui, to, middle);
         }
         // Side by side, the arrows go at both ends of the medallions.
-        let (arrows, y) = match second {
-            Some(_) => {
+        let (arrows, y) = match alone {
+            true => {
                 let out = ((count as f32 + 1.0) * MEDAL_STEP / 2.0 + 24.0).min(row.width() / 2.0 - 22.0);
                 (vec2(row.center().x - out, row.center().x + out), row.top() + 38.0)
             }
-            None => (vec2(stage.left() + 22.0, stage.right() - 22.0), stage.center().y),
+            false => (vec2(stage.left() + 22.0, stage.right() - 22.0), stage.center().y),
         };
         for (by, label, x) in [(-1, "Session précédente", arrows.x), (1, "Session suivante", arrows.y)] {
             // Two sessions do not go round; one has nowhere to go.
             let wanted = index as i32 + by;
-            let goes = (count > 2 || (wanted >= 0 && wanted < count as i32)) && (second.is_none() || medals > 0.0);
+            let goes = (count > 2 || (wanted >= 0 && wanted < count as i32)) && (!alone || (second.is_some() && medals > 0.0));
             if goes && arrow(ui, pos2(x, y), by, label) {
                 chosen = Some(wanted.rem_euclid(count as i32) as usize);
             }
@@ -695,7 +704,7 @@ impl App {
         painter.multiply_opacity(seen);
         painter.rect_filled(middle, theme::round(12.0), theme::PANEL());
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
-        head(&painter, middle, face, far > 0.0, 0.0, time);
+        head(self, &painter, middle, face, far > 0.0, 0.0, time);
         let body = Rect::from_min_max(pos2(middle.left() + 16.0, middle.top() + HEAD + 12.0), middle.max - vec2(16.0, 12.0));
         let inside = painter.with_clip_rect(painter.clip_rect().intersect(body.expand2(vec2(4.0, 11.0))));
         if let Some(terminal) = open.terminal(&face.pane) {
@@ -865,7 +874,7 @@ impl App {
             return;
         }
         let time = self.progress_time(ui.ctx(), face.steps.is_some() && face.working);
-        head(ui.painter(), card, face, false, tools, time);
+        head(self, ui.painter(), card, face, false, tools, time);
         let title = Rect::from_min_size(card.min, vec2(card.width(), HEAD));
         ui.interact(title, egui::Id::new(("roulette-title", salt)), Sense::hover())
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &face.name));
@@ -982,9 +991,9 @@ impl App {
             }
             logo(&painter, centre, radius * 0.95, &face.kind);
             let dot = centre + vec2(radius, radius) * 0.7;
-            painter.circle_filled(dot, 7.5, theme::DEEP());
-            painter.extend(face.mark.shapes(dot, 5.0, face.colour));
-            let words = if face.state.is_empty() { face.name.clone() } else { format!("{}\n{}", face.name, face.state) };
+            painter.circle_filled(dot, 10.0, theme::DEEP());
+            self.sign(&painter, egui::Id::new(("medal sign", format!("{:?}", face.pane))), dot, 15.0, face.sign);
+            let words = [face.name.as_str(), face.mark.said(), &face.state].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("\n");
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(words).clicked() {
                 chosen = Some(at);
             }
@@ -1073,21 +1082,25 @@ fn corner(head: Rect) -> Rect {
 /// A card's head: logo, name and model on one side, what it is doing on the
 /// other. Turned round on the right, where the left side is hidden.
 /// `tools` is the room kept at its far end for a button.
-fn head(painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f32, time: f64) {
+fn head(app: &App, painter: &egui::Painter, card: Rect, face: &Face, turned: bool, tools: f32, time: f64) {
     let y = card.top() + HEAD / 2.0;
     let (start, end, way) = if turned { (card.right(), card.left(), -1.0) } else { (card.left(), card.right(), 1.0) };
     let (near, far) = if turned { (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER) } else { (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER) };
     logo(painter, pos2(start + way * 24.0, y), 16.0, &face.kind);
     let (name, _) = elide_plain(&face.name, ((card.width() - 300.0) / 8.0).max(12.0) as usize);
     let named = painter.text(pos2(start + way * 42.0, y), near, name, theme::bold(14.0), theme::STRONG());
+    let mut x = if turned { named.left() } else { named.right() };
+    if face.mark != Mark::Dot {
+        painter.extend(face.mark.shapes(pos2(x + way * 11.0, y), 5.0, theme::WEAK()));
+        x += way * 16.0;
+    }
     if !face.model.is_empty() {
-        let x = if turned { named.left() } else { named.right() };
         painter.text(pos2(x + way * 10.0, y), near, &face.model, FontId::proportional(12.0), theme::WEAK());
     }
     if !face.state.is_empty() {
         let state = painter.text(pos2(end - way * 16.0_f32.max(tools), y), far, &face.state, FontId::proportional(12.5), face.colour);
         let x = if turned { state.right() } else { state.left() };
-        painter.extend(face.mark.shapes(pos2(x - way * 11.0, y), 4.5, face.colour));
+        app.sign(painter, egui::Id::new(("head sign", format!("{:?}", face.pane))), pos2(x - way * 13.0, y), 15.0, face.sign);
     }
     match &face.steps {
         Some(steps) => progress_line(painter, card.x_range().shrink(1.0), card.top() + HEAD, steps, face.working, time),

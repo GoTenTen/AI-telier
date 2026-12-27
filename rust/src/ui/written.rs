@@ -260,7 +260,15 @@ impl Line {
                 if clicked {
                     match target {
                         Target::Web(address) => ui.ctx().open_url(egui::OpenUrl::new_tab(address)),
-                        Target::File(path, line) => if let Some(path) = found(base, path) { open_file(&path, *line) },
+                        Target::File(path, line) => match found(base, path) {
+                            // A page is looked at here.
+                            Some(path) if crate::page::is_page(&path) => {
+                                let name = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                                mockup::ask(ui.ctx(), path, name);
+                            }
+                            Some(path) => open_file(&path, *line),
+                            None => {}
+                        },
                     }
                 }
             }

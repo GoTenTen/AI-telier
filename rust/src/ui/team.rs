@@ -287,9 +287,9 @@ impl Member {
         match face.life {
             _ if face.asking => Sign::Asks,
             Life::Working => Sign::Works,
+            _ if face.state == "Fermée" => Sign::Paused,
             _ if face.colour == BAD => Sign::Failed,
             _ if self.finished => Sign::Done,
-            _ if face.state == "Fermée" => Sign::Paused,
             _ => Sign::Ready,
         }
     }

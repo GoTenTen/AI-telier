@@ -23,7 +23,14 @@ pub(super) enum Sign {
 /// How much of the ring there is while it works, and how long one turn takes.
 const OPEN: f32 = 0.72;
 const TURN: f64 = 1.3;
-const BREATH: f64 = 1.8;
+/// The three dots of a question hop one after the other, like someone about to speak: how
+/// long a round takes, how much later each one goes, and how high. High enough to be seen
+/// in the smallest signs, where only a change of light is not.
+const ROUND: f64 = 1.5;
+const LATER: f64 = 0.17;
+const HOP: f32 = 2.9;
+/// They hop from a little lower than where they stand still.
+const LOW: f32 = 1.0;
 /// How small the tick is inside the ring.
 const INSIDE: f32 = 0.62;
 
@@ -48,6 +55,10 @@ impl Shown {
         Self { from: sign, to: sign, held: None, since: now, back: None, turns: 0.0, turned: 0.0 }
     }
 
+    fn resting(&self) -> bool {
+        self.from == self.to && self.held.is_none() && self.back.is_none()
+    }
+
     /// The sign it goes to.
     fn goal(&self) -> Sign {
         if self.back.is_some() { self.from } else { self.to }
@@ -66,7 +77,7 @@ impl Shown {
 
     /// Where its ring is: it stands still while it becomes something else than a tick.
     fn ring(&self, time: f64) -> f32 {
-        let stops = self.from == Sign::Works && self.to != Sign::Done && self.held.is_none();
+        let stops = self.from != self.to && self.from == Sign::Works && self.to != Sign::Done && self.held.is_none();
         if stops { self.turned } else { turned(time - self.turns) }
     }
 
@@ -76,6 +87,9 @@ impl Shown {
 
     /// Goes to `sign` from now on; `time` is the clock of what turns.
     fn go(self, sign: Sign, now: f64, time: f64) -> Self {
+        if self.resting() && sign == self.to {
+            return self;
+        }
         if !self.moves(now) {
             let goal = self.goal();
             let mut rest = Self { turns: self.turns, ..Self::at_rest(goal, now) };
@@ -103,6 +117,12 @@ impl Shown {
         let turns = if sign == Sign::Works { time + 0.3 } else { self.turns };
         Self { held: Some(Arc::new(self.drawn(now, time))), from: self.goal(), to: sign, since: now, back: None, turns, turned: 0.0 }
     }
+}
+
+/// How high a dot of a question is, from 0 to 1; `time` is 0 with nothing moving.
+fn hop(time: f64, dot: usize) -> f32 {
+    let along = (time - dot as f64 * LATER).rem_euclid(ROUND) / ROUND;
+    if time > 0.0 && along < 0.42 { (along / 0.42 * std::f64::consts::PI).sin() as f32 } else { 0.0 }
 }
 
 /// `value` between two moments, from 0 to 1, soft at both ends.
@@ -202,7 +222,7 @@ impl Parts {
         // The bar waits, without length, where the dots are.
         let one = |place: Point, radius: f32| ([place; 2], [(place, radius); 3]);
         let (line, closed, (bar, dots), width) = match sign {
-            Sign::Asks => (bubble(), true, ([(8.0, 6.8); 2], [5.3, 8.0, 10.7].map(|x| ((x, 6.8), 0.95))), 0.88),
+            Sign::Asks => (bubble(), true, ([(8.0, 6.8); 2], [5.0, 8.0, 11.0].map(|x| ((x, 6.8), 1.0))), 0.88),
             Sign::Works => (arc(OPEN, turned, 6.0), false, one(middle, 2.0), 1.0),
             Sign::Done => (vec![(13.5, 4.2), (6.2, 12.2), (2.5, 8.5)], false, one(middle, 0.0), 1.0),
             Sign::Failed => (TRIANGLE.to_vec(), true, ([(8.0, 6.4), (8.0, 9.4)], [((8.0, 11.7), 0.95); 3]), 0.94),
@@ -398,8 +418,8 @@ impl Pen<'_> {
         self.line(&arc(share, turned, 6.0), colour, 1.0);
     }
 
-    /// A sign at rest; `time` makes it breathe, 0 with nothing moving.
-    fn sign(&self, sign: Sign, turned: f32, time: f64) {
+    /// A sign at rest; `time` makes its dots hop, 0 with nothing moving, `high` of their height.
+    fn sign(&self, sign: Sign, turned: f32, time: f64, high: f32) {
         let scale = 1.0;
         let ink = sign.ink();
         match sign {
@@ -407,9 +427,10 @@ impl Pen<'_> {
                 let points = bubble()[1..].iter().take_while(|p| **p != (8.0, 2.5)).map(|(x, y)| self.at(*x, *y, scale)).collect();
                 self.painter.add(Shape::closed_line(points, self.stroke(ink, 0.88 * scale)));
                 for dot in 0..3 {
-                    let wave = ((time / BREATH - dot as f64 * 0.16) * std::f64::consts::TAU).sin() as f32;
-                    let lit = if time > 0.0 { 0.7 + 0.3 * wave } else { 1.0 };
-                    self.painter.circle_filled(self.at(5.3 + 2.7 * dot as f32, 6.8, scale), 0.95 * self.unit * scale, ink.gamma_multiply(self.alpha * lit));
+                    let up = hop(time, dot);
+                    let lit = if time > 0.0 { 0.75 + 0.25 * up } else { 1.0 };
+                    let lit = 1.0 + (lit - 1.0) * high;
+                    self.painter.circle_filled(self.at(5.0 + 3.0 * dot as f32, 6.8 + (LOW - HOP * up) * high, scale), 1.1 * self.unit * scale, ink.gamma_multiply(self.alpha * lit));
                 }
             }
             Sign::Works => {
@@ -456,8 +477,8 @@ fn turned(time: f64) -> f32 {
 impl App {
     /// The sign of `who` around `centre`, `side` wide. It moves on its own while it works or
     /// asks, and when it changes; nothing moves without effects.
-    pub(super) fn sign(&self, ui: &egui::Ui, who: egui::Id, centre: Pos2, side: f32, sign: Sign) {
-        let ctx = ui.ctx();
+    pub(super) fn sign(&self, painter: &egui::Painter, who: egui::Id, centre: Pos2, side: f32, sign: Sign) {
+        let ctx = painter.ctx();
         let time = self.progress_time(ctx, matches!(sign, Sign::Works | Sign::Asks));
         let now = ctx.input(|i| i.time);
         let id = who.with("sign");
@@ -470,13 +491,21 @@ impl App {
                 shown = Shown { to, since: now - at, ..Shown::at_rest(from, now) };
             }
         }
-        let pen = Pen { painter: ui.painter(), centre: pos2(centre.x, centre.y), unit: side / 16.0, alpha: 1.0 };
+        let pen = Pen { painter, centre, unit: side / 16.0, alpha: 1.0 };
         if shown.moves(now) {
-            pen.moment(&shown.drawn(now, time));
+            let mut drawn = shown.drawn(now, time);
+            if shown.from == Sign::Asks && shown.held.is_none() {
+                // Its dots come down from where they were.
+                let left = 1.0 - between(shown.along(now), 0.0, 0.25);
+                for (dot, place) in drawn.parts.dots.iter_mut().enumerate() {
+                    place.0.1 += (LOW - HOP * hop(time, dot)) * left;
+                }
+            }
+            pen.moment(&drawn);
             ctx.request_repaint();
         } else {
             shown = shown.go(sign, now, time);
-            pen.sign(shown.goal(), shown.ring(time), time);
+            pen.sign(shown.goal(), shown.ring(time), time, between((now - shown.since) as f32, 0.0, 0.5));
         }
         ctx.data_mut(|d| d.insert_temp(id, shown));
     }
@@ -498,8 +527,8 @@ impl App {
             for moment in 0..8 {
                 let pen = Pen { painter: &painter, centre: corner + vec2(moment as f32 * 54.0, 0.0), unit: 2.6, alpha: 1.0 };
                 match moment {
-                    0 => pen.sign(from, 0.3, 0.0),
-                    7 => pen.sign(to, 0.1, 0.0),
+                    0 => pen.sign(from, 0.3, 0.0, 1.0),
+                    7 => pen.sign(to, 0.1, 0.0, 1.0),
                     _ => pen.moment(&Drawn::becoming(from, to, None, length(from, to) * moment as f32 / 7.0, if from == Sign::Works { 0.3 } else { 0.1 })),
                 }
             }
@@ -539,6 +568,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn at_rest_the_ring_turns_and_the_dots_hop_in_turn() {
+        let works = Shown::at_rest(Sign::Works, 1.0).go(Sign::Works, 2.0, 2.0);
+        assert_eq!(works.since, 1.0, "at rest since the start");
+        assert!((works.ring(2.0) - works.ring(2.3)).abs() > 0.1);
+        let highest = |dot| (0..150).max_by(|a, b| hop(3.0 + *a as f64 / 100.0, dot).total_cmp(&hop(3.0 + *b as f64 / 100.0, dot))).unwrap();
+        assert!(highest(0) < highest(1) && highest(1) < highest(2));
+        // Inside the bubble, whose edge is at 2.5, and at least a pixel and a half in the smallest.
+        assert!(6.8 + LOW - HOP - 1.1 > 2.5 + 0.75 && HOP * 14.0 / 16.0 > 1.5);
+        assert_eq!(hop(0.0, 0), 0.0, "nothing moves");
     }
 
     #[test]

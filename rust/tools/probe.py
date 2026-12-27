@@ -12,6 +12,8 @@ SEC    seconds before the picture (at least 10: the conversations take a moment)
 ATELIER_PROBE_TAB=home, project or settings, with ATELIER_PROBE_SUBJECT=look, accounts, agents,
 sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_SWITCH=0,0.5 (another team, that moment of the change), ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
+ATELIER_PROBE_MOCKUP=page.html opens a mock-up, with its card in the first conversation;
+ATELIER_PROBE_OVER=4 opens the search over it, 4 seconds before the picture.
 USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """
@@ -56,6 +58,8 @@ talks = [
 if 'TABLE' in os.environ:
     (repo/'src').mkdir(); (repo/'src/Armes.luau').write_text('-- essai')
     talks[0] += u('Compare les armes du labo.')+a(t("J'ai comparé les **trois armes** :\n\n| Arme | Dégâts | Cadence | État |\n|---|---|---|---|\n| Pistolet | 18 | 4,0 | Prêt |\n| Fusil | 32 | 2,5 | Prêt |\n| Arc | 55 | 0,8 | À régler, voir [Armes.luau](src/Armes.luau:42) |\n\nLe réglage est dans [Armes.luau](src/Armes.luau:42), et la règle vient de la [doc Roblox](https://create.roblox.com/docs)."))
+if 'ATELIER_PROBE_MOCKUP' in os.environ:
+    talks[0] += u('Fais-moi une maquette de la boutique avant de coder.')+a(t("La maquette est prête. Clique sur les onglets pour l'essayer."))+a({'type':'tool_use','id':'m1','name':'mcp__atelier__show_mockup','input':{'path':os.environ['ATELIER_PROBE_MOCKUP'],'title':'Boutique'}})
 if 'LONG' in os.environ: talks[0] += (u('Et la suite ?')+a(t("Le **vaisseau** est posé. Chaque aile s'allume quand un joueur approche, puis le son monte doucement jusqu'au départ.\n\nJe relis les sons avant de fusionner.")))*6
 def good(log):
     for l in log.read_text(encoding='utf-8',errors='replace').splitlines():

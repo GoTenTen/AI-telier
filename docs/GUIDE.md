@@ -30,6 +30,12 @@ Pour installer l'app, voir [INSTALL.md](../INSTALL.md).
 Fermer une discussion ne la perd pas : elle reste en pause, et un clic la reprend. Les données
 sont dans `.atelier\app`, dans ton profil Windows.
 
+## Voir une maquette
+
+Demande une maquette à une session : une carte apparaît dans la discussion. Un clic l'ouvre à
+droite, dans l'app. Tu peux y cliquer, l'agrandir, la recharger ou la fermer. Si l'agent la
+corrige, elle se met à jour toute seule.
+
 ## Plusieurs tâches en parallèle
 
 **Nouvelle tâche** : tu écris la tâche, Claude Code s'en charge dans un

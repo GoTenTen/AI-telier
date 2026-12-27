@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 
 use super::pages::{badge, day_of};
+use super::sign::Sign;
 use super::*;
 
 /// How many of each are listed.
@@ -38,7 +39,7 @@ fn heading(ui: &mut egui::Ui, name: &str) -> egui::Rect {
 }
 
 /// One line: a picture drawn at its start, a name cut to its room, and when.
-fn line(ui: &mut egui::Ui, which: &str, said: String, name: &str, when: &str, picture: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
+fn line(ui: &mut egui::Ui, which: &str, said: String, name: &str, role: Mark, when: &str, picture: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     // Named after what it leads to: the list can change while its menu is open.
     let response = ui.interact(rect, egui::Id::new(("recent", which)), Sense::click());
@@ -52,9 +53,10 @@ fn line(ui: &mut egui::Ui, which: &str, said: String, name: &str, when: &str, pi
     let from = rect.left() + 30.0;
     let until = rect.right() - 8.0 - when.size().x;
     let font = egui::FontId::proportional(13.0);
-    let (shown, cut) = elide(ui, name, &font, (until - 8.0 - from).max(20.0));
+    let (shown, cut) = elide(ui, name, &font, (until - 8.0 - from - role.room()).max(20.0));
     let ink = if response.hovered() { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) };
-    painter.text(egui::pos2(from, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, ink);
+    let named = painter.text(egui::pos2(from, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, ink);
+    role.after(painter, egui::pos2(named.right(), rect.center().y));
     painter.galley(egui::pos2(until, rect.center().y - when.size().y / 2.0), when, theme::WEAK());
     if cut {
         whole_on_rest(&response, name);
@@ -79,8 +81,8 @@ impl App {
                     let name = task["title"].as_str().unwrap_or("");
                     let when = task["used"].as_f64().map(day_of).unwrap_or_default();
                     // By its id: two can have the same title.
-                    let row = line(ui, task["id"].as_str().unwrap_or(""), format!("Discussion récente : {name}"), name, &when, |painter, at| {
-                        painter.extend(Mark::of(task).shapes(at, 5.0, OFF));
+                    let row = line(ui, task["id"].as_str().unwrap_or(""), format!("Discussion récente : {name}"), name, Mark::of(task), &when, |painter, at| {
+                        self.sign(painter, egui::Id::new(("recent sign", task["id"].as_str().unwrap_or(""))), at, 16.0, Sign::Paused);
                     });
                     if row.clicked() {
                         self.open_task(task);
@@ -105,7 +107,7 @@ impl App {
         }
         for (name, used) in projects.iter().take(SHOWN) {
             let when = if used.is_infinite() { "ouvert".to_owned() } else if *used > 0.0 { day_of(*used) } else { String::new() };
-            let row = line(ui, name, format!("Projet récent : {name}"), name, &when, |painter, at| {
+            let row = line(ui, name, format!("Projet récent : {name}"), name, Mark::Dot, &when, |painter, at| {
                 badge(painter, egui::Rect::from_center_size(at, vec2(18.0, 18.0)), name);
             });
             if row.clicked() {

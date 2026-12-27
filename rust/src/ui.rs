@@ -1,5 +1,6 @@
 //! The window: the side panel, the panels of terminals and agents, the dialogs.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -23,6 +24,7 @@ mod chat;
 mod forward;
 mod home;
 mod insight;
+mod mockup;
 mod opening;
 mod pages;
 mod pictures;
@@ -37,6 +39,7 @@ mod window_bar;
 mod written;
 use pages::Library;
 use settings::tick;
+use sign::Sign;
 
 const PANE_MIN: f32 = 160.0;
 /// How long a page takes to show when it changes, in seconds.
@@ -547,6 +550,10 @@ pub struct App {
     blending: Option<Instant>,
     blender_view: BlenderView,
     waiting: Vec<String>,
+    /// The sessions whose last words, or whose screen, ask the player something.
+    asks_in_words: HashSet<String>,
+    /// The mock-up shown beside the sessions.
+    mockup: Option<mockup::Mockup>,
     probe: Option<Probe>,
     window_bar: window_bar::WindowBar,
     /// Frames drawn since the start: a probe writes how many beside its picture.
@@ -663,6 +670,17 @@ fn status_label(status: &str) -> &str {
     }
 }
 
+/// What a local agent is doing, as a sign.
+fn status_sign(status: &str) -> Sign {
+    match status {
+        "running" => Sign::Works,
+        "done" => Sign::Done,
+        "failed" => Sign::Failed,
+        "queued" | "stopped" => Sign::Paused,
+        _ => Sign::Ready,
+    }
+}
+
 fn status_colour(status: &str) -> Color32 {
     match status {
         "running" => RUN,
@@ -700,6 +718,18 @@ impl Mark {
         }
     }
 
+    /// The room it takes after a name: none for a plain session.
+    pub(crate) fn room(self) -> f32 {
+        if self == Mark::Dot { 0.0 } else { 15.0 }
+    }
+
+    /// Small and grey, after a name that ends at `end`: the sign before it says the state.
+    pub(crate) fn after(self, painter: &egui::Painter, end: egui::Pos2) {
+        if self != Mark::Dot {
+            painter.extend(self.shapes(end + vec2(10.0, 0.5), 4.5, theme::WEAK()));
+        }
+    }
+
     /// Its shapes, `radius` from the centre: a chief's ring round a dot, a
     /// mission's diamond round a smaller one, filled.
     pub(crate) fn shapes(self, centre: egui::Pos2, radius: f32, colour: Color32) -> Vec<egui::Shape> {
@@ -715,13 +745,13 @@ impl Mark {
     }
 }
 
-/// A mark in a row, named for a screen reader when it says something.
-fn mark(ui: &mut egui::Ui, mark: Mark, colour: Color32) {
-    let (rect, response) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+/// Who leads it, after a session's name, named for a screen reader when it says something.
+fn role(ui: &mut egui::Ui, mark: Mark) {
+    let (rect, response) = ui.allocate_exact_size(vec2(mark.room(), 14.0), Sense::hover());
     if mark != Mark::Dot {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, mark.said()));
     }
-    ui.painter().extend(mark.shapes(rect.center(), 5.0, colour));
+    mark.after(ui.painter(), rect.left_center());
 }
 
 fn dot(ui: &mut egui::Ui, colour: Color32) {
@@ -1558,7 +1588,7 @@ impl App {
         Self { atelier, state, opening: None, read_at: Instant::now(), window_read: Instant::now(), tab, dialog, notice: String::new(), focused: None, reveal: None, tree: egui_tiles::Tree::empty("panes"), logins_read_at: None, watch: sounds::Watch::default(), playing: Default::default(), dialog_notice: String::new(),
                project_view: Arc::new(Mutex::new(Value::Null)), project_reading: Arc::new(AtomicBool::new(false)),
                project_views: Default::default(), project_views_reading: Default::default(), project_views_read: None, project_filter: String::new(), library: Library::default(), insights, usage: usage::UsagePage::starting(),
-               project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(),
+               project_open, rojo_answers: Default::default(), rojo_reading: Default::default(), rojo_read: None, history: Vec::new(), page_since: Instant::now(), project_read: Instant::now() - std::time::Duration::from_secs(60), waiting: Vec::new(), asks_in_words: HashSet::new(), mockup: None,
                links: Arc::new(Mutex::new(Value::Null)), links_reading: Arc::new(AtomicBool::new(false)), links_read_at: None, linking, signing, blending, blender_view: BlenderView::default(),
                probe, window_bar: Default::default(), frames: 0, causes: Default::default(), done_tx, done_rx, chats: Default::default(), finished_at: Default::default(), lives: Default::default(), textures: Default::default(), roulette: roulette::Roulette::starting(), team: std::env::var("ATELIER_PROBE_TEAM").is_ok(), teams: Default::default(), forward: None, after_menu: None, bar_to: None }
     }
@@ -1842,10 +1872,15 @@ impl App {
         let paused = tasks.iter().filter(|t| t["running"] != true && !put_away(t)).count();
         for task in tasks.into_iter().filter(|t| t["running"] == true) {
             empty = false;
-            let (colour, tag) = task_state(&task, by_id(&task["terminal"]));
+            let open = by_id(&task["terminal"]);
+            let sign = open.map_or(Sign::Paused, |t| self.session_sign(t));
+            let (_, mut tag) = task_state(&task, open);
+            if sign == Sign::Asks {
+                tag = "t'attend".to_owned();
+            }
             let tag = format!("{tag} · {}", duration(task["worked"].as_i64().unwrap_or(0)));
             let name = task["title"].as_str().unwrap_or("");
-            let row = self.row_response(ui, Mark::of(&task), colour, name, &tag);
+            let row = self.row_response(ui, task["id"].as_str().unwrap_or(""), Mark::of(&task), sign, name, &tag);
             if row.clicked() {
                 self.open_task(&task);
             }
@@ -1854,10 +1889,10 @@ impl App {
         let kept = self.state["free_sessions"].as_array().cloned().unwrap_or_default();
         for terminal in terminals.iter().filter(|t| t["task"].is_null()) {
             empty = false;
-            let colour = session_colour(&terminal);
+            let sign = self.session_sign(terminal);
             let free = kept.iter().find(|s| s["terminal"] == terminal["id"]);
             let worked = free.map(|s| s["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| terminal["worked"].as_i64().unwrap_or(0));
-            let row = self.row_response(ui, Mark::Dot, colour, terminal["title"].as_str().unwrap_or(""), &duration(worked));
+            let row = self.row_response(ui, terminal["id"].as_str().unwrap_or(""), Mark::Dot, sign, terminal["title"].as_str().unwrap_or(""), &duration(worked));
             if row.clicked() {
                 self.reveal_terminal(terminal["id"].as_str().unwrap_or(""));
             }
@@ -1870,7 +1905,7 @@ impl App {
             let status = agent["status"].as_str().unwrap_or("");
             let name = format!("{}{}", if agent["parent"].is_null() { "" } else { "↳ " }, agent["title"].as_str().unwrap_or(""));
             let tag = format!("{} · {}", status_label(status), duration(agent["elapsed"].as_i64().unwrap_or(0)));
-            if self.row(ui, Mark::Dot, status_colour(status), &name, &tag) {
+            if self.row(ui, agent["id"].as_str().unwrap_or(""), Mark::Dot, status_sign(status), &name, &tag) {
                 self.tab = Tab::Work;
                 self.reveal = Some(format!("a-{}", agent["id"].as_str().unwrap_or("")));
             }
@@ -1991,7 +2026,7 @@ impl App {
     fn free_row(&mut self, ui: &mut egui::Ui, free: &Value, tag: &str) -> egui::Response {
         let (ident, name) = (free["id"].as_str().unwrap_or("").to_owned(), free["name"].as_str().unwrap_or("").to_owned());
         let width = ui.available_width();
-        let line = ui.allocate_ui_with_layout(vec2((width - 54.0).max(60.0), 24.0), Layout::top_down(Align::Min), |ui| self.row_response(ui, Mark::Dot, OFF, &name, tag));
+        let line = ui.allocate_ui_with_layout(vec2((width - 54.0).max(60.0), 24.0), Layout::top_down(Align::Min), |ui| self.row_response(ui, &ident, Mark::Dot, if free["finished"].is_null() { Sign::Paused } else { Sign::Done }, &name, tag));
         let place = |from_left: f32| egui::Rect::from_center_size(egui::pos2(line.response.rect.left() + width - from_left, line.response.rect.center().y), vec2(24.0, 24.0));
         let finished = !free["finished"].is_null();
         let (picture, plain, verb, hint) = if finished { (icon::UNDO, "↺", "Remettre en cours", "Remettre en cours") }
@@ -2063,26 +2098,48 @@ impl App {
         }
     }
 
-    fn row(&self, ui: &mut egui::Ui, mark: Mark, colour: Color32, name: &str, tag: &str) -> bool {
-        self.row_response(ui, mark, colour, name, tag).clicked()
+    fn row(&self, ui: &mut egui::Ui, who: &str, mark: Mark, sign: Sign, name: &str, tag: &str) -> bool {
+        self.row_response(ui, who, mark, sign, name, tag).clicked()
+    }
+
+    /// What an open session is doing: a question in its last words counts too.
+    fn session_sign(&self, view: &Value) -> Sign {
+        let asks = view["id"].as_str().is_some_and(|id| self.asks_in_words.contains(id));
+        match () {
+            _ if view["alive"] != true => Sign::Paused,
+            _ if asks || view["asking"] == true => Sign::Asks,
+            _ if view["waiting"] == true => Sign::Done,
+            _ if view["working"] == true => Sign::Works,
+            _ => Sign::Ready,
+        }
+    }
+
+    /// A sign in a line, in the room of an icon.
+    fn sign_in_line(&self, ui: &mut egui::Ui, who: egui::Id, sign: Sign) {
+        let (rect, _) = ui.allocate_exact_size(vec2(15.0, 16.0), Sense::hover());
+        self.sign(ui.painter(), who, rect.center(), 16.0, sign);
     }
 
     /// A row, as one answer for its name and its tag: to click, or to right-click.
-    fn row_response(&self, ui: &mut egui::Ui, which: Mark, colour: Color32, name: &str, tag: &str) -> egui::Response {
+    fn row_response(&self, ui: &mut egui::Ui, who: &str, which: Mark, sign: Sign, name: &str, tag: &str) -> egui::Response {
         let id = ui.next_auto_id();
         if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) || ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0))) {
             ui.painter().rect_filled(egui::Rect::from_min_size(ui.cursor().min - vec2(4.0, 1.0), vec2(ui.available_width() + 8.0, 24.0)), 6.0, theme::IDLE());
         }
         let response = ui.horizontal(|ui| {
-            mark(ui, which, colour);
+            self.sign_in_line(ui, egui::Id::new(("side sign", who)), sign);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let tagged = ui.add(egui::Label::new(RichText::new(tag).small().weak()).sense(Sense::click()));
                 let named = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let font = egui::TextStyle::Body.resolve(ui.style());
-                    let (shown, cut) = elide(ui, name, &font, ui.available_width());
+                    let (shown, cut) = elide(ui, name, &font, ui.available_width() - which.room());
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     let label = ui.add(egui::Label::new(shown).selectable(false).sense(Sense::click()));
                     if cut {
                         whole_on_rest(&label, name);
+                    }
+                    if which != Mark::Dot {
+                        role(ui, which);
                     }
                     label
                 }).inner;
@@ -3006,12 +3063,23 @@ impl App {
         }
         // A session asked for is shown where it can be worked in.
         self.team &= self.reveal.is_none();
-        if self.team || self.shows_roulette() {
+        if self.team || self.one_by_one() {
             roulette::ground(ui);
         }
         // The way to look at the sessions, over them, at the right.
         let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         self.layout_switch(ui, strip.with_max_x(strip.right() - 6.0).shrink2(vec2(0.0, 2.0)));
+        let (left, right) = self.mockup_room(ui.available_rect_before_wrap());
+        if let Some(room) = left {
+            ui.scope_builder(egui::UiBuilder::new().id_salt("sessions").max_rect(room), |ui| self.views(ui, terminals, agents, blender));
+        }
+        if let Some(room) = right {
+            self.mockup_panel(ui, room);
+        }
+    }
+
+    /// The sessions, the way the player looks at them.
+    fn views(&mut self, ui: &mut egui::Ui, terminals: Vec<Arc<Terminal>>, agents: Vec<Arc<Agent>>, blender: bool) {
         if self.team {
             // No session has the keyboard here: what is typed or pasted goes to none unseen.
             self.focused = None;
@@ -3019,7 +3087,8 @@ impl App {
             return;
         }
         self.forward = None;
-        if self.shows_roulette() {
+        // Beside a mock-up, a grid has no room: one discussion at a time.
+        if self.one_by_one() {
             self.show_roulette(ui, &roulette::Open { terminals: &terminals, agents: &agents, blender });
             return;
         }
@@ -3190,7 +3259,7 @@ impl App {
 
     /// Where each session on show sits, as the tests see it: as a roulette, only the middle one and the one beside it.
     pub fn pane_places(&self) -> Vec<(Pane, egui::Rect)> {
-        if self.shows_roulette() {
+        if self.one_by_one() {
             return self.middle_card().into_iter().chain(self.aside_card()).collect();
         }
         self.tree.active_tiles().into_iter().filter_map(|tile| {
@@ -3233,7 +3302,6 @@ impl App {
     /// A session's state, model and buttons, over its terminal or its discussion.
     fn session_head(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>) {
         let view = terminal.view();
-        let colour = session_colour(&view);
         let steps = self.steps_of(&view);
         let task_id = terminal.spec.task.clone();
         let task = task_id.as_ref().and_then(|id| self.state["tasks"].as_array().and_then(|tasks| tasks.iter().find(|t| t["id"] == id.as_str())).cloned());
@@ -3247,7 +3315,10 @@ impl App {
             if with_tools {
                 ui.set_min_height(TOOLS.y);
             }
-            mark(ui, task.as_ref().map(Mark::of).unwrap_or(Mark::Dot), colour);
+            self.sign_in_line(ui, egui::Id::new(("tab sign", &terminal.id)), self.session_sign(&view));
+            if let Some(which) = task.as_ref().map(Mark::of).filter(|which| *which != Mark::Dot) {
+                role(ui, which);
+            }
             let worked = task.as_ref().map(|t| t["worked"].as_i64().unwrap_or(0)).unwrap_or_else(|| view["worked"].as_i64().unwrap_or(0));
             ui.small(duration(worked));
             let live = view["live_model"].as_str().unwrap_or("");
@@ -3272,7 +3343,7 @@ impl App {
                     }
                 }
             }
-            if let Some(steps) = steps.as_ref().filter(|_| self.shows_roulette()) {
+            if let Some(steps) = steps.as_ref().filter(|_| self.one_by_one()) {
                 self.steps_words(ui, steps);
             }
             self.session_menu(ui, terminal);
@@ -3281,7 +3352,7 @@ impl App {
             self.tools(ui, terminal, tools_place);
         }
         // As a roulette, the line is on the card's head.
-        if let Some(steps) = steps.as_ref().filter(|_| !self.shows_roulette()) {
+        if let Some(steps) = steps.as_ref().filter(|_| !self.one_by_one()) {
             let working = self.life_of(ui.ctx(), &terminal.id, &view) == roulette::Life::Working;
             self.steps_row(ui, steps, working);
         }
@@ -3348,6 +3419,12 @@ impl App {
     /// What can be done with a session, in its menu.
     fn session_actions(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, task: Option<&Value>) {
         self.chat_switch(ui, terminal);
+        // The last one, for a session shown as a terminal, or whose card is far up.
+        let made = terminal.view()["spent"]["mockup"].clone();
+        if let Some(path) = made["path"].as_str() && tiny(ui, "Voir la maquette").clicked() {
+            self.open_mockup(PathBuf::from(path.replace('/', "\\")), made["title"].as_str().unwrap_or("Maquette").to_owned());
+            ui.close();
+        }
         if let Some(task) = task {
             let ident = task["id"].as_str().unwrap_or("").to_owned();
             ui.small(task["branch"].as_str().unwrap_or(""));
@@ -4362,6 +4439,12 @@ impl App {
 
     fn read_state(&mut self) {
         self.state = self.atelier.state();
+        let led: HashSet<&str> = self.state["tasks"].as_array().into_iter().flatten()
+            .filter(|t| t["super"] == true || t["subagent"] == true).filter_map(|t| t["id"].as_str()).collect();
+        // Read once a second: it goes through each screen.
+        self.asks_in_words = self.atelier.terminals().iter().filter(|t| {
+            team::asks_in_words(t, t.view()["working"] == true, t.spec.task.as_deref().is_some_and(|id| led.contains(id)))
+        }).map(|t| t.id.clone()).collect();
         self.read_at = Instant::now();
     }
 
@@ -4530,7 +4613,7 @@ impl eframe::App for App {
         self.tick(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
         if self.probe.is_some() {
             for cause in ui.ctx().repaint_causes() {
@@ -4538,10 +4621,12 @@ impl eframe::App for App {
             }
         }
         self.draw(ui);
+        self.place_mockup(ui.ctx(), frame);
         self.signs_sheet(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.mockup = None;
         self.keep_drafts(true);
         self.atelier.shutdown();
     }
@@ -4550,7 +4635,9 @@ impl eframe::App for App {
 impl App {
     /// What happens between frames: news from the background, the title, the probe's picture.
     pub fn tick(&mut self, ctx: &egui::Context) {
-        let front = ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false));
+        let front = ctx.input(|i| (i.viewport().focused.unwrap_or(true), !i.viewport().minimized.unwrap_or(false)));
+        // Clicked in, a mock-up's page has the keyboard: the player is still here.
+        let front = front.1 && (front.0 || (self.mockup.is_some() && crate::page::ours_in_front()));
         // A probe's window is never in front: it can be told to act as if it were.
         let told = self.probe.is_some() && std::env::var("ATELIER_PROBE_AWAKE").is_ok();
         self.atelier.front.store(front || told, Ordering::Relaxed);
@@ -4808,6 +4895,18 @@ impl App {
         let ctx = ui.ctx().clone();
         self.window_bar(&ctx);
         self.bar_to = None;
+        // A probe opens one by itself: ATELIER_PROBE_MOCKUP=page.html.
+        if self.probe.is_some() && self.mockup.is_none() && self.frames == 40 && let Ok(file) = std::env::var("ATELIER_PROBE_MOCKUP") {
+            self.open_mockup(PathBuf::from(file), "Boutique".to_owned());
+        }
+        // And opens the search over it: ATELIER_PROBE_OVER=seconds before the picture.
+        if let Some(probe) = &self.probe && matches!(self.dialog, Dialog::None) && let Ok(before) = std::env::var("ATELIER_PROBE_OVER")
+            && probe.until.saturating_duration_since(Instant::now()).as_secs_f32() < before.parse().unwrap_or(0.0) {
+            self.dialog = Dialog::Search { text: String::new(), chosen: 0 };
+        }
+        if let Some((file, title)) = ctx.data_mut(|d| d.remove_temp::<(PathBuf, String)>(egui::Id::new("mockup asked"))) {
+            self.open_mockup(file, title);
+        }
         self.answer_after_menu(&ctx);
         // Folding and unfolding slide: the panel grows or shrinks for a fifth of a
         // second, empty on the way; what it holds shows once it is there.
