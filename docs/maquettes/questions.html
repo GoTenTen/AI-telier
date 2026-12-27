@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Maquette Ai-telier : les questions</title>
+<meta name="claude:search" content="Maquette cliquable de la discussion de l'Ai-telier quand Claude pose une question à choix. On compare l'affichage actuel et trois propositions : feuille flottante, ligne qui s'ouvre, question dans la discussion. Fenêtre sombre, verre et accent bleu.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--ink:#eceaf0;--weak:#a5a2ae;--acc:#6e8cff;--wait:#e5b454}
+*{box-sizing:border-box;min-width:0;margin:0}
+body{font:15px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:#08080a;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+button,input{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;text-align:left}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+header{padding:10px 16px;background:#000;display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+.seg button,#ask{padding:8px 14px;border-radius:10px;background:#202026}
+.seg button[aria-pressed=true]{background:#4f6be0;color:#fff}
+#ask{border:1px solid var(--wait);color:var(--wait)}
+#note{flex-basis:100%;color:var(--weak);min-height:44px}
+.app{flex:1;min-height:0;padding:14px;display:flex;justify-content:center;background:radial-gradient(60% 60% at 45% 0%,#4a357a99,transparent),radial-gradient(50% 60% at 95% 90%,#3a4a9a99,transparent),#0c0b0e}
+.card{position:relative;width:100%;max-width:1000px;border-radius:22px;background:#151417;border:1px solid #ffffff1c;overflow:hidden;display:flex;flex-direction:column}
+#chat{flex:1;overflow-y:auto;padding:20px 22px 96px;display:flex;flex-direction:column;gap:12px;transition:opacity .2s}
+#chat>*{flex:none}
+.me{align-self:flex-end;background:#3a4c97;border-radius:18px;padding:9px 15px;max-width:75%}
+.tool{color:var(--weak);font-size:14px}
+.float{position:absolute;left:16px;right:16px;bottom:14px}
+.glass{background:#25242be6;backdrop-filter:blur(20px) saturate(1.5);border:1px solid #ffffff2b;border-top-color:#ffffff55;box-shadow:0 10px 34px #0009;border-radius:24px}
+.line{display:flex;align-items:center;gap:10px;padding:6px 8px 6px 18px}
+.line input{flex:1;background:none;border:0;outline:0;height:40px}
+.send{width:36px;height:36px;border-radius:50%;background:#5c78f0;display:grid;place-items:center;flex:none}
+.sheet{padding:16px;margin-bottom:10px;max-height:min(62vh,480px);overflow:auto}
+.head{display:flex;gap:10px;align-items:center;color:var(--weak);font-size:13.5px;margin-bottom:6px}
+.head i{width:8px;height:8px;border-radius:50%;background:var(--wait)}
+.head span{flex:1}.head button{padding:4px 10px;border-radius:9px;background:#ffffff12;color:var(--ink)}
+h2{font-size:17px;font-weight:600;line-height:1.35;margin-bottom:12px}
+.opts{display:grid;gap:1px;border-radius:14px;overflow:hidden;background:#ffffff1a}
+.opts button{background:#2d2c34;padding:10px 14px;display:flex;gap:12px;align-items:center}
+.opts button:hover{background:#3b4675}
+.opts div{flex:1}.opts small{display:block;color:var(--weak);font-size:13.5px}
+.opts kbd{font:600 13px "Segoe UI",sans-serif;color:var(--weak);width:24px;height:24px;border-radius:7px;background:#ffffff12;display:grid;place-items:center;flex:none}
+.opts em{font-style:normal;font-size:13px;color:#a9baff;white-space:nowrap}
+.in{animation:up .28s cubic-bezier(.2,.9,.3,1)}
+@keyframes up{from{opacity:0;transform:translateY(24px)}}
+.merge{padding:16px 0 0}.merge .body{padding:0 16px 10px;max-height:min(58vh,440px);overflow:auto}
+.merge .line{border-top:1px solid #ffffff1a}
+.inchat{border:1px solid #ffffff24;border-radius:18px;padding:16px;background:#1f1e24}
+.pill{display:flex;align-items:center;gap:10px;padding:10px 16px;margin:0 auto 10px;border-radius:99px}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--wait)}
+.old{margin:0 14px 8px;border:1px solid #e5b454b3;background:#e5b45424;border-radius:8px;padding:10px 12px}
+.old p{color:var(--wait)}.old pre{font:12px/1.3 Consolas,monospace;margin:6px 0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.old button{padding:5px 12px;border-radius:99px;background:#ffffff1f;border:1px solid #ffffff33;margin:0 5px 5px 0}
+.oldline{position:static;margin:0 14px 14px}
+@media(max-width:600px){.opts em{display:none}}
+@media(prefers-reduced-motion:reduce){.in{animation:none}}
+</style></head><body>
+<header><div class="seg" id="seg"></div><button id="ask">Refaire arriver la question</button><p id="note" aria-live="polite"></p></header>
+<main class="app"><section class="card"><div id="chat" tabindex="0" aria-label="Discussion"></div><div id="low"></div></section></main>
+<script>{
+const $=i=>document.getElementById(i);
+const modes=[
+['now',"Aujourd'hui","La question pousse la discussion vers le haut, sa première ligne est coupée et les explications des choix manquent."],
+['a','A. Feuille flottante',"Conseillée. La question se pose par-dessus, en verre. La discussion ne bouge pas. « Réduire » la range en pastille pour relire dessous."],
+['b',"B. La ligne s'ouvre","La ligne d'écriture grandit et devient la question : un seul bloc. La discussion ne bouge pas non plus."],
+['c','C. Dans la discussion',"La question arrive comme un message, avec ses choix, et reste dans le fil. La discussion défile d'un cran, comme pour tout message."]];
+const quest="Ouvre la maquette et clique sur les petites équipes pour voir l'échange. Quelle présentation veux-tu pour les équipes à part ?";
+const opts=[['Vignettes en bas',"Une petite carte par équipe, sous la discussion",1],['Colonne à droite',"Les équipes restent visibles sur le côté"],['Barre compacte',"Une seule ligne, on clique pour ouvrir"]];
+const talk=[['me',"Où en est la page Équipe ?"],['ai',"Elle est finie : chaque agent a sa carte, avec son étape en cours et son dernier message."],['tool','A lancé les tests'],['ai',"Tous les tests passent. Tu peux ouvrir la page et cliquer sur une carte pour lire la discussion de l'agent."],['me',"Parfait. Et pour les autres projets ?"],['ai',"Pour l'instant il faut changer de projet dans le menu. On peut faire plus direct."],['me',"On peut voir les autres équipes sans quitter la mienne ?"],['ai',"Oui. J'ai regardé comment la page Équipe range ses cartes : la place existe déjà, il faut seulement choisir où la montrer."],['tool','A lu 3 fichiers'],['ai',"J'ai préparé une maquette avec trois présentations. Dans chacune, un clic sur une équipe échange sa place avec la tienne."],['me',"Ok, montre."],['tool','A écrit la maquette'],['ai',"La maquette est prête. Les trois présentations gardent la même taille de texte et les mêmes signes d'état."],['ai',"La différence tient à la place prise : les vignettes en prennent un peu en bas, la colonne en prend sur le côté, la barre presque pas."],['tool','A mis à jour sa liste de tâches']];
+let mode='a',state='idle',answer='',timer;
+const list=()=>`<div class="opts">${opts.map((o,i)=>`<button data-pick="${i}"><kbd>${i+1}</kbd><div>${o[0]}<small>${o[1]}</small></div>${o[2]?'<em>Conseillé</em>':''}</button>`).join('')}</div>`;
+const head=small=>`<div class="head"><i></i><span>Claude te demande · question 1 sur 2</span>${small?'<button data-do="fold">Réduire</button>':''}<button data-do="cancel">Annuler</button></div>`;
+const line=t=>`<div class="line"><input id="say" aria-label="Écrire" placeholder="${t}"><button class="send" data-do="send" aria-label="Envoyer"><svg width="16" height="16" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button></div>`;
+const other='Ou écris une autre réponse…',plain='Écris à Claude…';
+function draw(){
+ const open=state==='open',c=$('chat'),low=$('low');
+ $('seg').innerHTML=modes.map(m=>`<button data-mode="${m[0]}" aria-pressed="${m[0]===mode}">${m[1]}</button>`).join('');
+ $('note').textContent=modes.find(m=>m[0]===mode)[2];
+ c.innerHTML=talk.map(([k,t])=>`<p class="${k}">${t}</p>`).join('')+(mode==='c'&&open?`<div class="inchat in">${head()}<h2>${quest}</h2>${list()}</div>`:'');
+ if(answer&&mode==='c')c.insertAdjacentHTML('beforeend',`<div class="inchat"><div class="head"><span>Claude t'a demandé</span></div><p>${quest}</p></div>`);
+ if(answer){const p=document.createElement('p');p.className='me';p.textContent=answer;c.append(p)}
+ c.style.opacity=open&&(mode==='a'||mode==='b')?.6:1;
+ c.style.paddingBottom=mode==='now'?'14px':'';
+ if(mode==='now')low.innerHTML=(open?`<div class="old"><p>équipes pour voir l'échange. Quelle présentation veux-tu pour les équipes à part ?</p><pre>Ask  Équipes  Chef  Submit
+Ouvre la maquette et clique sur les petites</pre>${opts.map((o,i)=>`<button data-pick="${i}">${o[0]}${o[2]?' (Recommended)':''}</button>`).join('')}<button data-do="cancel">Annuler</button></div>`:'')+`<div class="oldline glass">${line(plain)}</div>`;
+ else if(mode==='b'&&open)low.innerHTML=`<div class="float glass merge in"><div class="body">${head(1)}<h2>${quest}</h2>${list()}</div>${line(other)}</div>`;
+ else low.innerHTML=`<div class="float">${mode==='a'&&open?`<div class="glass sheet in">${head(1)}<h2>${quest}</h2>${list()}</div>`:''}${state==='fold'?'<button class="glass pill in" data-do="open"><i></i>Claude attend ta réponse</button>':''}<div class="glass">${line(open||state==='fold'?other:plain)}</div></div>`;
+ c.scrollTop=c.scrollHeight;
+}
+function arrive(){clearTimeout(timer);answer='';state='idle';draw();timer=setTimeout(()=>{state='open';draw()},900)}
+function reply(t){clearTimeout(timer);answer=t;state='idle';draw()}
+function send(){const v=$('say').value.trim();if(v)reply(v)}
+$('ask').onclick=arrive;
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.mode){mode=d.mode;arrive()}
+ else if(d.pick)reply(opts[d.pick][0]);
+ else if(d.do==='fold'||d.do==='open'){state=d.do;draw()}
+ else if(d.do==='cancel'){clearTimeout(timer);state='idle';draw()}
+ else if(d.do==='send')send()});
+document.addEventListener('keydown',e=>{const typing=e.target.id==='say';
+ if(typing&&e.key==='Enter')send();
+ else if(state==='open'&&e.key==='Escape'){state='idle';draw()}
+ else if(state==='open'&&!(typing&&e.target.value)&&opts[+e.key-1]){e.preventDefault();reply(opts[+e.key-1][0])}});
+arrive();
+}</script></body></html>

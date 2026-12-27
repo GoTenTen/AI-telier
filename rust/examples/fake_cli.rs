@@ -96,6 +96,13 @@ fn main() {
         println!("answer to: {}", question.trim());
         return;
     }
+    // A question with choices, as Claude Code 2.1.358 draws it.
+    fn ask() {
+        print!("\x1b[2J\x1b[H{}\n  Ask  Équipes   Chef   Submit\n\n  │ Ouvre la maquette et clique sur les petites\n  │ équipes pour voir l'échange. Quelle présentation veux-tu ?\n\n\
+                  \x20 ❯ 1. Vignettes en bas (Recommended)\n       Une petite carte par équipe, sous la discussion\n    2. Colonne à droite\n       Les équipes restent visibles sur le côté\n\
+                  \x20   3. Barre compacte\n       Une seule ligne, on clique pour ouvrir\n    4. Type something else\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n", "─".repeat(50));
+        let _ = std::io::stdout().flush();
+    }
     // Its screen, with its input line as the real ones draw it. A line asking for a
     // menu takes the input line away until the next line.
     fn repaint(said: &str, with_box: bool) {
@@ -122,12 +129,19 @@ fn main() {
                 writeln!(file, "{line}").unwrap();
                 if line.contains("/mcp") {
                     println!("atelier Tools: ask_chief");
+                } else if line.contains("show-question") {
+                    ask();
                 } else {
                     repaint(&format!("received: {line}"), !line.contains("show-menu"));
                 }
             }
         });
     }
-    repaint("", true);
+    // For pictures: a question at once.
+    if std::env::var("FAKE_CLI_ASKS").is_ok() {
+        ask();
+    } else {
+        repaint("", true);
+    }
     std::thread::sleep(std::time::Duration::from_secs(60));
 }

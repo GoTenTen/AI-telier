@@ -783,17 +783,40 @@ pub fn ends_on_a_question(words: &str) -> bool {
         .any(|(at, sign)| *sign == '?' && signs.get(at + 1).is_none_or(|next| !next.is_alphanumeric() && !"=/&`".contains(*next)))
 }
 
+/// One of a menu's choices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub words: String,
+    /// What Claude says of it, under it.
+    pub about: String,
+    /// In a question that takes several answers: whether it is one of them.
+    pub ticked: Option<bool>,
+}
+
 /// A menu Claude Code shows the player: a question and numbered choices.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Menu {
     pub question: String,
     /// What it is about: the lines over the question, in its box (a command, a file).
     pub about: Vec<String>,
-    pub options: Vec<String>,
+    /// Asked together: the names of the questions, with ✔ on those answered.
+    pub headers: Vec<String>,
+    pub options: Vec<Choice>,
+    /// The choice that is a line to write another answer in.
+    pub free: Option<usize>,
+    /// Where the cursor is: one of the options, or past them on the line that goes on.
+    pub at: usize,
+}
+
+impl Menu {
+    /// Whether it takes several answers: a choice ticks, and another line goes on.
+    pub fn several(&self) -> bool {
+        self.options.iter().any(|option| option.ticked.is_some())
+    }
 }
 
 /// The menu at the bottom of a session's screen, if one waits for an answer:
-/// numbered lines from 1, one of them under the cursor (❯).
+/// numbered lines from 1, the cursor (❯) on one of them.
 pub fn menu(screen: &str) -> Option<Menu> {
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<String> = screen.lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || "│┃║|╭╮╰╯─━".contains(c)).to_owned()).collect();
@@ -804,28 +827,75 @@ pub fn menu(screen: &str) -> Option<Menu> {
         let number: usize = rest[..dot].parse().ok()?;
         Some((number, rest[dot + 2..].trim().to_owned(), chosen))
     };
+    // The line that goes on, after the choices of a question that takes several.
+    let goes_on = |line: &str| matches!(line.trim_start_matches(['❯', '>']).trim(), "Next" | "Submit");
     // From the bottom: options counted down to 1, each a few lines at most
     // above the next (the lines between explain an option).
     let mut last = lines.len();
     while let Some(bottom) = (0..last).rev().find(|&i| option(&lines[i]).is_some()) {
         let (number, text, chosen) = option(&lines[bottom]).expect("found above");
-        let mut found = vec![(text, chosen)];
+        let mut found = vec![(bottom, text, chosen)];
         let (mut at, mut wanted) = (bottom, number);
         while wanted > 1 {
-            let above = (at.saturating_sub(4)..at).rev().find(|&i| option(&lines[i]).is_some_and(|(n, _, _)| n == wanted - 1));
+            let above = (at.saturating_sub(10)..at).rev().find(|&i| option(&lines[i]).is_some_and(|(n, _, _)| n == wanted - 1));
             let Some(above) = above else { break };
             let (_, text, chosen) = option(&lines[above]).expect("found above");
-            found.insert(0, (text, chosen));
+            found.insert(0, (above, text, chosen));
             at = above;
             wanted -= 1;
         }
-        if wanted == 1 && found.len() >= 2 && found.iter().any(|(_, chosen)| *chosen) {
-            let asked_at = (0..at).rev().find(|&i| !lines[i].is_empty());
-            let question = asked_at.map(|i| lines[i].clone()).unwrap_or_default();
+        let past = lines[bottom + 1..].iter().any(|line| line.starts_with('❯') && goes_on(line));
+        if wanted == 1 && found.len() >= 2 && (past || found.iter().any(|(_, _, chosen)| *chosen)) {
+            // Its own questions (AskUserQuestion) say how to answer under them; a permission does not.
+            let asks = lines[bottom + 1..].iter().any(|line| {
+                let line = line.to_lowercase();
+                line.contains("to navigate") || line.contains("enter to select")
+            });
+            let cursor = found.iter().position(|(_, _, chosen)| *chosen).unwrap_or(found.len());
+            let ends: Vec<usize> = found.iter().skip(1).map(|(line, ..)| *line).chain([lines.len()]).collect();
+            let options: Vec<Choice> = found.iter().zip(ends).map(|((line, words, _), end)| {
+                if !asks {
+                    return Choice { words: words.clone(), ..Choice::default() };
+                }
+                let ticked = words.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+                let (ticked, words) = match ticked {
+                    Some((mark, rest)) if mark.chars().count() == 1 => (Some(mark != " "), rest.trim()),
+                    _ => (None, words.as_str()),
+                };
+                // Far to the right, a preview of the choice is something else.
+                let near = |line: &str| line.split("   ").next().unwrap_or("").trim().to_owned();
+                let about = lines[line + 1..end].iter().take_while(|line| !line.is_empty() && !goes_on(line) && !line.contains("to navigate")).map(|line| near(line));
+                Choice { words: near(words), about: about.collect::<Vec<_>>().join(" "), ticked }
+            }).collect();
+            let free = options.iter().position(|option| option.words.starts_with("Type something"))
+                // Something is already written in it: it is the last one, with nothing said of it.
+                .or_else(|| (asks && cursor < options.len() && lines[bottom + 1..].iter().any(|line| line.contains("ctrl+g to edit"))).then_some(cursor));
+            let Some(asked_at) = (0..at).rev().find(|&i| !lines[i].is_empty()) else {
+                return Some(Menu { options, free, at: cursor, ..Menu::default() });
+            };
+            let headers = |line: &str| line.starts_with("Ask  ");
+            let mut top = asked_at;
+            if asks {
+                // A long question goes on several lines, with a rule at their left.
+                let ruled = |i: usize| raw[i].trim_start().starts_with('│');
+                while top > 0 && ruled(top - 1) == ruled(asked_at) && !raw[top - 1].contains("───") && (ruled(asked_at) || !lines[top - 1].is_empty()) && !headers(&lines[top - 1]) {
+                    top -= 1;
+                }
+                let question = lines[top..=asked_at].iter().filter(|line| !line.is_empty()).cloned().collect::<Vec<_>>().join(" ");
+                let headers = (0..top).rev().find(|&i| !lines[i].is_empty()).filter(|&i| headers(&lines[i]))
+                    .map(|i| lines[i].split("  ").map(str::trim).filter(|name| !name.is_empty() && !["Ask", "Submit"].contains(name)).map(str::to_owned).collect());
+                let headers = headers.unwrap_or_default();
+                if options[0].words == "Submit answers" {
+                    // All answered: what was, before it goes.
+                    let answers = lines[top..=asked_at].iter().filter(|line| !line.is_empty()).map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                    return Some(Menu { question: "Submit answers?".to_owned(), about: answers, headers, options, free, at: cursor });
+                }
+                return Some(Menu { question, about: Vec::new(), headers, options, free, at: cursor });
+            }
             // Up the box it is drawn in, to its top edge; never far. Outside a box, nothing.
             let mut about = Vec::new();
             let mut boxed = false;
-            for i in (0..asked_at.unwrap_or(0)).rev().take(8) {
+            for i in (0..asked_at).rev().take(8) {
                 if raw[i].contains('╭') || raw[i].contains("───") {
                     boxed = true;
                     break;
@@ -837,7 +907,7 @@ pub fn menu(screen: &str) -> Option<Menu> {
             if !boxed {
                 about.clear();
             }
-            return Some(Menu { question, about, options: found.into_iter().map(|(text, _)| text).collect() });
+            return Some(Menu { question: lines[asked_at].clone(), about, headers: Vec::new(), options, free, at: cursor });
         }
         last = bottom;
     }
@@ -1168,23 +1238,81 @@ mod tests {
  │   2. Yes, and don't ask again for ./tools/test.sh commands in C:\\Dev │
  │   3. No, and tell Claude what to do differently (esc) │
  ╰──────────────────────────────────────────────╯";
+        let choice = |words: &str| Choice { words: words.to_owned(), ..Choice::default() };
         assert_eq!(menu(permission), Some(Menu {
             question: "Do you want to proceed?".to_owned(),
             about: vec!["Bash command".to_owned(), "./tools/test.sh".to_owned(), "Run the tests".to_owned()],
-            options: vec!["Yes".to_owned(), "Yes, and don't ask again for ./tools/test.sh commands in C:\\Dev".to_owned(), "No, and tell Claude what to do differently (esc)".to_owned()],
+            options: vec![choice("Yes"), choice("Yes, and don't ask again for ./tools/test.sh commands in C:\\Dev"), choice("No, and tell Claude what to do differently (esc)")],
+            ..Menu::default()
         }));
 
         let question = "Quelle couleur pour le bouton ?\n\n  1. Rouge\n     Le plus visible\n❯ 2. Vert\n     Calme\n  3. Autre chose\n\nEnter to select · Esc to cancel";
         let found = menu(question).unwrap();
         assert_eq!(found.question, "Quelle couleur pour le bouton ?");
-        assert_eq!(found.options, ["Rouge", "Vert", "Autre chose"], "lines under an option are its explanation");
+        let read: Vec<(&str, &str)> = found.options.iter().map(|o| (o.words.as_str(), o.about.as_str())).collect();
+        assert_eq!(read, [("Rouge", "Le plus visible"), ("Vert", "Calme"), ("Autre chose", "")], "lines under an option are its explanation");
         assert!(found.about.is_empty(), "no box: nothing more: {:?}", found.about);
+        assert_eq!((found.at, found.free, found.several()), (1, None, false));
 
         let answer = "Voici le plan :\n1. Lire le code\n2. Écrire le bouton\n3. Tester\n\n────────\n❯ \n────────";
         assert_eq!(menu(answer), None, "a numbered list in Claude's answer is no menu: no option under the cursor");
         assert_eq!(menu("❯ 2. Vert\n  3. Bleu"), None, "not from 1");
         assert_eq!(menu(""), None);
         assert_eq!(menu("❯ 1. Seul"), None, "one option is no choice");
+    }
+
+    /// As Claude Code 2.1.358 draws its questions.
+    #[test]
+    fn a_question_of_claude_is_read_whole() {
+        let screen = "\
+❯ Demande-moi.
+
+──────────────────────────────────────────────────────────
+  Ask  Équipes ✔   Chef   Submit
+
+  │ Ouvre la maquette et clique sur les petites
+  │ équipes pour voir l'échange. Quelle présentation veux-tu ?
+
+  ❯ 1. Vignettes en bas (Recommended)
+       Une petite carte par équipe, avec son nom
+       et son dernier message
+    2. Colonne à droite
+       Toujours visible
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel";
+        let found = menu(screen).unwrap();
+        assert_eq!(found.question, "Ouvre la maquette et clique sur les petites équipes pour voir l'échange. Quelle présentation veux-tu ?");
+        assert_eq!(found.headers, ["Équipes ✔", "Chef"]);
+        assert!(found.about.is_empty());
+        assert_eq!(found.options[0].about, "Une petite carte par équipe, avec son nom et son dernier message");
+        assert_eq!((found.options.len(), found.free, found.at), (3, Some(2), 0));
+
+        // Words already in the line of the free answer.
+        let written = screen.replace("❯ 1.", "  1.").replace("  3. Type something else", "❯ 3. 4444").replace("←/→ to switch · enter to select", "enter to submit · ctrl+g to edit in Notepad");
+        let found = menu(&written).unwrap();
+        assert_eq!((found.free, found.at, found.options[2].words.as_str()), (Some(2), 2, "4444"));
+    }
+
+    #[test]
+    fn the_answers_are_read_before_they_go() {
+        let screen = "──────────\n  Ask  Équipes ✔   Sons ✔   Submit\n\n  Équipes:  Colonne à droite\n  Sons:     Cloche, Une flûte\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · enter to select · esc to cancel";
+        let found = menu(screen).unwrap();
+        assert_eq!(found.question, "Submit answers?");
+        assert_eq!(found.about, ["Équipes: Colonne à droite", "Sons: Cloche, Une flûte"]);
+        assert_eq!(found.free, None);
+    }
+
+    #[test]
+    fn a_question_with_several_answers_is_read_with_its_ticks() {
+        let screen = "──────────\n  Ask  Sons ✔   Submit\n\n  Quels sons ?\n\n  ❯ 1. [✔] Cloche\n           Aigu\n    2. [ ] Tambour\n           Grave\n    3. [ ] Type something else\n       Next\n\n  ↑/↓ to navigate · space to toggle · esc to cancel";
+        let found = menu(screen).unwrap();
+        assert!(found.several());
+        assert_eq!(found.question, "Quels sons ?");
+        let read: Vec<(&str, &str, Option<bool>)> = found.options.iter().map(|o| (o.words.as_str(), o.about.as_str(), o.ticked)).collect();
+        assert_eq!(read, [("Cloche", "Aigu", Some(true)), ("Tambour", "Grave", Some(false)), ("Type something else", "", Some(false))]);
+        let on = menu(&screen.replace("❯ 1.", "  1.").replace("     Next", "❯    Next")).unwrap();
+        assert_eq!((on.at, on.free), (3, Some(2)), "on the line that goes on");
     }
 }
 
