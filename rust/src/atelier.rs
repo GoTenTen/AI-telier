@@ -551,6 +551,8 @@ pub struct Atelier {
     chosen_chief: Mutex<Option<String>>,
     /// What is still to say to whoever leads an agent: the super agent that started it ("" for the chief), and the line.
     unread_reports: Mutex<Vec<(String, String)>>,
+    /// A chief's messages for agents stopped on a question, in order: the agent's task, and the line.
+    kept_messages: Mutex<Vec<(String, String)>>,
     /// What the sessions running now write, by panel: agents' results, and tokens.
     followed: Mutex<HashMap<String, crate::chat::Follower>>,
     logins: Mutex<HashMap<String, Value>>,
@@ -692,6 +694,7 @@ impl Atelier {
                 request_counts: Mutex::new(request_counts),
                 chosen_chief: Mutex::new(None),
                 unread_reports: Mutex::new(Vec::new()),
+                kept_messages: Mutex::new(Vec::new()),
                 followed: Default::default(),
                 logins: Mutex::new(HashMap::new()),
                 agy_usage: Mutex::new(Vec::new()),
@@ -2255,6 +2258,11 @@ impl Atelier {
     fn tell_chief(&self, request: &mut Value) {
         let task = self.task(request["task"].as_str().unwrap_or("")).unwrap_or_default();
         let Some(chief) = self.leader(&led_by(&task)) else { return };
+        // Stopped on a question to the player: the Enter after a message would answer it.
+        // Left untold, so that it is tried again.
+        if stopped_on_a_question(&chief) {
+            return;
+        }
         let line = format!(
             "[Ai-telier] Demande {} du super agent « {} » : lancer `{}` dans sa copie. Sa raison, donnée par lui : {}. Applique tes règles sur les demandes, puis réponds avec answer_request.",
             request["id"].as_str().unwrap_or(""), console_line(request["title"].as_str().unwrap_or(""), 80),
@@ -2283,9 +2291,39 @@ impl Atelier {
         Ok(json!({"told": told, "note": if told { "your chief has it" } else { "your chief cannot read now: it will get this as soon as it can" }}))
     }
 
-    /// What the chief and the super agents have not read yet, to those that can read it now.
+    /// What the chief and the super agents have not read yet, to those that can read it now:
+    /// reports, then requests not told yet, then the messages kept for agents.
     pub fn deliver_waiting_reports(&self) {
         self.deliver_reports(&mut self.unread_reports.lock().unwrap());
+        {
+            // The asker only retries while it polls: after that, this is who tells.
+            let mut requests = self.requests.lock().unwrap();
+            let mut told = false;
+            for request in requests.iter_mut().filter(|r| r["status"] == "waiting" && r["told"] != true) {
+                self.tell_chief(request);
+                told |= request["told"] == true;
+            }
+            if told {
+                self.save_requests(&requests);
+            }
+        }
+        // One message for each agent: a second paste right away would join the first.
+        let mut looked_at: Vec<String> = Vec::new();
+        self.kept_messages.lock().unwrap().retain(|(ident, line)| {
+            if self.task(ident).is_err() {
+                return false;
+            }
+            if looked_at.contains(ident) {
+                return true;
+            }
+            looked_at.push(ident.clone());
+            let Ok(mission) = self.running_mission(ident) else { return true };
+            if stopped_on_a_question(&mission) {
+                return true;
+            }
+            send_message(&mission, line);
+            false
+        });
     }
 
     fn deliver_reports(&self, waiting: &mut Vec<(String, String)>) {
@@ -2400,8 +2438,16 @@ impl Atelier {
         }
         let mission = self.running_mission(ident)?;
         let message = if mission.spec.kind == "antigravity" { self.share_images(&message, &mission.spec.folder)? } else { message };
-        send_message(&mission, &format!("[Ai-telier, de la part de ton chef] {message}"));
-        Ok(json!({"ok": true}))
+        let line = format!("[Ai-telier, de la part de ton chef] {message}");
+        // Held until the message is sent or kept, so that the monitor cannot reorder them.
+        let mut kept = self.kept_messages.lock().unwrap();
+        // Behind those already kept for it, or on a question the Enter would answer.
+        if kept.iter().any(|(agent, _)| agent == ident) || stopped_on_a_question(&mission) {
+            kept.push((ident.to_owned(), line));
+            return Ok(json!({"ok": true, "told": false, "note": "the agent is stopped on a question to the player; it will get this by itself once it is answered, do not send it again"}));
+        }
+        send_message(&mission, &line);
+        Ok(json!({"ok": true, "told": true}))
     }
 
     /// A super agent asks its chief to run a command it may not run itself.

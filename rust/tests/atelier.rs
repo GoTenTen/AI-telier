@@ -1625,6 +1625,107 @@ fn an_agent_that_stops_has_its_result_sent_to_its_chief() {
     assert!(!heard().contains("PLAIN-RESULT"));
 }
 
+/// What was typed in the Claude sessions of a world, so far.
+fn typed_in(world: &World) -> String {
+    fs::read_to_string(format!("{}.typed", world.cli_log.display())).unwrap_or_default()
+}
+
+const QUESTION: &str = "Do you want to proceed?";
+
+/// A request made while the chief is stopped on a question waits, then reaches it
+/// once through the monitor alone: the asker may have stopped polling.
+#[test]
+fn a_request_waits_for_the_chiefs_question() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let chief = atelier.open_free_session("claude").unwrap();
+    world.wait_cli_runs(1);
+    let mission = atelier.start_mission("Build the hub", Some("Demo"), None).unwrap();
+    world.wait_cli_runs(2);
+
+    atelier.send_text(&chief, "show-menu");
+    wait_until("the question", || chief.screen_text().contains(QUESTION));
+    let asked = atelier.ask_chief(mission["id"].as_str().unwrap(), "echo held-request", "to see").unwrap();
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!typed_in(&world).contains("held-request"));
+    assert!(chief.screen_text().contains(QUESTION), "nothing answered it");
+    let waiting = atelier.waiting_requests();
+    assert!(waiting.len() == 1 && waiting[0]["id"] == asked["id"] && waiting[0]["told"] != true, "{waiting:?}");
+
+    atelier.send_text(&chief, "answered");
+    wait_until("the question gone", || !chief.screen_text().contains(QUESTION));
+    atelier.deliver_waiting_reports();
+    wait_until("the request", || typed_in(&world).contains("held-request"));
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(typed_in(&world).matches("held-request").count(), 1);
+    assert_eq!(atelier.waiting_requests()[0]["told"], true);
+}
+
+/// A chief's message to an agent stopped on a question is kept, then sent once.
+#[test]
+fn a_message_waits_for_the_agents_question() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let agent = atelier.start_subagent("Write the shop", Some("Demo"), None).unwrap();
+    let ident = agent["id"].as_str().unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| agent["terminal"] == t.id.as_str()).unwrap();
+    world.wait_cli_runs(1);
+
+    atelier.send_text(&terminal, "show-menu");
+    wait_until("the question", || terminal.screen_text().contains(QUESTION));
+    let told = atelier.tell_mission(ident, "KEPT-MESSAGE").unwrap();
+    assert!(told["ok"] == true && told["told"] == false && told["note"].as_str().unwrap().contains("do not send it again"), "{told}");
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!typed_in(&world).contains("KEPT-MESSAGE"));
+    assert!(terminal.screen_text().contains(QUESTION), "nothing answered it");
+
+    atelier.send_text(&terminal, "answered");
+    wait_until("the question gone", || !terminal.screen_text().contains(QUESTION));
+    atelier.deliver_waiting_reports();
+    wait_until("the message", || typed_in(&world).contains("KEPT-MESSAGE"));
+    atelier.deliver_waiting_reports();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(typed_in(&world).matches("KEPT-MESSAGE").count(), 1);
+    assert_eq!(atelier.tell_mission(ident, "Now").unwrap()["told"], true);
+}
+
+/// Kept messages arrive one a pass, in order, and a later one goes behind them.
+#[test]
+fn kept_messages_arrive_in_order() {
+    let _guard = one_at_a_time();
+    let world = World::new(json!({}));
+    let atelier = &world.atelier;
+    let agent = atelier.start_subagent("Write the shop", Some("Demo"), None).unwrap();
+    let ident = agent["id"].as_str().unwrap();
+    let terminal = atelier.terminals().into_iter().find(|t| agent["terminal"] == t.id.as_str()).unwrap();
+    world.wait_cli_runs(1);
+
+    atelier.send_text(&terminal, "show-menu");
+    wait_until("the question", || terminal.screen_text().contains(QUESTION));
+    assert_eq!(atelier.tell_mission(ident, "ORDER-ONE").unwrap()["told"], false);
+    assert_eq!(atelier.tell_mission(ident, "ORDER-TWO").unwrap()["told"], false);
+    atelier.send_text(&terminal, "answered");
+    wait_until("the question gone", || !terminal.screen_text().contains(QUESTION));
+    // The question is gone, but two are still to be said before this one.
+    assert_eq!(atelier.tell_mission(ident, "ORDER-THREE").unwrap()["told"], false);
+    for (word, next) in [("ORDER-ONE", "ORDER-TWO"), ("ORDER-TWO", "ORDER-THREE")] {
+        atelier.deliver_waiting_reports();
+        wait_until(word, || typed_in(&world).contains(word));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!typed_in(&world).contains(next), "one a pass: {}", typed_in(&world));
+    }
+    atelier.deliver_waiting_reports();
+    wait_until("the last", || typed_in(&world).contains("ORDER-THREE"));
+    let typed = typed_in(&world);
+    let at = |word: &str| typed.find(word).unwrap();
+    assert!(at("ORDER-ONE") < at("ORDER-TWO") && at("ORDER-TWO") < at("ORDER-THREE"), "{typed:?}");
+}
+
 /// The chief leads super agents, a super agent its own sub agents, a sub agent nobody.
 #[test]
 fn a_super_agent_leads_its_own_sub_agents() {
