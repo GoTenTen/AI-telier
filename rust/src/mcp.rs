@@ -161,7 +161,7 @@ fn all_tools() -> Vec<Value> {
         json!({"name": "list_branches", "description": "A project's branches, the most recent first, with their last commit, and which one is open in its folder.",
                "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "default: the project chosen in the Ai-telier"}}}}),
         json!({"name": "mission_screen", "description": "What a super agent or a Claude sub agent has on its screen right now: to see if it is working, stuck or waiting for an answer.", "inputSchema": id_only()}),
-        json!({"name": "tell_mission", "description": "Write a message to a running super agent or Claude sub agent, in its session: an answer, a correction, the next step.",
+        json!({"name": "tell_mission", "description": "Write a message to a running super agent or Claude sub agent, in its session: an answer, a correction, the next step. While the agent waits on a question to the player, the message is kept and sent once it is answered.",
                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "message": {"type": "string"}}, "required": ["id", "message"]}}),
         json!({"name": "list_requests", "description": "The requests from super agents waiting for your answer.",
                "inputSchema": {"type": "object", "properties": {}}}),

@@ -1,11 +1,13 @@
 //! Where the Atelier keeps things, and its settings (config.json).
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::system::home;
+use crate::system::{home, now, random_id};
 
 /// Its own port: the Python Atelier (7878) may still run next to it.
 pub const DEFAULT_PORT: u16 = 7879;
@@ -100,11 +102,7 @@ pub fn load(paths: &Paths) -> Value {
     if !path.exists() {
         import_old(paths);
     }
-    let mut config: Value = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let mut config = read_kept(&path, Value::is_object).unwrap_or_else(|| json!({}));
     forget_gemini(&mut config);
     // Ornith in Ollama was the model by default before the player could choose one:
     // never a choice, so it goes.
@@ -172,11 +170,73 @@ pub fn import_from(old: &Path, paths: &Paths) {
     let _ = fs::copy(old.join("tasks.json"), paths.data.join("tasks.json"));
 }
 
-pub fn write(path: &Path, value: &Value) -> std::io::Result<()> {
+/// Replaces the file as a whole: a cut in the middle leaves the old one.
+pub fn write(path: &Path, value: &Value) -> io::Result<()> {
+    replace(path, value, true)
+}
+
+/// The same without waiting for the disk, for what is saved while the player types.
+pub fn write_unflushed(path: &Path, value: &Value) -> io::Result<()> {
+    replace(path, value, false)
+}
+
+fn replace(path: &Path, value: &Value, flush: bool) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::write(path, serde_json::to_string_pretty(value).unwrap_or_default())
+    // A name of its own: two threads may write the same file at once.
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.new", random_id()));
+    let fresh = path.with_file_name(name);
+    let mut file = fs::File::create_new(&fresh)?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| if flush { file.sync_all() } else { Ok(()) });
+    drop(file);
+    let done = written.and_then(|()| retried(|| fs::rename(&fresh, path)));
+    if done.is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
+    done
+}
+
+/// Tries again for about 200 ms: an antivirus or a reader may hold a file for a moment.
+/// A missing file is said at once.
+fn retried<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for wait in [10, 20, 40, 60, 70] {
+        match action() {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(wait)),
+            done => return done,
+        }
+    }
+    action()
+}
+
+/// What a kept file holds, or nothing when there is none. One that cannot be
+/// read, or is not what `expected` wants, is put aside: the next save would
+/// otherwise overwrite it.
+pub fn read_kept(path: &Path, expected: fn(&Value) -> bool) -> Option<Value> {
+    match retried(|| fs::read(path)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Ok(bytes) => {
+            if let Some(value) = serde_json::from_slice(&bytes).ok().filter(expected) {
+                return Some(value);
+            }
+        }
+        Err(_) => {}
+    }
+    put_aside(path);
+    None
+}
+
+/// Renames a file beside itself, never over one put aside before.
+fn put_aside(path: &Path) {
+    let mut seconds = now() as u64;
+    let mut aside = path.with_extension(format!("illisible-{seconds}.json"));
+    while aside.exists() {
+        seconds += 1;
+        aside = path.with_extension(format!("illisible-{seconds}.json"));
+    }
+    let _ = retried(|| fs::rename(path, &aside));
 }
 
 #[cfg(test)]
@@ -208,6 +268,92 @@ mod tests {
     }
 
     use super::*;
+
+    /// The names in a folder, sorted.
+    fn files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_write_replaces_the_file_and_leaves_nothing_else() {
+        let top = temp("replace");
+        let file = top.join("kept.json");
+        write(&file, &json!({"long": "x".repeat(500)})).unwrap();
+        write(&file, &json!([1])).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap(), json!([1]));
+        assert_eq!(files(&top), ["kept.json"]);
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_keeps_its_content() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let top = temp("held");
+        let file = top.join("kept.json");
+        fs::write(&file, "[\"old\"]").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(write(&file, &json!(["new"])).is_err());
+        drop(held);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[\"old\"]");
+        assert_eq!(files(&top), ["kept.json"], "no temporary file left");
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn many_writers_of_one_file_leave_a_whole_one() {
+        let top = temp("threads");
+        let file = top.join("kept.json");
+        write(&file, &json!([])).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..8).map(|n| {
+                let file = &file;
+                scope.spawn(move || for _ in 0..30 {
+                    // Refused now and then when all push at once: the file stays whole.
+                    let _ = write(file, &json!(vec![n; 2000 + n * 500]));
+                })
+            }).collect();
+            scope.spawn(|| while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(text) = fs::read_to_string(&file) {
+                    assert!(serde_json::from_str::<Value>(&text).is_ok(), "read half written: {} bytes", text.len());
+                }
+            });
+            let results: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            results.into_iter().for_each(|r| r.unwrap());
+        });
+        assert!(serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).is_ok());
+        assert_eq!(files(&top), ["kept.json"]);
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_broken_config_is_put_aside_and_the_defaults_loaded() {
+        let top = temp("broken");
+        let paths = Paths::under(&top);
+        fs::create_dir_all(&paths.data).unwrap();
+        for broken in ["{\"projects\": {\"Game\"", "[1]"] {
+            fs::write(paths.data.join("config.json"), broken).unwrap();
+            assert_eq!(load(&paths)["port"], DEFAULT_PORT);
+            let aside: Vec<String> = files(&paths.data).into_iter().filter(|n| n.starts_with("config.illisible-")).collect();
+            assert!(aside.iter().any(|name| fs::read_to_string(paths.data.join(name)).unwrap() == broken), "{aside:?}");
+        }
+        assert_eq!(files(&paths.data).len(), 3, "both kept, even within one second");
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_missing_config_puts_nothing_aside() {
+        let top = temp("missing");
+        let paths = Paths::under(&top);
+        fs::create_dir_all(&paths.data).unwrap();
+        fs::write(paths.data.join("tasks.json"), "[]").unwrap(); // as after an import
+        load(&paths);
+        assert!(files(&paths.data).iter().all(|name| !name.contains("illisible")));
+        fs::remove_dir_all(top).unwrap();
+    }
 
     fn temp(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("atelier-config-{name}-{}", crate::system::random_id()));
