@@ -955,6 +955,8 @@ son allure (blocs encadrés, coins à 7 px, néon).
   projet actif. Au-delà de 4, « Tout voir › » mène à « Mes projets ».
 - Les discussions sont celles en pause : les ouvertes et les sessions libres sont déjà listées
   dans « En cours », les terminées sont dans les archives.
+- Seulement celles du projet où est le joueur (demandé le 2026-12-28) : celui dont la page
+  est ouverte, sinon le projet actif (`App::project_here`).
 
 ## Signes d'état dans le menu et la roulette (branche `claude/menu-signs`)
 

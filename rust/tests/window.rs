@@ -2802,6 +2802,32 @@ fn the_bar_leads_to_the_last_projects_and_discussions() {
 }
 
 #[test]
+fn the_recent_discussions_are_those_of_the_project_the_player_is_in() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    second_project(&world);
+    for (title, project) in [("Fix the jump", "Demo"), ("Write the page", "Site")] {
+        let task = world.atelier.start_task(title, Some(project), Vec::new(), None).unwrap();
+        world.atelier.close_task(task["id"].as_str().unwrap()).unwrap();
+    }
+    world.atelier.change_setting("project", "Demo").unwrap();
+    let mut window = world.window();
+    frames(&mut window);
+    let only = |w: &Harness<'_, App>, shown: &str, hidden: &str| {
+        w.query_by_label(&format!("Discussion récente : {shown}")).is_some() && w.query_by_label(&format!("Discussion récente : {hidden}")).is_none()
+    };
+    assert!(only(&window, "Fix the jump", "Write the page"), "the active project's");
+    click(&mut window, "Projet récent : Site");
+    wait_for(&mut window, "those of the page open", |w| only(w, "Write the page", "Fix the jump"));
+    click(&mut window, "Projet récent : Demo");
+    wait_for(&mut window, "back to the first's", |w| only(w, "Fix the jump", "Write the page"));
+    world.atelier.change_setting("project", "Site").unwrap();
+    click(&mut window, "Mes projets");
+    wait_for(&mut window, "the new active project's", |w| only(w, "Write the page", "Fix the jump"));
+    world.atelier.shutdown();
+}
+
+#[test]
 fn ctrl_k_finds_a_discussion_a_project_or_a_page() {
     let _guard = one_at_a_time();
     let world = World::new();
