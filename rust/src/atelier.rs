@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::antigravity;
 use crate::backend::Backend;
+use crate::chat::Menu;
 use crate::claude_info;
 use crate::config::{self, Paths};
 use crate::mcp::{AGENT_TOOLS, BLENDER_LOOKING, CHIEF_TOOLS, MISSION_TOOLS, STEPS_TOOL, MOCKUP_TOOL, SUPER_TOOLS};
@@ -202,6 +203,30 @@ fn kept_list(path: &Path) -> Vec<Value> {
         Some(Value::Array(list)) => list,
         _ => Vec::new(),
     }
+}
+
+/// Waits for a session's menu to be as wanted. False if it is not in three seconds.
+fn menu_gets(terminal: &Terminal, wanted: impl Fn(&Menu) -> bool) -> bool {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(3) {
+        if crate::chat::menu(&terminal.screen_text()).is_some_and(|menu| wanted(&menu)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    false
+}
+
+/// Down to the line after the choices, then Enter.
+fn goes_on(terminal: &Terminal) {
+    let Some(menu) = crate::chat::menu(&terminal.screen_text()) else { return };
+    for at in menu.at..menu.options.len() {
+        terminal.write(b"\x1b[B".to_vec());
+        if !menu_gets(terminal, |now| now.at == at + 1) {
+            return;
+        }
+    }
+    terminal.write(b"\r".to_vec());
 }
 
 /// Whether a session waits for the player's answer to a question or a menu of its program.
@@ -2036,6 +2061,65 @@ impl Atelier {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             terminal.write(b"\r".to_vec());
+        });
+    }
+
+    /// Takes one of a menu's choices, or ticks it. From the line of the free answer, where a
+    /// number is only a letter, the cursor leaves it first.
+    pub fn choose(&self, terminal: &Arc<Terminal>, menu: &Menu, at: usize) {
+        let key = (at + 1).to_string().into_bytes();
+        if menu.free != Some(menu.at) {
+            terminal.write(key);
+            return;
+        }
+        let (terminal, free) = (terminal.clone(), menu.at);
+        std::thread::spawn(move || {
+            // What was left there would go along, as a note.
+            terminal.write(b"\x15".to_vec());
+            std::thread::sleep(Duration::from_millis(120));
+            terminal.write(b"\x1b[A".to_vec());
+            if menu_gets(&terminal, |menu| menu.at != free) {
+                terminal.write(key);
+            }
+        });
+    }
+
+    /// Goes on from a question that takes several answers, with those ticked.
+    pub fn go_on(&self, terminal: &Arc<Terminal>) {
+        let terminal = terminal.clone();
+        std::thread::spawn(move || goes_on(&terminal));
+    }
+
+    /// Answers a question in the player's own words, in the line it has for that. The words come
+    /// back in `lost` if it does not take them.
+    pub fn answer_freely(&self, terminal: &Arc<Terminal>, menu: &Menu, text: &str, lost: Arc<Mutex<Option<String>>>) {
+        let Some(free) = menu.free else { return };
+        let words = console_block(text).split_whitespace().collect::<Vec<_>>().join(" ");
+        let (terminal, menu, text) = (terminal.clone(), menu.clone(), text.to_owned());
+        std::thread::spawn(move || {
+            let several = menu.several();
+            if menu.at != free && menu.options[free].ticked != Some(true) {
+                terminal.write((free + 1).to_string().into_bytes());
+            }
+            // With several answers, the number ticks it and the first letter goes to it.
+            let there = menu_gets(&terminal, |now| if several { now.options.get(free).is_some_and(|o| o.ticked == Some(true)) || now.at == free } else { now.at == free });
+            if there && menu.at == free {
+                terminal.write(b"\x15".to_vec()); // what was left there
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let start: String = words.chars().take(12).collect();
+            let written = there && {
+                crate::view::paste(&terminal, &words);
+                menu_gets(&terminal, |now| now.question == menu.question && now.options.get(free).is_some_and(|o| o.words.starts_with(start.trim_end())))
+            };
+            if !written {
+                *lost.lock().unwrap() = Some(text);
+                return;
+            }
+            terminal.write(b"\r".to_vec());
+            if several && menu_gets(&terminal, |now| now.at == now.options.len()) {
+                terminal.write(b"\r".to_vec());
+            }
         });
     }
 

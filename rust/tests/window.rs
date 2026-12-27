@@ -3260,11 +3260,8 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     wait_for(&mut window, "the menu", |w| w.query_by_label("Claude peut continuer ?").is_some());
     assert!(window.query_by_label("Oui").is_some() && window.query_by_label("Non").is_some());
     click(&mut window, "Non");
-    let field = window.get_by_label("Message à Claude");
-    field.focus();
-    field.type_text("after");
-    window.key_press(egui::Key::Enter);
-    wait_until(&mut window, "the choice typed before the message", || terminal.screen_text().contains("received: 2"));
+    terminal.write(b"\r".to_vec()); // the fake takes its keys by lines
+    wait_until(&mut window, "the choice typed", || terminal.screen_text().contains("received: 2"));
     wait_for(&mut window, "the menu gone", |w| w.query_by_label("Claude peut continuer ?").is_none());
 
     // The terminal is still there, behind.
@@ -3273,6 +3270,71 @@ fn the_aesthetic_mode_shows_a_claude_session_as_a_chat() {
     click(&mut window, "Voir le chat");
     assert!(window.query_by_label("Message à Claude").is_some());
     world.atelier.shutdown();
+}
+
+/// A question opens over the line to write in, whole, and the conversation does not move.
+#[test]
+fn a_question_opens_over_the_conversation_without_moving_it() {
+    let _guard = one_at_a_time();
+    for layout in ["roulette", "grid"] {
+        let world = World::new();
+        let atelier = &world.atelier;
+        for (key, value) in [("layout", layout), ("aesthetic", "on")] {
+            atelier.change_setting(key, value).unwrap();
+        }
+        let mut window = world.window();
+        let terminal = a_session(atelier, &mut window);
+        let sessions: Value = serde_json::from_str(&fs::read_to_string(atelier.paths.data.join("free_sessions.json")).unwrap()).unwrap();
+        let folder = atelier.paths.claude_home.join("projects").join("somewhere");
+        fs::create_dir_all(&folder).unwrap();
+        let said: String = (0..40).map(|n| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Parole {n}.")}]}}))).collect();
+        fs::write(folder.join(format!("{}.jsonl", sessions[0]["conversation"].as_str().unwrap())), said).unwrap();
+        wait_for(&mut window, "the conversation", |w| w.query_by_label("Parole 39.").is_some());
+        let calm = |window: &mut Harness<'_, App>| {
+            wait_until(window, "it is calm", || terminal.view()["working"] != true);
+            turned(window);
+        };
+        let places = |w: &Harness<'_, App>| (w.get_by_label("Parole 39.").rect(), w.get_by_label("Message à Claude").rect());
+        calm(&mut window);
+        let before = places(&window);
+
+        let question = "Ouvre la maquette et clique sur les petites équipes pour voir l'échange. Quelle présentation veux-tu ?";
+        atelier.send_text(&terminal, "show-question");
+        wait_for(&mut window, "the whole question", |w| w.query_by_label(question).is_some());
+        calm(&mut window);
+        let after = places(&window);
+        // It worked just before: the place of the line that says so is kept, no more.
+        assert!((after.0.top() - before.0.top()).abs() < 30.0, "{layout}: the conversation stays: {before:?} {after:?}");
+        assert!((after.1.top() - before.1.top()).abs() < 1.0, "{layout}: the line stays: {before:?} {after:?}");
+        assert!(window.get_by_label("Barre compacte").rect().bottom() <= after.1.top(), "{layout}: the choices over the line");
+        assert!(window.query_by_label_contains("Type something").is_none(), "the line is for that");
+        assert!(window.query_by_label_contains("Recommended").is_none() && window.query_by_label("Vignettes en bas").is_some());
+
+        // Put away to read behind, and back.
+        click(&mut window, "Réduire");
+        assert!(window.query_by_label("Barre compacte").is_none());
+        click(&mut window, "Afficher");
+        turned(&mut window);
+
+        // An answer the question does not take comes back in the line.
+        let field = window.get_by_label("Message à Claude");
+        field.focus();
+        field.type_text("Une fiche par équipe");
+        window.key_press(egui::Key::Enter);
+        frames(&mut window);
+        let written = |w: &Harness<'_, App>| w.get_by_label("Message à Claude").value().unwrap_or_default();
+        assert_eq!(written(&window), "");
+        wait_for(&mut window, "the words back", |w| written(w) == "Une fiche par équipe");
+
+        // A choice types its number: after the one that asked for the line of the free answer.
+        click(&mut window, "Colonne à droite");
+        terminal.write(b"\r".to_vec()); // the fake takes its keys by lines
+        wait_until(&mut window, "the choice typed", || terminal.screen_text().contains("received: 42"));
+        wait_for(&mut window, "the question gone", |w| w.query_by_label(question).is_none());
+        calm(&mut window);
+        assert!((places(&window).0.top() - before.0.top()).abs() < 1.0, "{layout}: nor when it goes");
+        atelier.shutdown();
+    }
 }
 
 /// A command the super agents keep asking shows a "!" that leads to allowing it for good.
@@ -4623,11 +4685,12 @@ fn the_window_is_dressed_in_glass_or_without_effects() {
     click(&mut window, "Voir le chat");
     turned(&mut window);
     assert!(end(&window) > line(&window));
-    // Nor is a question: its card comes back above them until it is answered.
+    // A question opens over the bar: the card stays where it is.
     atelier.send_text(&session, "show-menu");
     wait_until(&mut window, "its question", || session.view()["asking"] == true);
     turned(&mut window);
-    assert!(end(&window) < window.get_by_label_contains("Aller à ").rect().top(), "a question is not behind the controls");
+    assert!(end(&window) > line(&window) && window.query_by_label("Oui").is_some());
+    assert!(window.get_by_label("Oui").rect().bottom() < line(&window), "over the line");
     session.write(b"\r".to_vec()); // the fake closes its menu at the next line
     wait_until(&mut window, "answered", || session.view()["asking"] != true);
     turned(&mut window);

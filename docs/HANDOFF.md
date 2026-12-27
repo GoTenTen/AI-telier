@@ -679,7 +679,7 @@ graphique ne peut pas, `FAILED` donne un fond uni. Verre sur les commandes
 seulement : menu, choix de la vue, icônes, flèches, ligne d'écriture. Le fond
 animé est peint une fois sous toute la fenêtre (`App::draw`).
 - La carte passe derrière les commandes (`goes_under`) seulement pour un chat ;
-  jamais pour un terminal ni pendant une question, qui serait cachée.
+  jamais pour un terminal. Une question s'ouvre par-dessus (voir « Une question ouvre la ligne d'écriture »).
 - Les tests n'exécutent pas les `PaintCallback` : le verre se vérifie en photo.
 
 **Performance**. Tout passe par `theme::is_plain()`, `theme::lasts()`,
@@ -955,6 +955,25 @@ son allure (blocs encadrés, coins à 7 px, néon).
   projet actif. Au-delà de 4, « Tout voir › » mène à « Mes projets ».
 - Les discussions sont celles en pause : les ouvertes et les sessions libres sont déjà listées
   dans « En cours », les terminées sont dans les archives.
+
+## Une question ouvre la ligne d'écriture (2026-12-28)
+
+Maquette `docs/maquettes/questions.html`, proposition B, choisie par le joueur avec le
+jaune d'avant. La discussion ne bouge plus quand Claude pose une question.
+
+- `ui/asked.rs` : la question, ses choix avec leur explication, « Réduire » et
+  « Annuler ». Dans la barre de la roulette (`bar`), au-dessus de la ligne d'une session
+  en grille (`question_over`), et dans la cartouche de l'Équipe. La place de la ligne
+  « travaille… » est gardée tant que la question est là.
+- `chat::menu` lit l'écran de Claude Code 2.1.358 : question sur plusieurs lignes, explications,
+  noms des questions posées ensemble, cases à cocher, récapitulatif avant l'envoi.
+- La réponse libre va dans le choix « Type something else » (`answer_freely`), où un
+  chiffre n'est qu'une lettre : `choose` en sort d'abord le curseur. Si la question ne la
+  prend pas en 3 s, le texte revient dans la ligne. Avec une image, ou pour une
+  autorisation, le menu est fermé (Échap) puis le message part.
+- Les chiffres du clavier choisissent seulement quand rien n'est en train d'être écrit.
+- Contrôle avec le vrai Claude : `cargo test --test real a_question_of -- --ignored`
+  (`ATELIER_REAL_CLAUDE`, `ATELIER_REAL_FOLDER`). Photo : `FAKE_CLI_ASKS=1` avec `probe.py`.
 
 ## Signes d'état dans le menu et la roulette (branche `claude/menu-signs`)
 

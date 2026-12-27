@@ -568,3 +568,74 @@ fn what_the_real_claude_predicts_is_read() {
     }
     assert!(last.is_some(), "nothing predicted");
 }
+
+/// A question with choices, of the real Claude Code: read whole from its screen, answered
+/// in the player's own words, then with a choice. Two short messages to the smallest model.
+#[test]
+#[ignore = "the real Claude Code, and a very little of the plan"]
+fn a_question_of_the_real_claude_is_read_and_answered() {
+    use atelier::terminal::{Size, Spec, Terminal};
+    let id = conversation_id();
+    let top = std::env::temp_dir().join(format!("atelier-asks-{}", random_id()));
+    let atelier = Atelier::new(Paths::under(&top), Options::default());
+    let argv = [std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned()).as_str(), "--model", "haiku", "--session-id", &id].map(str::to_owned).to_vec();
+    let spec = Spec { title: "Asks".to_owned(), argv, folder: std::env::var("ATELIER_REAL_FOLDER").unwrap().into(), env: Default::default(), kind: "claude".to_owned(),
+                      task: None, model: String::new(), effort: String::new() };
+    atelier::system::forget_parent_session();
+    let terminal = Terminal::start(spec, Arc::new(|| {})).unwrap();
+    terminal.resize(Size { columns: 90, lines: 40 }, (8, 16));
+    let wait = |seconds: u64, check: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while started.elapsed().as_secs() < seconds {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    assert!(wait(40, &|| terminal.prompt_box().is_some()), "no prompt:\n{}", terminal.screen_text());
+    std::thread::sleep(Duration::from_secs(1));
+    atelier.send_text(&terminal, "Appelle tout de suite l'outil AskUserQuestion, une seule fois, avec trois questions. 1) question « Ouvre la maquette et clique sur les petites équipes pour voir l'échange. Quelle présentation veux-tu pour les équipes à part ? », header « Équipes », options « Vignettes en bas » (description « Une petite carte par équipe, sous la discussion, avec son signe d'état, son nom et son dernier message ») et « Colonne à droite » (description « Les équipes restent visibles »). 2) question « Quelle couleur ? », header « Couleur », options « Rouge » (« Vif ») et « Vert » (« Calme »). 3) question « Quels sons ? », header « Sons », multiSelect true, options « Cloche » (« Aigu ») et « Tambour » (« Grave »). Ensuite réponds seulement avec mes réponses.");
+    println!("[real] asked: {}", wait(60, &|| atelier::chat::menu(&terminal.screen_text()).is_some_and(|menu| menu.free.is_some())));
+    let show = |what: &str| { std::thread::sleep(Duration::from_millis(1500)); println!("[real] ===== {what}\n{}\n{:?}", terminal.screen_text(), atelier::chat::menu(&terminal.screen_text())); };
+    show("first");
+    let home = std::env::var("USERPROFILE").map(std::path::PathBuf::from).unwrap().join(".claude");
+    for folder in fs::read_dir(home.join("projects")).unwrap().flatten() {
+        if let Ok(text) = fs::read_to_string(folder.path().join(format!("{id}.jsonl"))) {
+            println!("[real] written while it waits: {}", text.contains("\"name\":\"AskUserQuestion\""));
+        }
+    }
+    let menu = || atelier::chat::menu(&terminal.screen_text()).unwrap_or_default();
+    let lost = Arc::new(std::sync::Mutex::new(None));
+    // Digits left in the free line, as a number pressed there leaves them: a choice still goes, and an answer replaces them.
+    terminal.write(b"3".to_vec());
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.write(b"44".to_vec());
+    show("left there");
+    atelier.answer_freely(&terminal, &menu(), "Une fiche 1 par équipe", lost.clone());
+    show("answered freely");
+    terminal.write(b"3".to_vec());
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.write(b"44".to_vec());
+    std::thread::sleep(Duration::from_millis(500));
+    atelier.choose(&terminal, &menu(), 1);
+    show("chosen from the free line");
+    atelier.choose(&terminal, &menu(), 0);
+    show("one ticked");
+    if std::env::var("ATELIER_REAL_GO_ON").is_ok() {
+        atelier.go_on(&terminal);
+    } else {
+        atelier.answer_freely(&terminal, &menu(), "Une flûte", lost.clone());
+    }
+    show("review");
+    assert_eq!(*lost.lock().unwrap(), None);
+    atelier.choose(&terminal, &menu(), 0);
+    std::thread::sleep(Duration::from_secs(8));
+    show("end");
+    terminal.close();
+    let _ = fs::remove_dir_all(&top);
+    for folder in fs::read_dir(home.join("projects")).unwrap().flatten() {
+        let _ = fs::remove_file(folder.path().join(format!("{id}.jsonl"))); // only this test's own conversation
+    }
+}
