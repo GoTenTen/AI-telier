@@ -1995,6 +1995,22 @@ impl App {
         self.read_state();
     }
 
+    /// Puts a free session away with the finished ones; one at work asks first.
+    fn finish_free(&mut self, free: &Value) {
+        let ident = free["id"].as_str().unwrap_or("").to_owned();
+        if self.state["terminals"].as_array().is_some_and(|all| all.iter().any(|t| t["id"] == free["terminal"] && t["working"] == true)) {
+            self.dialog = Dialog::Confirm {
+                text: "Cette session travaille encore : l'arrêter et la ranger dans les terminées ?".to_owned(),
+                yes: Box::new(move |atelier| atelier.finish_free_session(&ident, true).map_err(|p| p.to_string())),
+            };
+            return;
+        }
+        if let Err(problem) = self.atelier.finish_free_session(&ident, true) {
+            self.notice = problem.to_string();
+        }
+        self.read_state();
+    }
+
     /// A discussion's right click, in the bar: finished or not, and its name.
     fn task_menu(&mut self, row: &egui::Response, task: &Value) {
         row.context_menu(|ui| {
@@ -3366,6 +3382,7 @@ impl App {
         let turned = ui.layout().prefer_right_to_left();
         if !turned {
             tests(self, ui);
+            self.finish_button(ui, terminal, task.as_ref());
         }
         let menu = ui.menu_button("···", |ui| {
             ui.set_min_width(170.0);
@@ -3385,7 +3402,37 @@ impl App {
         menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Actions de la session"));
         menu.response.on_hover_text("Terminal, changements, tests, pause…");
         if turned {
+            self.finish_button(ui, terminal, task.as_ref());
             tests(self, ui);
+        }
+    }
+
+    /// The ringed tick beside a session's menu: finished, it goes to the archives in one click.
+    /// Nothing for a session that is not kept, which has no archives to go to.
+    fn finish_button(&mut self, ui: &mut egui::Ui, terminal: &Arc<Terminal>, task: Option<&Value>) {
+        let free = if task.is_some() { None } else {
+            self.state["free_sessions"].as_array().and_then(|all| all.iter().find(|s| s["terminal"] == terminal.id.as_str())).cloned()
+        };
+        if task.is_none() && free.is_none() {
+            return;
+        }
+        let (place, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Terminer cette discussion"));
+        let lit = response.hovered() || response.has_focus();
+        let (ink, centre) = (if lit { OK } else { theme::WEAK() }, place.center());
+        if lit {
+            ui.painter().circle_filled(centre, 12.0, OK.gamma_multiply(0.14));
+        }
+        ui.painter().circle_stroke(centre, 7.5, egui::Stroke::new(1.3, ink));
+        ui.painter().line(vec![centre + vec2(-3.4, 0.3), centre + vec2(-1.0, 2.7), centre + vec2(3.5, -2.4)], egui::Stroke::new(1.5, ink));
+        let hint = "Marquer comme terminée : la ranger dans les archives, sans rien effacer";
+        if !response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+            return;
+        }
+        match (task, free) {
+            (Some(task), _) => self.finish_task(task, true),
+            (None, Some(free)) => self.finish_free(&free),
+            (None, None) => {}
         }
     }
 

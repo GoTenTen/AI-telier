@@ -4765,6 +4765,43 @@ fn the_band_over_a_chat_keeps_its_menu() {
     world.atelier.shutdown();
 }
 
+/// The tick at a session's head puts it away, a task as a free session, as a roulette and as a grid, in every finish.
+#[test]
+fn a_session_is_finished_from_its_head() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    world.atelier.change_setting("aesthetic", "on").unwrap();
+    let mut window = world.window();
+    let finish = "Terminer cette discussion";
+    for (layout, look) in [("roulette", "glass"), ("grid", "usual"), ("roulette", "performance")] {
+        world.atelier.change_setting("layout", layout).unwrap();
+        world.atelier.change_setting("finish", look).unwrap();
+        let task = world.atelier.start_task("Fix the jump", Some("Demo"), Vec::new(), None).unwrap();
+        let ident = task["id"].as_str().unwrap().to_owned();
+        for free in [false, true] {
+            if free {
+                world.atelier.open_free_session("claude").unwrap();
+            }
+            let session = world.atelier.terminals().pop().unwrap();
+            window.state_mut().show_terminal(&session.id);
+            wait_for(&mut window, "its tick", |w| w.query_by_label(finish).is_some());
+            turned(&mut window);
+            let (tick, menu) = (window.get_by_label(finish).rect(), window.get_by_label(ACTIONS).rect());
+            assert!(tick.right() <= menu.left() && (tick.center().y - menu.center().y).abs() < 3.0, "{layout} {look}: beside the menu, {tick:?} {menu:?}");
+            // One at work asks first.
+            wait_until(&mut window, "at rest", || session.view()["working"] != true);
+            click(&mut window, finish);
+            if window.query_by_label("Oui").is_some() {
+                click(&mut window, "Oui");
+            }
+            wait_until(&mut window, "closed", || world.atelier.terminals().is_empty());
+        }
+        assert!(world.atelier.task_view(&ident).unwrap()["finished"].is_number(), "{layout} {look}");
+        assert!(world.atelier.state()["free_sessions"].as_array().unwrap().iter().all(|s| s["finished"].is_number()), "{layout} {look}");
+    }
+    world.atelier.shutdown();
+}
+
 /// At home, a session that asks the player comes before the others with its question, and goes there.
 #[test]
 fn the_home_page_puts_what_asks_first() {
