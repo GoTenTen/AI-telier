@@ -26,6 +26,9 @@ button.week:hover{background:#262320}button.week:focus-visible{outline:2px solid
 .l{display:grid;grid-template-columns:16px 74px 1fr 36px;gap:7px;align-items:center;height:22px;font-size:12.500px;padding:0 2px}
 .l .bar{margin:0}.l b{text-align:right;font-size:12px}.l svg{width:14px;height:14px}.off{color:#85838f}.off em{grid-column:3/5;font-style:normal;font-size:11px;text-align:right}
 #said{min-height:22px;color:#a9baff;font-size:13px;margin-top:8px}
+.l em{grid-column:3/5;font-style:normal;font-size:11px;text-align:right;color:#a19fac}
+.d{display:grid;grid-template-columns:50px 1fr 34px 72px;gap:7px;align-items:center;height:20px;padding:0 2px 0 23px;font-size:11.5px;color:#a19fac}.d .bar{margin:0}.d b{color:#f1f0f4;text-align:right}.d i{font-style:normal;font-size:10.5px;text-align:right;white-space:nowrap}
+#page{width:100%;margin-top:5px;height:28px;border-radius:8px;border:1px solid #4a4957;background:#26232b;color:inherit;font:inherit;font-size:12.5px;cursor:pointer}#page[hidden]{display:none}#page:hover{background:#33303a}
 </style></head><body>
 <h1>Consommation, en bas à gauche du menu</h1>
 <p>Les chiffres sont des exemples. La page détaillée ne change pas : on y va d'un clic.</p>
@@ -36,21 +39,22 @@ button.week:hover{background:#262320}button.week:focus-visible{outline:2px solid
 <div class="card"><h3>Claude <small>Max</small></h3><div class="m">Session <i>Repart à 22:30</i><b>33 %</b></div><div class="bar"><u style="width:33%"></u></div><div class="m">Semaine<b>17 %</b></div><div class="bar"><u style="width:17%"></u></div></div>
 <div class="card"><h3>Antigravity <small>(pas le chat Gemini)</small></h3><div class="m">Gemini 5 h <i>Repart à 21:10</i><b>12 %</b></div><div class="bar"><u style="width:12%"></u></div><div class="m">Gemini sem.<b>41 %</b></div><div class="bar"><u style="width:41%"></u></div></div>
 <div class="dock"></div></div></div></section>
-<section><h2>Aujourd'hui</h2><p>Deux anneaux, qui montrent la limite la plus haute : parfois 5 h, parfois la semaine. Un clic ouvre la page.</p>
+<section><h2>Dans ton app actuelle</h2><p>Deux anneaux, qui montrent la limite la plus haute : parfois 5 h, parfois la semaine. Un clic ouvre la page.</p>
 <div class="menu"><div class="nav"></div><div class="foot">
 <div class="rings"><div><span class="ring" style="--p:33%;--c:#6c8cff">33%</span><span>Claude<br><small>repart 22:30</small></span></div><div><span class="ring" style="--p:41%;--c:#40c4c4">41%</span><span>Antigravity<br><small>semaine</small></span></div></div>
 <div class="dock"></div></div></div></section>
-<section class="new"><h2>Ce que je propose</h2><p>Une ligne par IA, toujours visible, toujours la semaine. Vert, puis jaune dès 70 %, rouge dès 90 %.</p>
+<section class="new"><h2>Ce qui est codé</h2><p>Les 5 heures d'abord. Clique sur le bloc : la semaine se déplie, avec le bouton vers la page.</p>
 <div class="menu"><div class="nav"></div><div class="foot">
-<button class="week" id="week" title="Voir le détail de la consommation"><div class="t"><span>Cette semaine</span><span>Détail ›</span></div>
-<div class="l"><svg viewBox="0 0 14 14" stroke="#d97757" stroke-width="1.400"><path d="M7 .7v12.600M.7 7h12.600M2.500 2.500l9 9M11.500 2.500l-9 9"/></svg><span>Claude</span><div class="bar"><u style="width:17%"></u></div><b>17 %</b></div>
-<div class="l"><svg viewBox="0 0 14 14" fill="none" stroke="#4c8df6" stroke-width="2"><path d="M1 12C4 12 5 2 7 2s3 10 6 10"/></svg><span>Antigravity</span><div class="bar"><u style="width:41%"></u></div><b>41 %</b></div>
-<div class="l off"><svg viewBox="0 0 14 14" fill="none" stroke="#85838f" stroke-width="1.500"><path d="M7 1l5.200 3v6L7 13 1.800 10V4z"/></svg><span>Codex</span><em>pas encore relié</em></div></button>
+<button class="week" id="week" aria-expanded="false"><div class="t"><span id="head">Limite de 5 heures</span><span id="arrow">▴</span></div>
+<div id="fold"><div class="l"><svg viewBox="0 0 14 14" stroke="#d97757" stroke-width="1.4"><path d="M7 .7v12.6M.7 7h12.6M2.5 2.5l9 9M11.5 2.5l-9 9"/></svg><span>Claude</span><div class="bar"><u style="width:12%;background:#6abe78"></u></div><b>12 %</b></div><div class="l"><svg viewBox="0 0 14 14" fill="none" stroke="#4c8df6" stroke-width="2"><path d="M1 12C4 12 5 2 7 2s3 10 6 10"/></svg><span>Antigravity</span><div class="bar"><u style="width:75%;background:#e5b454"></u></div><b>75 %</b></div><div class="l off"><svg viewBox="0 0 14 14" fill="none" stroke="#85838f" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/></svg><span>Codex</span><em>pas encore relié</em></div></div><div id="unf" hidden><div class="l"><svg viewBox="0 0 14 14" stroke="#d97757" stroke-width="1.4"><path d="M7 .7v12.6M.7 7h12.6M2.5 2.5l9 9M11.5 2.5l-9 9"/></svg><span>Claude</span><em>repart</em></div><div class="d"><span>5 heures</span><div class="bar"><u style="width:12%;background:#6abe78"></u></div><b>12 %</b><i>23:00</i></div><div class="d"><span>Semaine</span><div class="bar"><u style="width:24%;background:#6abe78"></u></div><b>24 %</b><i>4 déc. 20:00</i></div><div class="l"><svg viewBox="0 0 14 14" fill="none" stroke="#4c8df6" stroke-width="2"><path d="M1 12C4 12 5 2 7 2s3 10 6 10"/></svg><span>Antigravity</span><em>repart</em></div><div class="d"><span>5 heures</span><div class="bar"><u style="width:75%;background:#e5b454"></u></div><b>75 %</b><i>demain 4:55</i></div><div class="d"><span>Semaine</span><div class="bar"><u style="width:20%;background:#6abe78"></u></div><b>20 %</b><i>le 13 23:55</i></div><div class="l off"><svg viewBox="0 0 14 14" fill="none" stroke="#85838f" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/></svg><span>Codex</span><em>pas encore relié</em></div></div></button>
+<button id="page" hidden>Voir tout le détail</button>
 <div class="dock"></div></div></div><div id="said" role="status"></div></section>
 </div>
 <script>
 document.querySelectorAll('.nav').forEach(n=>n.innerHTML='<div>Accueil</div><div class="on">Travail</div><div>Mes projets</div><div>Modèles 3D</div>')
 const icons=['M7 10l3-3M6 7L4 9a3 3 0 004 4l2-2M10 6l2-2a3 3 0 014 4l-2 2','M4 7h12v8H4zM10 7V4M8 11h0M12 11h0','M4 5l5 5-5 5M10 15h6','M4 6h12M4 10h12M4 14h12M8 4v4M13 8v4M7 12v4','M10 3v7M6 5a6 6 0 108 0']
 document.querySelectorAll('.dock').forEach(d=>d.innerHTML=icons.map(i=>`<span><svg viewBox="0 0 20 20" stroke-linecap="round"><path d="${i}"/></svg></span>`).join(''))
-week.onclick=()=>said.textContent='→ ouvre la page Consommation détaillée, comme aujourd\'hui.'
+const $=id=>document.getElementById(id)
+$('week').onclick=()=>{const open=$('unf').hidden;$('unf').hidden=!open;$('fold').hidden=open;$('page').hidden=!open;$('head').textContent=open?'Consommation':'Limite de 5 heures';$('arrow').textContent=open?'▾':'▴';$('week').setAttribute('aria-expanded',open);$('said').textContent=''}
+$('page').onclick=()=>$('said').textContent='→ ouvre la page Consommation.'
 </script></body></html>
