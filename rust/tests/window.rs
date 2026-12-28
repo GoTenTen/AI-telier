@@ -147,7 +147,12 @@ fn frames(window: &mut Harness<'_, App>) {
 
 /// The page of what the plans and this PC use, from the foot of the bar.
 fn open_consumption(window: &mut Harness<'_, App>) {
-    window.get_by_label_contains("Consommation").click();
+    if window.query_by_label("Voir tout le détail").is_none() {
+        window.get_by_label("Consommation").click();
+    }
+    wait_for(window, "the plans unfolded", |w| w.query_by_label("Voir tout le détail").is_some());
+    turned(window);
+    window.get_by_label("Voir tout le détail").click();
     frames(window);
 }
 
@@ -4593,7 +4598,7 @@ fn the_logo_opens_the_window_then_leaves_it_to_the_player() {
     assert!(!App::new(world.atelier.clone(), None).with_opening().is_opening());
 }
 
-/// The rings open the page of the plans: their limits, what they are worth, and each stretch
+/// The foot of the menu opens the page of the plans: their limits, what they are worth, and each stretch
 /// of five hours, from the file the app keeps. The same in every finish.
 #[test]
 fn the_plans_have_their_page_in_every_finish() {
@@ -5097,9 +5102,9 @@ fn every_button_keeps_its_place_in_every_finish() {
     world.atelier.shutdown();
 }
 
-/// The foot of the menu: rings that open the figures, then icons that all have a name.
+/// The foot of the menu: the plans, that unfold, then icons that all have a name.
 #[test]
-fn the_foot_of_the_menu_is_rings_and_icons() {
+fn the_foot_of_the_menu_is_plans_and_icons() {
     let _guard = one_at_a_time();
     let world = World::new();
     world.atelier.change_setting("finish", "glass").unwrap();
@@ -5110,6 +5115,25 @@ fn the_foot_of_the_menu_is_rings_and_icons() {
         assert!(pair[0].right() <= pair[1].left() && (pair[0].top() - pair[1].top()).abs() < 1.0, "in a row: {places:?}");
     }
     assert!(window.get_by_label("Consommation").rect().bottom() <= places[0].top());
+    assert!(window.query_by_label("Claude : pas de relevé").is_some() && window.query_by_label("Codex : pas encore relié").is_some());
+
+    // The five hours first; a click adds the week, another one folds it again.
+    fs::write(format!("{}.usage", world.cli_log.display()), "x").unwrap();
+    world.atelier.read_usage();
+    wait_for(&mut window, "Claude's five hours", |w| w.query_by_label("Claude, 5 heures : 12 %").is_some());
+    assert!(window.query_by_label("Claude, Semaine : 24 %").is_none());
+    click(&mut window, "Consommation");
+    turned(&mut window);
+    assert!(window.query_by_label("Claude, 5 heures : 12 %").is_some() && window.query_by_label("Claude, Semaine : 24 %").is_some());
+    let button = window.get_by_label("Voir tout le détail").rect();
+    assert!(button.bottom() <= window.get_by_label("Connexions").rect().top(), "over the icons: {button:?}");
+    assert_ne!(world.atelier.config()["settings"]["page"], "usage", "unfolding opens no page");
+    click(&mut window, "Voir tout le détail");
+    frames(&mut window);
+    assert_eq!(world.atelier.config()["settings"]["page"], "usage");
+    window.get_by_label("Consommation").click();
+    turned(&mut window);
+    assert!(window.query_by_label("Claude, Semaine : 24 %").is_none() && window.query_by_label("Claude, 5 heures : 12 %").is_some());
     click(&mut window, "Connexions");
     frames(&mut window);
     assert_eq!(world.atelier.config()["settings"]["page"], "connections");
