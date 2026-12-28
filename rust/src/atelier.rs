@@ -1369,7 +1369,7 @@ impl Atelier {
 
     /// Looks on GitHub for what is new, in the background.
     pub fn check_app_update(self: &Arc<Self>) {
-        self.app_update_step(|_me, source| match crate::update::check(&source) {
+        self.app_update_step(|_me, source| match crate::update::check(&source, crate::update::BUILT_FROM) {
             Ok(news) if news.commits.is_empty() => crate::update::state("latest", "L'Ai-telier est à jour.", &[]),
             Ok(news) => crate::update::state("news", "", &news.commits),
             Err(said) => crate::update::state("failed", &said, &[]),
