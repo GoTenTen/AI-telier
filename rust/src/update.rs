@@ -26,9 +26,14 @@ pub fn source_of(exe: &Path) -> Option<PathBuf> {
     exe.ancestors().skip(1).find(|folder| folder.join("rust").join("Cargo.toml").is_file() && folder.join(".git").exists()).map(Path::to_path_buf)
 }
 
-/// What `origin/main` has that this copy has not. Refuses, saying why, when the
-/// copy is not a plain `main` that can simply move forward.
-pub fn check(source: &Path) -> Result<News, String> {
+/// The commit this program was built from, empty when it was built without git.
+pub const BUILT_FROM: &str = env!("ATELIER_COMMIT");
+
+/// What `origin/main` has that the program, `built` from that commit, has not: its source
+/// may have moved on without it, by a merge made there. Where that commit is not on
+/// `origin/main`, what the source has not. Refuses, saying why, when the copy is not a
+/// plain `main` that can simply move forward.
+pub fn check(source: &Path, built: &str) -> Result<News, String> {
     let branch = git(&["branch", "--show-current"], source)?.trim().to_owned();
     if branch != "main" {
         return Err(format!("la source de l'Ai-telier ({}) est sur la branche « {branch} », pas sur main : un travail y est en cours. Reviens sur main, puis réessaie.", source.display()));
@@ -42,7 +47,8 @@ pub fn check(source: &Path) -> Result<News, String> {
     if ahead.trim() != "0" {
         return Err("la source de l'Ai-telier a des changements qui ne sont pas sur GitHub : rien n'est touché.".to_owned());
     }
-    let log = git(&["log", "--format=%s", "HEAD..origin/main"], source)?;
+    let known = !built.is_empty() && git(&["merge-base", "--is-ancestor", built, "origin/main"], source).is_ok();
+    let log = git(&["log", "--format=%s", &format!("{}..origin/main", if known { built } else { "HEAD" })], source)?;
     Ok(News { commits: log.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect() })
 }
 
@@ -244,10 +250,10 @@ mod tests {
     #[test]
     fn news_on_github_are_listed_newest_first_then_built_in_place() {
         let place = Place::new("news");
-        assert_eq!(check(&place.source).unwrap(), News { commits: vec![] }, "nothing new");
+        assert_eq!(check(&place.source, "").unwrap(), News { commits: vec![] }, "nothing new");
         place.news("Add a button");
         place.news("Fix the colours");
-        assert_eq!(check(&place.source).unwrap().commits, ["Fix the colours", "Add a button"]);
+        assert_eq!(check(&place.source, "").unwrap().commits, ["Fix the colours", "Add a button"]);
         assert!(!place.source.join("Add_a_button.txt").exists(), "a check changes nothing");
         assert_eq!(place.program(), "old program");
 
@@ -260,7 +266,7 @@ mod tests {
         let aside = place.set_aside();
         assert_eq!(aside.len(), 1, "the old program, moved out of the way: {aside:?}");
         assert_eq!(fs::read_to_string(place.exe.with_file_name(&aside[0])).unwrap(), "old program");
-        assert_eq!(check(&place.source).unwrap().commits, Vec::<String>::new(), "up to date now");
+        assert_eq!(check(&place.source, "").unwrap().commits, Vec::<String>::new(), "up to date now");
 
         // The next update sweeps the one set aside before.
         place.news("Again");
@@ -268,6 +274,25 @@ mod tests {
         assert_eq!(place.program(), "newer program");
         assert_eq!(place.set_aside().len(), 1, "never more than one kept: {:?}", place.set_aside());
         assert_eq!(place.kept(), "new program", "the one just before");
+    }
+
+    /// A merge made in the source itself, then pushed: GitHub has nothing more than the source, the program lacks it.
+    #[test]
+    fn a_source_that_moved_on_without_its_program_still_has_news() {
+        let place = Place::new("ahead");
+        let built = git(&["rev-parse", "HEAD"], &place.source).unwrap().trim().to_owned();
+        assert!(check(&place.source, &built).unwrap().commits.is_empty(), "up to date");
+        commit(&place.source, "tick.txt", "tick", "Add a tick");
+        run(&["push", "-q", "origin", "main"], &place.source);
+        assert_eq!(check(&place.source, &built).unwrap().commits, ["Add a tick"]);
+        install(&place.source, &place.exe, &place.cargo(Some("new program"))).unwrap();
+        assert_eq!(place.program(), "new program");
+        let built = git(&["rev-parse", "HEAD"], &place.source).unwrap().trim().to_owned();
+        assert!(check(&place.source, &built).unwrap().commits.is_empty(), "the new program has it");
+        // Built from a commit GitHub never had: what the source lacks, as without one.
+        run(&["pull", "-q", "origin", "main"], &place.other);
+        place.news("Another");
+        assert_eq!(check(&place.source, &"0".repeat(40)).unwrap().commits, ["Another"]);
     }
 
     #[test]
@@ -278,7 +303,7 @@ mod tests {
         assert_eq!(place.program(), "old program", "still there");
 
         place.news("Break it");
-        check(&place.source).unwrap();
+        check(&place.source, "").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         install(&place.source, &place.exe, &place.cargo(Some("broken program"))).unwrap();
         let (now, before) = versions(&place.exe).unwrap();
@@ -378,20 +403,20 @@ mod tests {
         place.news("Something new");
 
         run(&["switch", "-q", "-c", "claude/feature"], &place.source);
-        let said = check(&place.source).unwrap_err();
+        let said = check(&place.source, "").unwrap_err();
         assert!(said.contains("claude/feature") && said.contains("main"), "{said}");
         run(&["switch", "-q", "main"], &place.source);
 
         fs::write(place.source.join("rust/Cargo.toml"), "[package]\nname = \"edited\"\n").unwrap();
-        assert!(check(&place.source).unwrap_err().contains("modifiés"));
+        assert!(check(&place.source, "").unwrap_err().contains("modifiés"));
         run(&["checkout", "-q", "--", "."], &place.source);
 
         fs::write(place.source.join("notes.txt"), "a new file").unwrap();
-        assert_eq!(check(&place.source).unwrap().commits.len(), 1, "a file never added is no change");
+        assert_eq!(check(&place.source, "").unwrap().commits.len(), 1, "a file never added is no change");
         fs::remove_file(place.source.join("notes.txt")).unwrap();
 
         commit(&place.source, "local.txt", "mine", "Local work");
-        assert!(check(&place.source).unwrap_err().contains("pas sur GitHub"), "unpushed work: refused");
+        assert!(check(&place.source, "").unwrap_err().contains("pas sur GitHub"), "unpushed work: refused");
         assert_eq!(place.program(), "old program");
     }
 

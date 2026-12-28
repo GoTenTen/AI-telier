@@ -240,6 +240,9 @@ Paramètres. L'app retrouve sa source au-dessus de son exe
 L'exe en marche est renommé (`Ai-telier.old-*.exe`) pour laisser la place,
 et remis si la compilation échoue. « Redémarrer » lance le nouvel exe avec
 `--after <pid>` : il attend que l'ancien ait fermé (il tient le port).
+Les nouveautés se comptent depuis le commit dont l'exe est issu
+(`update::BUILT_FROM`, posé par `build.rs`), pas depuis la source : le 2026-12-28,
+des fusions faites dans la source elle-même les cachaient.
 Refuse si la source n'est pas sur `main`, a des fichiers modifiés ou des
 commits pas encore sur GitHub. Le cargo vient de la config (`"cargo"`), sinon
 de `~/.cargo/bin`, sinon du PATH.
@@ -486,7 +489,8 @@ Paramètres.
   donné à la main n'est plus remplacé par le titre automatique) et une
   corbeille (`Dialog::DeleteTask`) au bout de chaque ligne. Supprimer garde la
   branche, sauf si la case est cochée, et prévient des fichiers sans commit.
-- Terminer une discussion (coche au bout de sa ligne, ou clic droit dans la
+- Terminer une discussion (coche cerclée en haut d'elle, à côté de « ··· », en
+  roulette et en grille (`finish_button`) ; coche au bout de sa ligne, ou clic droit dans la
   barre) ferme sa session et la range sous la barre « Archives » de son projet
   (`finished`, l'heure) ; rien n'est effacé. Rouverte, elle revient parmi les
   autres le temps qu'elle tourne. Les sessions libres terminées ont leur
