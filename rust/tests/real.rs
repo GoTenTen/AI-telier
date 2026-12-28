@@ -560,6 +560,17 @@ fn what_the_real_claude_predicts_is_read() {
         println!("[real] {predicted} {:?}\n{}", terminal.suggestion(), terminal.screen_text());
     }
     let last = terminal.suggestion();
+    // Taken and sent, it counts as used: left unused too many times in a row, Claude Code predicts less.
+    let unused = || -> Option<i64> {
+        let file = std::env::var("USERPROFILE").map(std::path::PathBuf::from).ok()?.join(".claude.json");
+        serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?["promptSuggestionUnusedStreak"].as_i64()
+    };
+    let before = unused();
+    if let Some(words) = &last {
+        atelier.send_text(&terminal, words);
+        std::thread::sleep(Duration::from_secs(6));
+    }
+    println!("[real] unused in a row: {before:?}, then {:?}\n{}", unused(), terminal.screen_text());
     terminal.close();
     let _ = fs::remove_dir_all(&top);
     let home = std::env::var("USERPROFILE").map(std::path::PathBuf::from).unwrap().join(".claude");
