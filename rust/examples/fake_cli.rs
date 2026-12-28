@@ -16,6 +16,13 @@ fn main() {
             return;
         }
         ["-p", "/usage", "--output-format", "json"] => {
+            // An account added has its own figures, from its folder.
+            if let Ok(home) = std::env::var("CLAUDE_CONFIG_DIR") {
+                if let Ok(used) = std::fs::read_to_string(format!("{home}/used")) {
+                    println!("{}", json!({"result": format!("Current session: {used}% used · resets Dec 4, 11pm (Europe/Paris)\nCurrent week (all models): 9% used · resets Dec 4, 8pm (Europe/Paris)")}));
+                }
+                return;
+            }
             // Claude's plan, once a test asks for it: the session starts again tonight.
             if std::path::Path::new(&format!("{}.usage", std::env::var("FAKE_CLI_LOG").unwrap_or_default())).exists() {
                 // SAFETY: GetLocalTime only fills the structure it is given.

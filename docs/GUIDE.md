@@ -154,8 +154,10 @@ si elle le garde.
 
 ## Ce que vaut ton forfait
 
-Clique sur les anneaux en bas du menu (ou sur « Consommation ») : la page montre où en sont tes
-forfaits, ce que vaut 100 % en tokens, et tes dernières tranches de 5 heures. Une barre hachurée est
+En bas du menu, chaque compte connecté montre sa limite de 5 heures (4 comptes au plus ; les autres
+sont sur la page). Un clic déplie aussi la semaine, avec
+l'heure où chaque limite repart ; un autre clic replie. « Voir tout le détail » ouvre la page
+Consommation : où en sont tes forfaits, ce que vaut 100 % en tokens, et tes dernières tranches de 5 heures. Une barre hachurée est
 une tranche où rien n'a été fait sur ce PC.
 
 Quand l'app est ouverte, elle tient à jour `.atelier\app\consommation.json`, dans ton profil

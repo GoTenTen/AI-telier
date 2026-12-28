@@ -1,6 +1,6 @@
 //! The page of the plans: how far each limit is, what it is worth in tokens, and the last
 //! stretches of five hours. The limits are the ones just read; the rest is the file
-//! `quota.rs` keeps.
+//! `quota.rs` keeps. The foot of the menu shows the same limits, in short.
 
 use std::time::SystemTime;
 
@@ -89,6 +89,194 @@ fn live(claude: &Value, antigravity: &Value, today: u32) -> Vec<(String, Vec<Lim
         }
     }
     all
+}
+
+/// Before the name of an account added to the first one, among the AIs of the page.
+const ADDED: &str = "Compte ";
+
+/// The limits of the Claude accounts added, for the page: without estimates, their tokens are not counted.
+fn added(plans: &Value, today: u32) -> Vec<(String, Vec<Limit>)> {
+    plans.as_array().into_iter().flatten().filter(|plan| plan["added"] == true && plan["connected"] != false).filter_map(|plan| {
+        let (_, mut limits) = live(&plan["limits"], &Value::Null, today).pop()?;
+        limits.iter_mut().for_each(|limit| limit.worth = None);
+        Some((format!("{ADDED}{}", plan["name"].as_str()?), limits))
+    }).collect()
+}
+
+/// How tall the head of the plans is at the foot of the menu, and one line under it.
+const HEAD: f32 = 22.0;
+const LINE: f32 = 20.0;
+
+/// The most accounts shown there; the others are on the page.
+const ACCOUNTS: usize = 4;
+
+/// An account at the foot of the menu: its logo, its name, and its limits. Antigravity has
+/// some for each of its groups, named when there are several.
+struct Plan {
+    kind: String,
+    name: String,
+    groups: Vec<(String, Vec<Limit>)>,
+}
+
+/// The accounts signed in, in the order they were added; until its login is read, one with figures is.
+/// A group of Antigravity never used is left out, but for the first.
+fn at_foot(plans: &Value, antigravity: &Value, today: u32) -> Vec<Plan> {
+    plans.as_array().into_iter().flatten().filter_map(|plan| {
+        let (kind, added) = (plan["provider"].as_str()?, plan["added"] == true);
+        let found = if kind == "claude" { live(&plan["limits"], &Value::Null, today) } else { live(&Value::Null, antigravity, today) };
+        if !plan["connected"].as_bool().unwrap_or(!found.is_empty()) {
+            return None;
+        }
+        let first = found.first().map(|(name, _)| name.clone());
+        let groups = found.into_iter().filter(|(name, limits)| Some(name) == first.as_ref() || limits.iter().any(|limit| limit.used > 0.0))
+            .map(|(name, limits)| (name.strip_prefix("Antigravity ").unwrap_or(&name).to_owned(), limits)).collect();
+        let name = if kind == "claude" && !added { "Claude" } else { plan["name"].as_str().unwrap_or("") };
+        Some(Plan { kind: kind.to_owned(), name: name.to_owned(), groups })
+    }).collect()
+}
+
+/// "Repart le 30 déc. à 20:00" as "30 déc. 20:00": the little room at the end of a line.
+fn briefly(again: &str) -> String {
+    let said = again.trim_start_matches("Repart ").replace(" à ", " ");
+    let said = said.trim_start_matches("à ");
+    // Without its month, a day keeps its "le": "30 20:00" would read badly.
+    if said.split(' ').count() > 3 { said.trim_start_matches("le ") } else { said }.to_owned()
+}
+
+/// One limit on one line of the menu: a bar between `from` and `to`, then its percentage.
+fn thin(ui: &egui::Ui, line: egui::Rect, from: f32, to: f32, used: f64) {
+    let painter = ui.painter();
+    let colour = if used >= 90.0 { BAD } else if used >= 70.0 { WAIT } else { OK };
+    let track = egui::Rect::from_x_y_ranges(from..=to - 42.0, line.center().y - 2.5..=line.center().y + 2.5);
+    painter.rect_filled(track, 2.5, theme::HELD());
+    if used > 0.0 {
+        let wide = (track.width() * (used / 100.0).clamp(0.0, 1.0) as f32).max(5.0);
+        painter.rect_filled(egui::Rect::from_min_size(track.min, vec2(wide, track.height())), 2.5, colour);
+    }
+    let ink = if used >= 70.0 { colour } else { theme::TEXT() };
+    painter.text(egui::pos2(to, line.center().y), egui::Align2::RIGHT_CENTER, format!("{used:.0} %"), theme::bold(12.0), ink);
+}
+
+/// A line of the foot, said aloud as `said`.
+fn foot_line(ui: &mut egui::Ui, said: String) -> egui::Rect {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said));
+    rect.shrink2(vec2(6.0, 0.0))
+}
+
+/// An account's logo and name, at the start of its line, cut before `to`.
+fn foot_name(ui: &egui::Ui, line: egui::Rect, kind: &str, name: &str, to: f32) {
+    roulette::logo(ui.painter(), egui::pos2(line.left() + 7.0, line.center().y), 13.0, kind);
+    let (font, left) = (egui::FontId::proportional(12.5), line.left() + 21.0);
+    let (name, _) = elide(ui, name, &font, to - left);
+    ui.painter().text(egui::pos2(left, line.center().y), egui::Align2::LEFT_CENTER, name, font, theme::TEXT());
+}
+
+/// A few quiet words at the end of a line.
+fn foot_words(ui: &egui::Ui, line: egui::Rect, words: &str) {
+    ui.painter().text(line.right_center(), egui::Align2::RIGHT_CENTER, words, egui::FontId::proportional(10.5), theme::WEAK());
+}
+
+/// Folded: the five-hour limit of each account, the highest of Antigravity's groups.
+fn foot_folded(ui: &mut egui::Ui, plans: &[Plan]) {
+    for Plan { kind, name, groups } in plans {
+        let used = groups.iter().flat_map(|(_, limits)| limits).filter(|limit| limit.name == "5 heures").map(|limit| limit.used).reduce(f64::max);
+        let line = foot_line(ui, used.map_or_else(|| format!("{name} : pas de relevé"), |used| format!("{name}, 5 heures : {used:.0} %")));
+        foot_name(ui, line, kind, name, line.left() + 94.0);
+        match used {
+            Some(used) => thin(ui, line, line.left() + 98.0, line.right(), used),
+            None => foot_words(ui, line, "pas de relevé"),
+        }
+    }
+}
+
+/// Unfolded: every limit of each account, and when it starts again.
+fn foot_unfolded(ui: &mut egui::Ui, plans: &[Plan]) {
+    for Plan { kind, name, groups } in plans {
+        if groups.is_empty() {
+            let line = foot_line(ui, format!("{name} : pas de relevé"));
+            foot_name(ui, line, kind, name, line.right() - 74.0);
+            foot_words(ui, line, "pas de relevé");
+        }
+        for (group, limits) in groups {
+            let name = if groups.len() > 1 { format!("{name} · {group}") } else { name.clone() };
+            let line = foot_line(ui, name.clone());
+            foot_name(ui, line, kind, &name, line.right() - 40.0);
+            foot_words(ui, line, "repart");
+            for limit in limits {
+                let line = foot_line(ui, format!("{name}, {} : {:.0} %", limit.name, limit.used));
+                let font = egui::FontId::proportional(11.5);
+                let (short, _) = elide(ui, limit.name.rsplit(" · ").next().unwrap_or(""), &font, 50.0);
+                ui.painter().text(egui::pos2(line.left() + 21.0, line.center().y), egui::Align2::LEFT_CENTER, short, font, theme::WEAK());
+                thin(ui, line, line.left() + 74.0, line.right() - 82.0, limit.used);
+                foot_words(ui, line, &briefly(&limit.again));
+            }
+        }
+    }
+}
+
+impl App {
+    /// Whether the plans are unfolded at the foot of the menu.
+    fn plans_open(&self, ctx: &egui::Context) -> bool {
+        // A probe can show them unfolded.
+        let unfolded = self.probe.is_some() && std::env::var("ATELIER_PROBE_OPEN").as_deref() == Ok("consumption");
+        ctx.data(|d| d.get_temp(egui::Id::new("plans"))).unwrap_or(unfolded)
+    }
+
+    /// How tall what slides there is now, folded lines and unfolded ones together.
+    pub(super) fn plans_unfolded(&self, ctx: &egui::Context) -> f32 {
+        let (id, open) = (egui::Id::new("plans"), self.plans_open(ctx));
+        slid(ctx, id.with("folded"), !open).1 + slid(ctx, id.with("unfolded"), open).1
+    }
+
+    /// Each account's five-hour limit; a click unfolds its week too, with the way to their page.
+    pub(super) fn plans_foot(&mut self, ui: &mut egui::Ui) {
+        let (id, open) = (egui::Id::new("plans"), self.plans_open(ui.ctx()));
+        let whole = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEAD + self.plans_unfolded(ui.ctx())));
+        // Under its lines, so that the button among them keeps its own clicks.
+        let response = ui.interact(whole, id.with("block"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
+        let lit = ui.ctx().animate_bool_with_time(id.with("lit"), response.hovered(), theme::lasts(0.15));
+        if lit > 0.0 {
+            ui.painter().rect_filled(whole, theme::round(10.0), theme::IDLE().gamma_multiply(lit));
+        }
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::hover());
+        let mut plans = at_foot(&self.state["plans"], &self.state["agy_usage"], crate::system::local_day());
+        let all = plans.len();
+        plans.truncate(ACCOUNTS);
+        let mut words = if open { "Consommation" } else { "Limite de 5 heures" }.to_owned();
+        if all == 0 {
+            words = "Consommation : aucun compte relié".to_owned();
+        } else if all > ACCOUNTS {
+            words += &format!(" · {ACCOUNTS} comptes sur {all}");
+        }
+        ui.painter().text(head.left_center() + vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, words, theme::bold(11.5), theme::WEAK());
+        let arrow = egui::pos2(head.right() - 12.0, head.center().y);
+        match theme::icon_font(10.0) {
+            Some(font) => ui.painter().text(arrow, egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, font, theme::WEAK()),
+            None => ui.painter().text(arrow, egui::Align2::CENTER_CENTER, if open { "▾" } else { "▴" }, egui::FontId::proportional(12.0), theme::WEAK()),
+        };
+        ui.push_id("folded", |ui| slide(ui, id.with("folded"), !open, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            foot_folded(ui, &plans);
+        }));
+        let mut page = false;
+        ui.push_id("unfolded", |ui| slide(ui, id.with("unfolded"), open, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            foot_unfolded(ui, &plans);
+            ui.add_space(5.0);
+            let width = ui.available_width();
+            page = sized_button(ui, None, "Voir tout le détail", Look::Plain, Some(width), 26.0).on_hover_text("Ouvre la page Consommation : estimations et historique").clicked();
+        }));
+        if page {
+            if self.tab != Tab::Usage {
+                self.go(Tab::Usage, None);
+            }
+        } else if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !open));
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// 3 642 260 as "3,6 M", 364 226 as "364 000": what an estimate can say, no more.
@@ -195,9 +383,11 @@ impl App {
         let path = self.atelier.paths.data.join(crate::quota::FILE);
         let file = self.usage.read(path.clone(), ui.ctx());
         let lines = file["tranches"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let live = live(&self.state["usage"]["limits"], &self.state["agy_usage"], crate::system::local_day());
+        let today = crate::system::local_day();
+        let mut live = live(&self.state["usage"]["limits"], &self.state["agy_usage"], today);
+        live.extend(added(&self.state["plans"], today));
         // What was never used says nothing, but for the first AI there is.
-        let mut names: Vec<String> = live.iter().filter(|(ai, limits)| ai == "Claude" || limits.iter().any(|l| l.used > 0.0)).map(|(ai, _)| ai.clone()).collect();
+        let mut names: Vec<String> = live.iter().filter(|(ai, limits)| ai == "Claude" || ai.starts_with(ADDED) || limits.iter().any(|l| l.used > 0.0)).map(|(ai, _)| ai.clone()).collect();
         for ai in lines.iter().filter_map(|line| line["ia"].as_str()) {
             if !names.iter().any(|name| name == ai) {
                 names.push(ai.to_owned());
@@ -226,8 +416,12 @@ impl App {
                             ui.add_space(14.0);
                         }
                     }
-                    let own: Vec<&Value> = lines.iter().filter(|line| line["ia"] == ai.as_str()).collect();
-                    panel(ui, |ui| self.stretches(ui, &own));
+                    if ai.starts_with(ADDED) {
+                        panel(ui, |ui| under(ui, "Les tokens et l'historique ne sont suivis que pour le compte Claude principal et Antigravity."));
+                    } else {
+                        let own: Vec<&Value> = lines.iter().filter(|line| line["ia"] == ai.as_str()).collect();
+                        panel(ui, |ui| self.stretches(ui, &own));
+                    }
                     ui.add_space(14.0);
                     self.this_pc(ui);
                     self.usage_foot(ui, &path);
@@ -446,5 +640,23 @@ mod tests {
             ("Antigravity Gemini", vec![("5 heures", Some("5h")), ("Semaine", Some("semaine"))])]);
         assert_eq!((all[0].1[0].again.as_str(), all[0].1[1].again.as_str(), all[0].1[2].again.as_str()), ("Repart à 4:30", "Repart le 30 déc. à 20:00", ""));
         assert_eq!(live(&Value::Null, &Value::Null, 1), []);
+    }
+
+    #[test]
+    fn the_foot_shows_the_accounts_signed_in() {
+        let group = |name: &str, used: f64| json!({"group": name, "window": "5 h", "used": used, "resets": ""});
+        let plan = |name: &str, provider: &str, added: bool, connected: Value, limits: Value| json!({"name": name, "provider": provider, "added": added, "connected": connected, "limits": limits});
+        let names = |plans: Value, antigravity: Value| at_foot(&plans, &antigravity, 1).iter().map(|plan| (plan.name.clone(), plan.groups.len())).collect::<Vec<_>>();
+        let limits = json!([{"name": "Session", "percent": 7, "resets": ""}]);
+        let usual = |claude: Value, antigravity: Value| json!([plan("Claude Code", "claude", false, claude, limits.clone()), plan("Antigravity", "antigravity", false, antigravity, Value::Null)]);
+        let of = |names: &[(&str, usize)]| names.iter().map(|(name, groups)| ((*name).to_owned(), *groups)).collect::<Vec<_>>();
+        assert_eq!(names(usual(Value::Null, Value::Null), Value::Null), of(&[("Claude", 1)]), "not read yet: the one with figures");
+        assert_eq!(names(usual(json!(false), json!(true)), json!([group("Gemini", 0.0), group("Claude/GPT", 0.0)])), of(&[("Antigravity", 1)]), "signed out: gone");
+        assert_eq!(names(usual(json!(true), json!(true)), json!([group("Gemini", 0.0), group("Claude/GPT", 5.0)])), of(&[("Claude", 1), ("Antigravity", 2)]));
+        assert_eq!(names(json!([plan("Second", "claude", true, json!(true), Value::Null)]), Value::Null), of(&[("Second", 0)]), "signed in, not read yet");
+        assert_eq!(names(Value::Null, Value::Null), []);
+        for (again, short) in [("Repart à 4:30", "4:30"), ("Repart demain à 1:30", "demain 1:30"), ("Repart le 30 déc. à 20:00", "30 déc. 20:00"), ("Repart le 30 à 20:00", "le 30 20:00"), ("", "")] {
+            assert_eq!(briefly(again), short);
+        }
     }
 }

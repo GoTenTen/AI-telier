@@ -147,7 +147,12 @@ fn frames(window: &mut Harness<'_, App>) {
 
 /// The page of what the plans and this PC use, from the foot of the bar.
 fn open_consumption(window: &mut Harness<'_, App>) {
-    window.get_by_label_contains("Consommation").click();
+    if window.query_by_label("Voir tout le détail").is_none() {
+        window.get_by_label("Consommation").click();
+    }
+    wait_for(window, "the plans unfolded", |w| w.query_by_label("Voir tout le détail").is_some());
+    turned(window);
+    window.get_by_label("Voir tout le détail").click();
     frames(window);
 }
 
@@ -4593,7 +4598,7 @@ fn the_logo_opens_the_window_then_leaves_it_to_the_player() {
     assert!(!App::new(world.atelier.clone(), None).with_opening().is_opening());
 }
 
-/// The rings open the page of the plans: their limits, what they are worth, and each stretch
+/// The foot of the menu opens the page of the plans: their limits, what they are worth, and each stretch
 /// of five hours, from the file the app keeps. The same in every finish.
 #[test]
 fn the_plans_have_their_page_in_every_finish() {
@@ -5134,9 +5139,51 @@ fn every_button_keeps_its_place_in_every_finish() {
     world.atelier.shutdown();
 }
 
-/// The foot of the menu: rings that open the figures, then icons that all have a name.
+/// Each account signed in adds its line at the foot of the menu, four at most, and leaves with its login.
 #[test]
-fn the_foot_of_the_menu_is_rings_and_icons() {
+fn each_account_added_has_its_line_at_the_foot() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    fs::write(format!("{}.usage", world.cli_log.display()), "x").unwrap();
+    fs::write(format!("{}.signed-in", world.cli_log.display()), "x").unwrap();
+    let homes: Vec<PathBuf> = (1..=4).map(|at| {
+        let home = world.atelier.add_account(&format!("Perso {at}"), "claude").unwrap().home.unwrap();
+        fs::write(home.join("used"), format!("{}", at * 10)).unwrap();
+        home
+    }).collect();
+    let mut window = world.window();
+    let read = || { world.atelier.refresh_logins(); world.atelier.read_usage(); };
+    read();
+    wait_for(&mut window, "the first account", |w| w.query_by_label("Claude, 5 heures : 12 %").is_some());
+    assert!(window.query_by_label_contains("Perso").is_none(), "not signed in yet");
+    for (at, home) in homes.iter().enumerate() {
+        fs::write(home.join("signed-in"), "x").unwrap();
+        read();
+        let label = format!("Perso {}, 5 heures : {} %", at + 1, (at + 1) * 10);
+        if at < 3 {
+            wait_for(&mut window, &label, |w| w.query_by_label(&label).is_some());
+        } else {
+            std::thread::sleep(Duration::from_millis(1200));
+            turned(&mut window);
+            assert!(window.query_by_label(&label).is_none(), "four at most");
+        }
+    }
+    // The fifth is on the page, with the others.
+    open_consumption(&mut window);
+    click(&mut window, "Compte · Perso 4");
+    frames(&mut window);
+    assert!(window.query_by_label("40 %").is_some());
+    // One signed out makes room for it.
+    fs::remove_file(homes[0].join("signed-in")).unwrap();
+    read();
+    wait_for(&mut window, "the last account", |w| w.query_by_label("Perso 4, 5 heures : 40 %").is_some());
+    assert!(window.query_by_label_contains("Perso 1").is_none());
+    world.atelier.shutdown();
+}
+
+/// The foot of the menu: the plans, that unfold, then icons that all have a name.
+#[test]
+fn the_foot_of_the_menu_is_plans_and_icons() {
     let _guard = one_at_a_time();
     let world = World::new();
     world.atelier.change_setting("finish", "glass").unwrap();
@@ -5147,6 +5194,25 @@ fn the_foot_of_the_menu_is_rings_and_icons() {
         assert!(pair[0].right() <= pair[1].left() && (pair[0].top() - pair[1].top()).abs() < 1.0, "in a row: {places:?}");
     }
     assert!(window.get_by_label("Consommation").rect().bottom() <= places[0].top());
+    assert!(window.query_by_label_contains("Codex").is_none() && window.query_by_label_contains("pas de relevé").is_none(), "only what is linked");
+
+    // The five hours first; a click adds the week, another one folds it again.
+    fs::write(format!("{}.usage", world.cli_log.display()), "x").unwrap();
+    world.atelier.read_usage();
+    wait_for(&mut window, "Claude's five hours", |w| w.query_by_label("Claude, 5 heures : 12 %").is_some());
+    assert!(window.query_by_label("Claude, Semaine : 24 %").is_none());
+    click(&mut window, "Consommation");
+    turned(&mut window);
+    assert!(window.query_by_label("Claude, 5 heures : 12 %").is_some() && window.query_by_label("Claude, Semaine : 24 %").is_some());
+    let button = window.get_by_label("Voir tout le détail").rect();
+    assert!(button.bottom() <= window.get_by_label("Connexions").rect().top(), "over the icons: {button:?}");
+    assert_ne!(world.atelier.config()["settings"]["page"], "usage", "unfolding opens no page");
+    click(&mut window, "Voir tout le détail");
+    frames(&mut window);
+    assert_eq!(world.atelier.config()["settings"]["page"], "usage");
+    window.get_by_label("Consommation").click();
+    turned(&mut window);
+    assert!(window.query_by_label("Claude, Semaine : 24 %").is_none() && window.query_by_label("Claude, 5 heures : 12 %").is_some());
     click(&mut window, "Connexions");
     frames(&mut window);
     assert_eq!(world.atelier.config()["settings"]["page"], "connections");

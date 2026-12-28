@@ -566,6 +566,8 @@ pub struct Atelier {
     stats: Mutex<HashMap<String, Stats>>,
     account: Mutex<Option<Value>>,
     usage: Mutex<Option<Value>>,
+    /// The limits of the Claude accounts added to the first one, by their id.
+    added_usage: Mutex<HashMap<String, Vec<Value>>>,
     usage_now: AtomicBool,
     gpu: Mutex<(f64, Option<Value>)>,
     processor: Mutex<(Option<(u64, u64)>, Option<f64>)>,
@@ -724,6 +726,7 @@ impl Atelier {
                 stats: Mutex::new(HashMap::new()),
                 account: Mutex::new(None),
                 usage: Mutex::new(None),
+                added_usage: Mutex::default(),
                 usage_now: AtomicBool::new(false),
                 gpu: Mutex::new((0.0, None)),
                 processor: Mutex::new((None, None)),
@@ -1208,7 +1211,12 @@ impl Atelier {
             if account.provider == "claude" && account.home.is_none() {
                 *self.account.lock().unwrap() = login["connected"].as_bool().filter(|c| *c).map(|_| json!({"plan": login["plan"], "email": login["email"]}));
             }
-            self.logins.lock().unwrap().insert(account.id, login);
+            let connected = login["connected"] == true;
+            let before = self.logins.lock().unwrap().insert(account.id, login);
+            // Just signed in: its limits are read without waiting for the next time.
+            if connected && before.is_none_or(|before| before["connected"] != true) {
+                self.refresh_usage();
+            }
         }
         self.reading_logins.store(false, Ordering::SeqCst);
         self.wake();
@@ -3844,6 +3852,20 @@ impl Atelier {
         (self.sound)(sound, volume);
     }
 
+    /// Every account with its limits as last read, in the order they were added: `connected` is
+    /// null until its login is read. Antigravity's limits are in `agy_usage`.
+    fn plans_view(&self) -> Vec<Value> {
+        let (main, added) = (self.usage_info(), self.added_usage.lock().unwrap().clone());
+        self.logins().into_iter().map(|(account, login)| {
+            let limits = match (&account.home, account.provider.as_str()) {
+                (Some(_), _) => json!(added.get(&account.id)),
+                (None, "claude") => main.as_ref().map_or(Value::Null, |main| main["limits"].clone()),
+                _ => Value::Null,
+            };
+            json!({"name": account.name, "provider": account.provider, "added": account.home.is_some(), "connected": login["connected"], "limits": limits})
+        }).collect()
+    }
+
     /// What the plans allow, read now: Claude's, then Antigravity's.
     pub fn read_usage(&self) {
         let claude = self.config()["claude"].as_str().unwrap_or("").to_owned();
@@ -3851,6 +3873,11 @@ impl Atelier {
         if let Some(limits) = claude_info::usage(&claude, &self.paths.usage) {
             readings.extend(crate::quota::claude_reading(&limits, now()));
             *self.usage.lock().unwrap() = Some(json!({"limits": limits, "checked": now()}));
+        }
+        for account in self.accounts().into_iter().filter(|account| account.provider == "claude" && account.home.is_some()) {
+            if let Some(limits) = claude_info::usage_in(&claude, &self.paths.usage, account.home.as_deref()) {
+                self.added_usage.lock().unwrap().insert(account.id, limits);
+            }
         }
         readings.extend(crate::quota::antigravity_readings(&self.read_agy_usage(), now()));
         if !readings.is_empty() {
@@ -3894,7 +3921,7 @@ impl Atelier {
                "project": self.active_project(), "project_list": project_list, "categories": self.categories(),
                "terminals": self.terminals_view(), "free_sessions": self.free_sessions_view(),
                "speed": ((speed * 10.0).round() / 10.0).abs(), "settings": config["settings"],
-               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "often_asked": self.often_asked().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info()})
+               "agy_usage": self.agy_usage.lock().unwrap().clone(), "agy_models": self.agy_models.lock().unwrap().clone(), "agy_update": self.agy_update_state(), "gpu": self.gpu_reading(), "requests": self.waiting_requests().len(), "often_asked": self.often_asked().len(), "request_ids": self.waiting_requests().iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), "answered_at": *self.answered_at.lock().unwrap(), "chief": self.chief().is_some(), "chief_id": self.chief().map(|t| t.id.clone()), "processor": self.processor.lock().unwrap().1, "account": self.account_info(), "usage": self.usage_info(), "plans": self.plans_view()})
     }
 
     /// The slow readings, in the background, so the window never waits: task

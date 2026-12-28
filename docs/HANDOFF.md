@@ -730,7 +730,7 @@ menu en version A, les anneaux). Branche `claude/settings-rework`.
   panneaux (`Panel`), sur une à trois colonnes selon la place (`in_columns`). Le
   sujet ouvert est dans `project_open`, comme un projet : retour et Échap marchent.
   Un réglage nouveau va dans un panneau, avec `switch`, `segments` ou `previews`.
-- **Bas du menu** : anneaux (`rings`, un clic ouvre la page Consommation)
+- **Bas du menu** : les forfaits (`plans_foot`, voir « Forfaits en bas du menu »)
   puis rangée d'icônes (`dock`).
 - **Boutons** : `push`, `push_as`, `push_if`, `tiny`, `tick` au lieu de
   `ui.button`, `ui.small_button` et `ui.checkbox`. Ils restent ceux d'egui dans
@@ -923,8 +923,7 @@ Demandé par le joueur : en mode esthétique, voir la prédiction grise du termi
 
 Maquette faite dans le chat et validée par le joueur. `src/ui/usage.rs`, `Tab::Usage`.
 
-- S'ouvre d'un clic sur les anneaux et par
-  Ctrl+K. Elle remplace le détail qui se dépliait dans le menu ; « Ce PC » (processeur, carte) y est.
+- S'ouvre par « Voir tout le détail », en bas du menu déplié, et par Ctrl+K. « Ce PC » (processeur, carte) y est.
 - Les pourcentages viennent du dernier relevé (`state["usage"]`, `state["agy_usage"]`) ; les
   estimations et l'historique de `consommation.json`, relu hors de l'image quand il a changé.
 - Barre hachurée : tranche sans tokens, donc faite ailleurs que sur ce PC.
@@ -942,7 +941,7 @@ son allure (blocs encadrés, coins à 7 px, néon).
   `every_button_keeps_its_place_in_every_finish` le vérifie, menu ouvert et replié : y ajouter
   tout nouveau bouton du menu.
 - Classique : Connexions, Modèle local et Paramètres sont passés en bas (`dock`), la ligne
-  Consommation est devenue les anneaux, Équipe/Roulette/Grille est au-dessus des sessions, les
+  Consommation est devenue les anneaux (remplacés depuis, voir « Forfaits en bas du menu »), Équipe/Roulette/Grille est au-dessus des sessions, les
   actions d'une session sont dans « ··· », le menu replié est la bulle.
 - « Dans une barre » (icônes de la roulette) marche dans les trois styles, et une session
   seule a son icône partout.
@@ -1014,3 +1013,22 @@ Demandé par le joueur : qu'un agent montre une maquette « sans ouvrir un ongle
   vraie page, `SHOTS=9 python tools/window_check.py out.png` (le reste de l'app n'y est pas).
 - Pas vérifié sur l'écran du joueur : le clavier qui passe de la page à la discussion
   (`Page::leave`), et l'image pendant qu'on redimensionne.
+
+## Forfaits en bas du menu (2026-12-28)
+
+Demandé par le joueur, qui regrettait l'ancien détail du menu. Maquette :
+`docs/maquettes/consommation-menu.html` (la troisième), changée ensuite à sa demande :
+les 5 heures d'abord, la semaine une fois déplié.
+
+- `plans_foot` dans `src/ui/usage.rs`, à la place des anneaux. Replié : une ligne par compte, sa
+  limite de 5 heures (la plus haute des groupes d'Antigravity). Un clic déplie toutes les
+  limites et l'heure où elles repartent, avec « Voir tout le détail » vers la page.
+- Pas de ligne vide : un compte y entre quand il est connecté et en sort avec sa connexion
+  (`state["plans"]`, puis `at_foot`). Quatre au plus (`ACCOUNTS`), dans l'ordre d'ajout ; les autres
+  sont sur la page. Codex y entrera par `accounts()` le jour venu.
+- Les comptes Claude ajoutés ont leurs limites lues par `/usage` dans leur dossier
+  (`claude_info::usage_in`, `added_usage`), dès leur connexion puis toutes les 5 minutes. Sur la page :
+  « Compte · nom », sans estimation ni historique, leurs tokens ne sont pas comptés.
+- Photo avec des comptes : `ACCOUNTS=Perso,Travail` avec `tools/probe.py`.
+- La hauteur du bas du menu est connue avant de dessiner (`plans_unfolded`) : rien ne tremble.
+- Photo déplié : `ATELIER_PROBE_OPEN=consumption` avec `tools/probe.py`.

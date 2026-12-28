@@ -924,36 +924,6 @@ fn meter(ui: &mut egui::Ui, name: &str, percent: f64, colour: Color32, hover: &s
     }
 }
 
-/// A plan's use as a ring that fills, its name and when it starts again beside it.
-fn use_ring(ui: &egui::Ui, place: egui::Rect, name: &str, percent: f64, words: &str) {
-    let painter = ui.painter();
-    let middle = egui::pos2(place.left() + 27.0, place.center().y);
-    let (round, thick) = (18.0, 4.0);
-    painter.circle_stroke(middle, round, egui::Stroke::new(thick, theme::HELD()));
-    let shown = ui.ctx().animate_value_with_time(egui::Id::new(("use ring", name)), percent.clamp(0.0, 100.0) as f32 / 100.0, theme::lasts(0.5));
-    let colour = if percent >= 90.0 { BAD } else if percent >= 70.0 { WAIT } else if name == "Claude" { theme::ACCENT() } else { theme::GLOW3() };
-    if shown > 0.004 {
-        let turn = |part: f32| middle + round * egui::Vec2::angled(std::f32::consts::TAU * (part - 0.25));
-        let steps = (shown * 64.0).ceil().max(2.0);
-        painter.add(egui::Shape::line((0..=steps as usize).map(|at| turn(shown * at as f32 / steps)).collect(), egui::Stroke::new(thick, colour)));
-        // Round ends.
-        for end in [0.0, shown] {
-            painter.circle_filled(turn(end), thick / 2.0, colour);
-        }
-    }
-    painter.text(middle, egui::Align2::CENTER_CENTER, format!("{percent:.0}%"), theme::bold(10.5), theme::TEXT());
-    let left = middle.x + round + 9.0;
-    for (text, font, ink, y) in [(name, egui::FontId::proportional(12.5), theme::TEXT(), -8.0), (words, egui::FontId::proportional(10.5), theme::WEAK(), 8.0)] {
-        let (text, _) = elide(ui, text, &font, place.right() - left - 1.0);
-        painter.text(egui::pos2(left, middle.y + y), egui::Align2::LEFT_CENTER, text, font, ink);
-    }
-}
-
-/// "Repart à 22:30" in the little room beside a ring.
-fn shortly(again: Option<String>, otherwise: &str) -> String {
-    again.map_or_else(|| otherwise.to_owned(), |said| said.replace("Repart demain à", "demain").replace("Repart à", "repart"))
-}
-
 /// The top of a link's card: its icon in a circle, its name and what it says, and a dot of the same colour.
 fn link_line(ui: &mut egui::Ui, glyph: char, name: &str, status: &str, colour: Color32) {
     ui.horizontal(|ui| {
@@ -1662,17 +1632,17 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        // As tall as it will be, known before it is drawn.
+        // As tall as it will be, known before it is drawn: the plans slide in it without shaking.
         let id = egui::Id::new("side-footer-rest");
         let rest: Option<f32> = ui.data(|d| d.get_temp(id));
         let mut panel = egui::Panel::bottom("side-footer").frame(egui::Frame::NONE).show_separator_line(false);
         if let Some(rest) = rest {
-            panel = panel.exact_size(rest);
+            panel = panel.exact_size(rest + self.plans_unfolded(ui.ctx()));
         }
         panel.show(ui, |ui| {
             let top = ui.cursor().top();
             self.footer(ui);
-            let tall = ui.cursor().top() - top;
+            let tall = ui.cursor().top() - top - self.plans_unfolded(ui.ctx());
             if rest.is_none_or(|rest| (rest - tall).abs() > 0.5) {
                 ui.data_mut(|d| d.insert_temp(id, tall));
                 ui.ctx().request_repaint();
@@ -2967,52 +2937,9 @@ impl App {
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         hub(ui, |ui| {
-            self.rings(ui);
+            self.plans_foot(ui);
             self.dock(ui);
         });
-    }
-
-    /// Each plan's use, as rings: a click opens their page.
-    fn rings(&mut self, ui: &mut egui::Ui) {
-        let open = self.tab == Tab::Usage;
-        let today = crate::system::local_day();
-        let highest = |list: &Value, key: &str| list.as_array().into_iter().flatten().filter(|l| l[key].is_number())
-            .max_by(|a, b| a[key].as_f64().unwrap_or(0.0).total_cmp(&b[key].as_f64().unwrap_or(0.0))).cloned();
-        let mut plans = Vec::new();
-        // The limit the nearest to its end tells for its plan.
-        if let Some(limit) = highest(&self.state["usage"]["limits"], "percent") {
-            let percent = limit["percent"].as_f64().unwrap_or(0.0);
-            let again = if limit["name"] == "Session" { session_reset(limit["resets"].as_str().unwrap_or(""), today) } else { None };
-            let name = limit["name"].as_str().unwrap_or("").to_lowercase();
-            plans.push(("Claude", percent, if percent == 0.0 { "tout est libre".to_owned() } else { shortly(again, &name) }));
-        }
-        if let Some(limit) = highest(&self.state["agy_usage"], "used") {
-            let percent = limit["used"].as_f64().unwrap_or(0.0);
-            let resets = limit["resets"].as_str().unwrap_or("");
-            let (again, window) = if limit["window"] == "5 h" { (utc_reset(resets, today), "5 h") } else { (None, "semaine") };
-            plans.push(("Antigravity", percent, if percent == 0.0 { "tout est libre".to_owned() } else { shortly(again, window) }));
-        }
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), if plans.is_empty() { 28.0 } else { 54.0 }), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Consommation"));
-        let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), theme::lasts(0.15));
-        if lit > 0.0 {
-            ui.painter().rect_filled(rect, 14.0, theme::IDLE().gamma_multiply(lit));
-        }
-        let on = ui.ctx().animate_bool_with_time(response.id.with("on"), open, theme::lasts(0.18));
-        if on > 0.0 {
-            ui.painter().rect_filled(rect, 14.0, theme::ACCENT().gamma_multiply(0.16 * on));
-        }
-        if plans.is_empty() {
-            ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "Consommation", theme::bold(12.5), theme::WEAK());
-        }
-        let half = rect.width() / plans.len().max(1) as f32;
-        for (at, (name, percent, words)) in plans.iter().enumerate() {
-            let place = egui::Rect::from_min_size(rect.min + vec2(at as f32 * half, 0.0), vec2(half, rect.height()));
-            use_ring(ui, place, name, *percent, words);
-        }
-        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Voir le détail de la consommation").clicked() && !open {
-            self.go(Tab::Usage, None);
-        }
     }
 
     /// What is set once, the terminal and the way out: icons in a row, their names under the pointer.
