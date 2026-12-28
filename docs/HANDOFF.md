@@ -1032,3 +1032,10 @@ les 5 heures d'abord, la semaine une fois déplié.
 - Photo avec des comptes : `ACCOUNTS=Perso,Travail` avec `tools/probe.py`.
 - La hauteur du bas du menu est connue avant de dessiner (`plans_unfolded`) : rien ne tremble.
 - Photo déplié : `ATELIER_PROBE_OPEN=consumption` avec `tools/probe.py`.
+
+## Les quotas lus sans laisser de discussion (2026-12-28)
+
+`claude -p` garde une conversation à chaque appel : la lecture des quotas en laissait une vide
+toutes les cinq minutes dans `~/.claude/projects`. Elle passe maintenant
+`--no-session-persistence`. **Ne pas le mettre à `ask_claude_with`** (titres, agent bloqué) :
+ces conversations ont de vrais tokens, que `quota.rs` compte.

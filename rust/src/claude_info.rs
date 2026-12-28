@@ -211,7 +211,8 @@ pub fn parse_usage(text: &str) -> Vec<Value> {
 }
 
 /// The plan's limits, or None. A local command: it spends nothing. Run in a
-/// folder of its own, so its empty conversation is never mistaken for a panel's.
+/// folder of its own, and not kept: Claude Code would save an empty conversation each
+/// time, one every five minutes, among the player's.
 pub fn usage(claude: &str, folder: &Path) -> Option<Vec<Value>> {
     usage_in(claude, folder, None)
 }
@@ -227,7 +228,7 @@ pub fn usage_in(claude: &str, folder: &Path, home: Option<&Path>) -> Option<Vec<
         command.env("CLAUDE_CONFIG_DIR", home);
     }
     let done = command
-        .args(["-p", "/usage", "--output-format", "json"])
+        .args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
         .current_dir(folder)
         .stdin(Stdio::null())
         .output()

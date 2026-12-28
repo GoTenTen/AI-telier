@@ -15,7 +15,7 @@ fn main() {
             println!("Fetching available models...\ngemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)");
             return;
         }
-        ["-p", "/usage", "--output-format", "json"] => {
+        ["-p", "/usage", "--output-format", "json", "--no-session-persistence"] => {
             // An account added has its own figures, from its folder.
             if let Ok(home) = std::env::var("CLAUDE_CONFIG_DIR") {
                 if let Ok(used) = std::fs::read_to_string(format!("{home}/used")) {
