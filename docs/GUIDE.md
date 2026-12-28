@@ -154,7 +154,8 @@ si elle le garde.
 
 ## Ce que vaut ton forfait
 
-En bas du menu, chaque IA montre sa limite de 5 heures. Un clic déplie aussi la semaine, avec
+En bas du menu, chaque compte connecté montre sa limite de 5 heures (4 comptes au plus ; les autres
+sont sur la page). Un clic déplie aussi la semaine, avec
 l'heure où chaque limite repart ; un autre clic replie. « Voir tout le détail » ouvre la page
 Consommation : où en sont tes forfaits, ce que vaut 100 % en tokens, et tes dernières tranches de 5 heures. Une barre hachurée est
 une tranche où rien n'a été fait sur ce PC.

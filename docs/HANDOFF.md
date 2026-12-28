@@ -1016,9 +1016,15 @@ Demandé par le joueur, qui regrettait l'ancien détail du menu. Maquette :
 `docs/maquettes/consommation-menu.html` (la troisième), changée ensuite à sa demande :
 les 5 heures d'abord, la semaine une fois déplié.
 
-- `plans_foot` dans `src/ui/usage.rs`, à la place des anneaux. Replié : une ligne par IA, sa
+- `plans_foot` dans `src/ui/usage.rs`, à la place des anneaux. Replié : une ligne par compte, sa
   limite de 5 heures (la plus haute des groupes d'Antigravity). Un clic déplie toutes les
   limites et l'heure où elles repartent, avec « Voir tout le détail » vers la page.
-- Codex y est en gris, « pas encore relié » : lui donner ses limites dans `live` le jour venu.
+- Pas de ligne vide : un compte y entre quand il est connecté et en sort avec sa connexion
+  (`state["plans"]`, puis `at_foot`). Quatre au plus (`ACCOUNTS`), dans l'ordre d'ajout ; les autres
+  sont sur la page. Codex y entrera par `accounts()` le jour venu.
+- Les comptes Claude ajoutés ont leurs limites lues par `/usage` dans leur dossier
+  (`claude_info::usage_in`, `added_usage`), dès leur connexion puis toutes les 5 minutes. Sur la page :
+  « Compte · nom », sans estimation ni historique, leurs tokens ne sont pas comptés.
+- Photo avec des comptes : `ACCOUNTS=Perso,Travail` avec `tools/probe.py`.
 - La hauteur du bas du menu est connue avant de dessiner (`plans_unfolded`) : rien ne tremble.
 - Photo déplié : `ATELIER_PROBE_OPEN=consumption` avec `tools/probe.py`.

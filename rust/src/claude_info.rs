@@ -213,11 +213,20 @@ pub fn parse_usage(text: &str) -> Vec<Value> {
 /// The plan's limits, or None. A local command: it spends nothing. Run in a
 /// folder of its own, so its empty conversation is never mistaken for a panel's.
 pub fn usage(claude: &str, folder: &Path) -> Option<Vec<Value>> {
+    usage_in(claude, folder, None)
+}
+
+/// The same for an account with a login folder of its own.
+pub fn usage_in(claude: &str, folder: &Path, home: Option<&Path>) -> Option<Vec<Value>> {
     if !Path::new(claude).is_file() {
         return None;
     }
     fs::create_dir_all(folder).ok()?;
-    let done = quiet(claude)
+    let mut command = quiet(claude);
+    if let Some(home) = home {
+        command.env("CLAUDE_CONFIG_DIR", home);
+    }
+    let done = command
         .args(["-p", "/usage", "--output-format", "json"])
         .current_dir(folder)
         .stdin(Stdio::null())

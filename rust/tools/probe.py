@@ -14,6 +14,7 @@ sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_SWITCH=0,0.5 (another team, that moment of the change), ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
 ATELIER_PROBE_MOCKUP=page.html opens a mock-up, with its card in the first conversation;
 ATELIER_PROBE_OVER=4 opens the search over it, 4 seconds before the picture.
+ACCOUNTS=Perso,Travail: Claude accounts added, signed in, with their own figures.
 USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """
@@ -36,7 +37,10 @@ if 'USAGE' in os.environ:
                 'fin_semaine':said(end+200000),'fin_semaine_unix':end//604800*604800+604800,'pourcentage_semaine':used/2,'tokens_semaine':{'total':total*3}}
     (top/'app/consommation.json').write_text(json.dumps({'tranches':[part('Claude',h,u,n,'Opus 5.6') for h,u,n in ((92,42,1510000),(86,18,640000),(68,61,2230000),(62,9,0),(44,27,980000),(38,48,1760000),(20,10,364000),(13,11,0),(6,33,1200000))]
         +[part('Antigravity Gemini',h,u,n,'gemini-3.8-flash') for h,u,n in ((60,22,1120000),(40,54,2750000),(16,35,1780000))]}))
-log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x')
+log = top/'cli.jsonl'; pathlib.Path(str(log)+'.agy').write_text('x'); pathlib.Path(str(log)+'.usage').write_text('x'); pathlib.Path(str(log)+'.signed-in').write_text('x')
+extra = [(f'claude-{i}', name, top/'app/accounts'/f'claude-{i}') for i, name in enumerate(filter(None, os.environ.get('ACCOUNTS','').split(',')))]
+for i, (_, _, home) in enumerate(extra): home.mkdir(parents=True); (home/'signed-in').write_text('x'); (home/'used').write_text(str(30+i*25))
+config = json.loads((top/'app/config.json').read_text()); config['accounts'] = [{'id':i,'name':n,'provider':'claude','home':str(h)} for i,n,h in extra]; (top/'app/config.json').write_text(json.dumps(config))
 N=time.time(); D=86400
 (top/'app/free_sessions.json').write_text(json.dumps([dict({'id':f'f{i}','name':f'Session libre {i}','account':'claude','provider':'claude','created':N,'terminal':None,'worked':6+i,'conversation':'x'},**({'finished':N} if i==4 else {})) for i in range(1,5)]))
 def T(i,title,days,fin=None,**k): return dict({'id':i,'project':'LaMenace','task':title,'title':title,'branch':'atelier/'+i,'base':'HEAD','base_branch':'main','folder':str(top/'none'/i),'created':N-days*D,'account':'claude','worked':1500.0},**({'finished':N-fin*D} if fin is not None else {}),**k)
