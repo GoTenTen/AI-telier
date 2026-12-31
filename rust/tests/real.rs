@@ -650,3 +650,42 @@ fn a_question_of_the_real_claude_is_read_and_answered() {
         let _ = fs::remove_file(folder.path().join(format!("{id}.jsonl"))); // only this test's own conversation
     }
 }
+
+/// The question about a new folder, as the real programs draw it, and what the chat reads of it.
+/// No message is sent. Claude Code has a settings folder of its own, thrown away.
+#[test]
+#[ignore = "the real Claude Code"]
+fn the_trust_question_of_a_new_folder_is_read() {
+    use atelier::terminal::{Size, Spec, Terminal};
+    let top = std::env::temp_dir().join(format!("atelier-trust-{}", random_id()));
+    let (home, folder) = (top.join("home"), top.join("new"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(home.join(".claude.json"), r#"{"hasCompletedOnboarding": true, "theme": "dark"}"#).unwrap();
+    let claude = std::env::var("ATELIER_REAL_CLAUDE").unwrap_or("claude".to_owned());
+    let env = [("CLAUDE_CONFIG_DIR".to_owned(), home.to_string_lossy().into_owned())].into_iter().collect();
+    let spec = Spec { title: "Trust".to_owned(), argv: vec![claude], folder, env, kind: "claude".to_owned(),
+                      task: None, model: String::new(), effort: String::new() };
+    atelier::system::forget_parent_session();
+    let terminal = Terminal::start(spec, Arc::new(|| {})).unwrap();
+    for columns in [120, 60] {
+        terminal.resize(Size { columns, lines: 40 }, (8, 16));
+        std::thread::sleep(Duration::from_secs(6));
+        let screen = terminal.screen_text();
+        let menu = atelier::chat::menu(&screen).unwrap_or_else(|| panic!("not read:\n{screen}"));
+        println!("[real] {columns}: {menu:?}");
+        assert!(menu.trust() && menu.options.len() == 2, "{screen}");
+    }
+    // Yes, in this thrown away folder: it goes on, past the question.
+    let atelier = Atelier::new(Paths::under(&top.join("atelier")), Options::default());
+    let menu = atelier::chat::menu(&terminal.screen_text()).unwrap();
+    let yes = menu.options.iter().position(|choice| choice.words.starts_with("Yes")).unwrap();
+    atelier.choose(&terminal, &menu, yes);
+    std::thread::sleep(Duration::from_secs(5));
+    let (screen, alive) = (terminal.screen_text(), terminal.alive());
+    terminal.close();
+    atelier.shutdown();
+    println!("[real] after:\n{}", screen.trim_end());
+    let _ = fs::remove_dir_all(&top);
+    assert!(alive && !screen.contains("Trust this folder?"), "{screen}");
+}

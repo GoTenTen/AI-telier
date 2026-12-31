@@ -1063,6 +1063,7 @@ fn tool_detail(ui: &mut egui::Ui, tools: &crate::chat::Tools) {
 pub(super) fn french_question(question: &str) -> String {
     match question {
         "Submit answers?" => "J'envoie ces réponses ?".to_owned(),
+        "Trust this folder?" => "Tu fais confiance à ce dossier ?".to_owned(),
         "Do you want to proceed?" => "Claude peut continuer ?".to_owned(),
         _ if question.starts_with("Do you want to make this edit to ") => format!("Claude peut modifier {} ?", question.trim_start_matches("Do you want to make this edit to ").trim_end_matches('?')),
         _ if question.starts_with("Do you want to create ") => format!("Claude peut créer {} ?", question.trim_start_matches("Do you want to create ").trim_end_matches('?')),

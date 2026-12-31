@@ -3396,6 +3396,42 @@ fn a_question_opens_over_the_conversation_without_moving_it() {
     }
 }
 
+/// A new folder: Claude Code asks to trust it, and the chat shows it with its buttons.
+#[test]
+fn the_trust_question_of_a_new_folder_is_answered_in_the_chat() {
+    let _guard = one_at_a_time();
+    for layout in ["roulette", "grid"] {
+        let world = World::new();
+        let atelier = &world.atelier;
+        atelier.change_setting("aesthetic", "on").unwrap();
+        atelier.change_setting("layout", layout).unwrap();
+        let mut window = world.window();
+        let terminal = a_session(atelier, &mut window);
+        atelier.send_text(&terminal, "show-trust");
+        wait_for(&mut window, "the question", |w| w.query_by_label("Tu fais confiance à ce dossier ?").is_some());
+        turned(&mut window);
+        assert_eq!(terminal.view()["asking"], true);
+        assert!(window.query_by_label_contains("C:\\Dev\\Jeu").is_some(), "which folder");
+        assert!(window.query_by_label("Oui, je fais confiance à ce dossier").is_some());
+        assert!(window.query_by_label("Annuler").is_none(), "Escape would close the session");
+        assert!(window.query_by_label("Répondre dans le terminal").is_none());
+
+        // What is written meanwhile waits in the line: sent now, it would answer for the player.
+        let field = window.get_by_label("Message à Claude");
+        field.focus();
+        field.type_text("Bonjour");
+        window.key_press(egui::Key::Enter);
+        frames(&mut window);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(window.get_by_label("Message à Claude").value().unwrap_or_default().trim(), "Bonjour", "{layout}");
+        assert!(terminal.screen_text().contains("Trust this folder?"), "{layout}: nothing was sent");
+
+        click(&mut window, "Non, fermer la session");
+        wait_for(&mut window, "answered", |w| w.query_by_label("Tu fais confiance à ce dossier ?").is_none());
+        atelier.shutdown();
+    }
+}
+
 /// A command the super agents keep asking shows a "!" that leads to allowing it for good.
 #[test]
 fn a_command_asked_often_shows_a_mark_to_allow_it_for_good() {

@@ -1040,3 +1040,15 @@ les 5 heures d'abord, la semaine une fois déplié.
 toutes les cinq minutes dans `~/.claude/projects`. Elle passe maintenant
 `--no-session-persistence`. **Ne pas le mettre à `ask_claude_with`** (titres, agent bloqué) :
 ces conversations ont de vrais tokens, que `quota.rs` compte.
+
+## La confiance d'un nouveau dossier, dans le chat (2026-12-31)
+
+Claude Code 2.1.358 la demande sans numéros (« Trust this folder? », curseur sur « No, exit ») :
+le mode esthétique ne la voyait pas.
+
+- `chat::menu_by_cursor` lit les menus sans numéros qui finissent par « enter to confirm ».
+  `choose` y déplace le curseur et n'appuie sur Entrée qu'une fois vu sur le bon choix.
+- Échap y ferme la session : pas de « Annuler » (`Menu::trust`), et un message écrit pendant la
+  question reste dans la ligne.
+- Contrôle avec le vrai Claude, sans rien dépenser : `cargo test --test real the_trust -- --ignored`
+  (`ATELIER_REAL_CLAUDE`). La question d'Antigravity garde « Répondre dans le terminal ».
