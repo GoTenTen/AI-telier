@@ -954,12 +954,13 @@ son allure (blocs encadrés, coins à 7 px, néon).
 
 - `ui/recent.rs`, sous « En cours » : « Projets récents » puis « Discussions récentes »,
   4 lignes au plus chacun (`SHOWN`, limite voulue par le joueur pour l'instant).
-- Un projet est classé par sa dernière discussion ; un clic ouvre sa page sans changer le
-  projet actif. Au-delà de 4, « Tout voir › » mène à « Mes projets ».
+- Un projet est classé par sa dernière discussion ; un clic ouvre sa page et le rend
+  actif (2026-12-31). Au-delà de 4, « Tout voir › » mène à « Mes projets ».
 - Les discussions sont celles en pause : les ouvertes et les sessions libres sont déjà listées
   dans « En cours », les terminées sont dans les archives.
-- Seulement celles du projet où est le joueur (demandé le 2026-12-28) : celui dont la page
-  est ouverte, sinon le projet actif (`App::project_here`).
+- Tout suit le projet nommé en haut de la barre (demandé le 2026-12-31) : tâches et agents
+  « En cours » (`App::of_project`), nombre en pause, discussions récentes. Les sessions
+  libres restent toujours là : elles travaillent sur tous les projets.
 
 ## Une question ouvre la ligne d'écriture (2026-12-28)
 

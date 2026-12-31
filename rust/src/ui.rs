@@ -1760,10 +1760,19 @@ impl App {
         slide(ui, id, open, |ui| self.session_settings(ui, &settings, &chosen));
     }
 
-    /// What runs, under the places of the bar.
+    /// The tasks or the agents of the project named at the top of the bar.
+    fn of_project(&self, key: &str) -> Vec<Value> {
+        let current = self.current_project();
+        self.state[key].as_array().into_iter().flatten().filter(|one| one["project"] == current.as_str()).cloned().collect()
+    }
+
+    /// What runs in the project at the top of the bar, under its places. The free
+    /// sessions work on every project: they stay whichever it is.
     fn running(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let running = ["tasks", "terminals", "agents", "free_sessions"].iter().any(|key| self.state[*key].as_array().is_some_and(|list| !list.is_empty()));
+        let running = ["tasks", "agents"].iter().any(|key| !self.of_project(key).is_empty())
+            || self.state["terminals"].as_array().is_some_and(|list| list.iter().any(|t| t["task"].is_null()))
+            || self.state["free_sessions"].as_array().is_some_and(|list| !list.is_empty());
         let requests = self.state["requests"].as_u64().unwrap_or(0);
         let often = self.state["often_asked"].as_u64().unwrap_or(0);
         if running || requests > 0 || often > 0 {
@@ -1839,7 +1848,7 @@ impl App {
         let terminals = self.state["terminals"].as_array().cloned().unwrap_or_default();
         let by_id = |id: &Value| terminals.iter().find(|t| t["id"] == *id);
         let mut empty = true;
-        let tasks = self.state["tasks"].as_array().cloned().unwrap_or_default();
+        let tasks = self.of_project("tasks");
         let paused = tasks.iter().filter(|t| t["running"] != true && !put_away(t)).count();
         for task in tasks.into_iter().filter(|t| t["running"] == true) {
             empty = false;
@@ -1871,7 +1880,7 @@ impl App {
                 self.free_session_menu(&row, free);
             }
         }
-        for agent in self.state["agents"].as_array().cloned().unwrap_or_default() {
+        for agent in self.of_project("agents") {
             empty = false;
             let status = agent["status"].as_str().unwrap_or("");
             let name = format!("{}{}", if agent["parent"].is_null() { "" } else { "↳ " }, agent["title"].as_str().unwrap_or(""));

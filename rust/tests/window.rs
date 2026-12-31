@@ -2807,7 +2807,7 @@ fn the_bar_leads_to_the_last_projects_and_discussions() {
 }
 
 #[test]
-fn the_recent_discussions_are_those_of_the_project_the_player_is_in() {
+fn the_recent_discussions_are_those_of_the_project_at_the_top_of_the_bar() {
     let _guard = one_at_a_time();
     let world = World::new();
     second_project(&world);
@@ -2823,12 +2823,40 @@ fn the_recent_discussions_are_those_of_the_project_the_player_is_in() {
     };
     assert!(only(&window, "Fix the jump", "Write the page"), "the active project's");
     click(&mut window, "Projet récent : Site");
-    wait_for(&mut window, "those of the page open", |w| only(w, "Write the page", "Fix the jump"));
+    wait_for(&mut window, "those of the project clicked", |w| only(w, "Write the page", "Fix the jump"));
+    assert!(window.query_by_label("Projet : Site").is_some(), "named at the top of the bar");
+    assert_eq!(world.atelier.active_project().as_deref(), Some("Site"));
     click(&mut window, "Projet récent : Demo");
     wait_for(&mut window, "back to the first's", |w| only(w, "Fix the jump", "Write the page"));
     world.atelier.change_setting("project", "Site").unwrap();
     click(&mut window, "Mes projets");
     wait_for(&mut window, "the new active project's", |w| only(w, "Write the page", "Fix the jump"));
+    world.atelier.shutdown();
+}
+
+#[test]
+fn the_bar_shows_only_what_runs_in_the_project_at_its_top() {
+    let _guard = one_at_a_time();
+    let world = World::new();
+    second_project(&world);
+    for (open, paused, project) in [("Fix the jump", "Old jump", "Demo"), ("Write the page", "Old page", "Site")] {
+        world.atelier.start_task(open, Some(project), Vec::new(), None).unwrap();
+        let task = world.atelier.start_task(paused, Some(project), Vec::new(), None).unwrap();
+        world.atelier.close_task(task["id"].as_str().unwrap()).unwrap();
+    }
+    world.atelier.open_free_session("claude").unwrap();
+    let mut window = world.window();
+    click(&mut window, "Connexions"); // a page that names no session
+    let only = |w: &Harness<'_, App>, shown: &str, hidden: &str| {
+        w.query_all_by_label(shown).next().is_some() && w.query_all_by_label(hidden).next().is_none()
+            && w.query_by_label("1 discussion en pause ›").is_some() && w.query_all_by_label("Session libre 1").next().is_some()
+    };
+    wait_for(&mut window, "the first project's", |w| only(w, "Fix the jump", "Write the page"));
+    click(&mut window, "Projet : Demo");
+    click(&mut window, "Site");
+    wait_for(&mut window, "the other's, chosen at the top", |w| only(w, "Write the page", "Fix the jump"));
+    click(&mut window, "Projet récent : Demo");
+    wait_for(&mut window, "the first's again, from the recent ones", |w| only(w, "Fix the jump", "Write the page"));
     world.atelier.shutdown();
 }
 
