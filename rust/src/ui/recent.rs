@@ -1,6 +1,6 @@
 //! The foot of the side bar's list: the last projects and the last discussions,
 //! a few of each, to go back to in one click. The discussions are those of the
-//! project the player is in.
+//! project named at the top of the bar.
 
 use std::cmp::Reverse;
 
@@ -66,15 +66,7 @@ fn line(ui: &mut egui::Ui, which: &str, said: String, name: &str, role: Mark, wh
 }
 
 impl App {
-    /// The project the player is in: the one whose page is open, or the active one.
-    fn project_here(&self) -> String {
-        match &self.project_open {
-            Some(name) if self.tab == Tab::Projects => name.clone(),
-            _ => self.current_project(),
-        }
-    }
-
-    /// The last projects, then the last discussions of the one the player is in.
+    /// The last projects, then the last discussions of the one at the top of the bar.
     pub(super) fn recent(&mut self, ui: &mut egui::Ui) {
         let list = |key: &str| self.state[key].as_array().cloned().unwrap_or_default();
         let tasks = list("tasks");
@@ -82,7 +74,7 @@ impl App {
         if !projects.is_empty() {
             block(ui, |ui| self.recent_projects(ui, &projects));
         }
-        let discussions = last_discussions(&tasks, &self.project_here());
+        let discussions = last_discussions(&tasks, &self.current_project());
         if !discussions.is_empty() {
             block(ui, |ui| {
                 heading(ui, "Discussions récentes");
@@ -120,6 +112,11 @@ impl App {
                 badge(painter, egui::Rect::from_center_size(at, vec2(18.0, 18.0)), name);
             });
             if row.clicked() {
+                // It becomes the one at the top of the bar: the bar lists its discussions.
+                if *name != self.current_project() {
+                    self.setting("project", name);
+                    self.project_read = Instant::now() - std::time::Duration::from_secs(60);
+                }
                 self.go(Tab::Projects, Some(name.clone()));
             }
         }
