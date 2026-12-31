@@ -2075,6 +2075,24 @@ impl Atelier {
     /// Takes one of a menu's choices, or ticks it. From the line of the free answer, where a
     /// number is only a letter, the cursor leaves it first.
     pub fn choose(&self, terminal: &Arc<Terminal>, menu: &Menu, at: usize) {
+        if menu.by_cursor {
+            let (terminal, menu) = (terminal.clone(), menu.clone());
+            std::thread::spawn(move || {
+                // Enter only once the cursor is seen on the choice: another one may be the opposite.
+                let mut now = menu.at;
+                while now != at {
+                    terminal.write(if now < at { b"\x1b[B".to_vec() } else { b"\x1b[A".to_vec() });
+                    now = if now < at { now + 1 } else { now - 1 };
+                    if !menu_gets(&terminal, |seen| seen.question == menu.question && seen.at == now) {
+                        return;
+                    }
+                }
+                if menu_gets(&terminal, |seen| seen.question == menu.question && seen.options == menu.options && seen.at == at) {
+                    terminal.write(b"\r".to_vec());
+                }
+            });
+            return;
+        }
         let key = (at + 1).to_string().into_bytes();
         if menu.free != Some(menu.at) {
             terminal.write(key);

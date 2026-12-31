@@ -59,7 +59,9 @@ fn ink() -> Color32 {
 
 /// What the empty line says under a question.
 pub(super) fn hint(menu: &Menu) -> &'static str {
-    if menu.free.is_some() { "Ou écris ta réponse…" } else { "Ou écris-lui autre chose…" }
+    if menu.trust() {
+        "Réponds d'abord à la question…"
+    } else if menu.free.is_some() { "Ou écris ta réponse…" } else { "Ou écris-lui autre chose…" }
 }
 
 /// Its usual answers, in French; the button's hint keeps its own words.
@@ -73,11 +75,20 @@ fn french_option(option: &str) -> String {
         "Oui, pour toutes les modifications de la session".to_owned()
     } else if lower.starts_with("no, and tell claude") || lower == "no" {
         "Non".to_owned()
+    } else if lower == "no, exit" {
+        "Non, fermer la session".to_owned()
+    } else if lower == "yes, i trust this folder" {
+        "Oui, je fais confiance à ce dossier".to_owned()
     } else if lower == "submit answers" {
         "Envoyer mes réponses".to_owned()
     } else {
         option.to_owned()
     }
+}
+
+/// What a question is about, in French when it is always the same words.
+fn french_about(line: &str) -> &str {
+    if line.starts_with("Files here can run code without asking") { "Ses fichiers peuvent lancer du code sans demander." } else { line }
 }
 
 /// One choice, the whole width: its number, its words, what they mean.
@@ -143,7 +154,10 @@ impl App {
         let question = french_question(&menu.question);
         let (mut chosen, mut cancel) = (None, false);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 24.0), Layout::right_to_left(Align::Center), |ui| {
-            cancel = tiny(ui, "Annuler").on_hover_text("Ne pas répondre (Échap dans son terminal)").clicked();
+            // Escape would close the session: its "no" says so.
+            if !menu.trust() {
+                cancel = tiny(ui, "Annuler").on_hover_text("Ne pas répondre (Échap dans son terminal)").clicked();
+            }
             if folds && tiny(ui, if folded { "Afficher" } else { "Réduire" }).on_hover_text(if folded { "Rouvrir la question" } else { "Ranger la question pour lire la discussion" }).clicked() {
                 asked.folded = (!folded).then(|| menu.question.clone());
             }
@@ -167,7 +181,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(question).size(15.0).color(ink())).wrap());
                 }
                 if !menu.about.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(menu.about.join("\n")).monospace().size(12.0).color(theme::TEXT())).wrap());
+                    ui.add(egui::Label::new(RichText::new(menu.about.iter().map(|line| french_about(line)).collect::<Vec<_>>().join("\n")).monospace().size(12.0).color(theme::TEXT())).wrap());
                 }
                 ui.add_space(4.0);
                 for (at, choice) in menu.options.iter().enumerate() {
@@ -255,7 +269,8 @@ impl App {
             return true;
         };
         let chat = self.chats.entry(terminal.id.clone()).or_default();
-        if chat.asked.answering() || self.after_menu.is_some() {
+        // Closing the question of trust would close the session: the words wait in the line.
+        if menu.trust() || chat.asked.answering() || self.after_menu.is_some() {
             return false;
         }
         if menu.free.is_some() && chat.pictures.is_empty() {

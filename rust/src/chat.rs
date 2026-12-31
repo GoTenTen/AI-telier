@@ -806,6 +806,8 @@ pub struct Menu {
     pub free: Option<usize>,
     /// Where the cursor is: one of the options, or past them on the line that goes on.
     pub at: usize,
+    /// Its choices have no number: the cursor goes to one, and Enter takes it.
+    pub by_cursor: bool,
 }
 
 impl Menu {
@@ -813,11 +815,62 @@ impl Menu {
     pub fn several(&self) -> bool {
         self.options.iter().any(|option| option.ticked.is_some())
     }
+
+    /// Whether it asks to trust the session's folder. Escape there closes the program.
+    pub fn trust(&self) -> bool {
+        self.by_cursor && self.question.to_lowercase().contains("trust")
+    }
+}
+
+/// A menu whose choices have no number, as Claude Code 2.1.358 asks to trust a new folder:
+/// under a rule, its question, what it is about, the choices together with the cursor on one,
+/// and last of all how to confirm.
+fn menu_by_cursor(screen: &str) -> Option<Menu> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let last = lines.iter().rposition(|line| !line.is_empty())?;
+    if !lines[last].to_lowercase().starts_with("enter to confirm") {
+        return None;
+    }
+    let bottom = lines[..last].iter().rposition(|line| !line.is_empty())?;
+    let top = lines[..bottom].iter().rposition(|line| line.is_empty())? + 1;
+    let chosen: Vec<usize> = (top..=bottom).filter(|&i| lines[i].starts_with('❯')).collect();
+    let words: Vec<&str> = lines[top..=bottom].iter().map(|line| line.trim_start_matches('❯').trim()).collect();
+    let numbered = |words: &&str| words.split_once(". ").is_some_and(|(number, _)| number.parse::<usize>().is_ok());
+    if chosen.len() != 1 || words.len() < 2 || words.iter().any(numbered) {
+        return None;
+    }
+    let rule = lines[..top].iter().rposition(|line| line.contains("───"))?;
+    // Each paragraph in one line; a rule at its left means a path cut anywhere.
+    let mut said: Vec<String> = Vec::new();
+    let mut goes_on = false;
+    for line in &lines[rule + 1..top] {
+        let cut = line.strip_prefix('│').map(str::trim);
+        match said.last_mut().filter(|_| goes_on) {
+            _ if line.is_empty() => {}
+            Some(paragraph) => {
+                if cut.is_none() {
+                    paragraph.push(' ');
+                }
+                paragraph.push_str(cut.unwrap_or(line));
+            }
+            None => said.push(cut.unwrap_or(line).to_owned()),
+        }
+        goes_on = !line.is_empty();
+    }
+    if said.is_empty() {
+        return None;
+    }
+    let question = said.remove(0);
+    let options = words.iter().map(|words| Choice { words: (*words).to_owned(), ..Choice::default() }).collect();
+    Some(Menu { question, about: said, options, at: chosen[0] - top, by_cursor: true, ..Menu::default() })
 }
 
 /// The menu at the bottom of a session's screen, if one waits for an answer:
-/// numbered lines from 1, the cursor (❯) on one of them.
+/// numbered lines from 1, the cursor (❯) on one of them, or choices without numbers.
 pub fn menu(screen: &str) -> Option<Menu> {
+    if let Some(menu) = menu_by_cursor(screen) {
+        return Some(menu);
+    }
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<String> = screen.lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || "│┃║|╭╮╰╯─━".contains(c)).to_owned()).collect();
     let option = |line: &str| -> Option<(usize, String, bool)> {
@@ -888,9 +941,9 @@ pub fn menu(screen: &str) -> Option<Menu> {
                 if options[0].words == "Submit answers" {
                     // All answered: what was, before it goes.
                     let answers = lines[top..=asked_at].iter().filter(|line| !line.is_empty()).map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-                    return Some(Menu { question: "Submit answers?".to_owned(), about: answers, headers, options, free, at: cursor });
+                    return Some(Menu { question: "Submit answers?".to_owned(), about: answers, headers, options, free, at: cursor, by_cursor: false });
                 }
-                return Some(Menu { question, about: Vec::new(), headers, options, free, at: cursor });
+                return Some(Menu { question, about: Vec::new(), headers, options, free, at: cursor, by_cursor: false });
             }
             // Up the box it is drawn in, to its top edge; never far. Outside a box, nothing.
             let mut about = Vec::new();
@@ -907,7 +960,7 @@ pub fn menu(screen: &str) -> Option<Menu> {
             if !boxed {
                 about.clear();
             }
-            return Some(Menu { question: lines[asked_at].clone(), about, headers: Vec::new(), options, free, at: cursor });
+            return Some(Menu { question: lines[asked_at].clone(), about, headers: Vec::new(), options, free, at: cursor, by_cursor: false });
         }
         last = bottom;
     }
@@ -1259,6 +1312,24 @@ mod tests {
         assert_eq!(menu("❯ 2. Vert\n  3. Bleu"), None, "not from 1");
         assert_eq!(menu(""), None);
         assert_eq!(menu("❯ 1. Seul"), None, "one option is no choice");
+    }
+
+    /// As Claude Code 2.1.358 asks it, wide and narrow.
+    #[test]
+    fn the_trust_question_of_a_new_folder_is_a_menu() {
+        let wide = "\n────────────────────\n Trust this folder?\n\n C:\\Dev\\Jeu\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n\n\n";
+        let found = menu(wide).unwrap();
+        assert_eq!(found.question, "Trust this folder?");
+        assert_eq!(found.about, ["C:\\Dev\\Jeu", "Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions"]);
+        assert_eq!(found.options.iter().map(|o| o.words.as_str()).collect::<Vec<_>>(), ["No, exit", "Yes, I trust this folder"]);
+        assert!(found.trust() && found.by_cursor && found.at == 0 && found.free.is_none() && !found.several());
+
+        let narrow = "────────\n Trust this folder?\n\n │ C:\\Dev\\Un tr\n │ ès long\n\n Files here can run\n code without asking.\n\n   No, exit\n ❯ Yes, I trust this folder\n\n enter to confirm · esc to cancel";
+        let found = menu(narrow).unwrap();
+        assert_eq!(found.about, ["C:\\Dev\\Un très long", "Files here can run code without asking."]);
+        assert_eq!(found.at, 1);
+
+        assert_eq!(menu(&format!("{wide}────────\n❯ \n────────")), None, "only quoted in the talk");
     }
 
     /// As Claude Code 2.1.358 draws its questions.

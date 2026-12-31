@@ -138,6 +138,10 @@ fn main() {
                     println!("atelier Tools: ask_chief");
                 } else if line.contains("show-question") {
                     ask();
+                } else if line.contains("show-trust") {
+                    // As Claude Code 2.1.358 asks it in a new folder.
+                    print!("\x1b[2J\x1b[H{}\n Trust this folder?\n\n C:\\Dev\\Jeu\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n", "─".repeat(50));
+                    let _ = std::io::stdout().flush();
                 } else {
                     repaint(&format!("received: {line}"), !line.contains("show-menu"));
                 }
