@@ -39,6 +39,7 @@ uniform float radius;
 uniform float unit;   // pixels in a point
 uniform vec4 tint;
 uniform float opacity;
+uniform float shadow;  // how much of its shadow it casts
 out vec4 colour;
 
 float outside(vec2 p) {
@@ -69,13 +70,13 @@ void main() {
     float cast = clamp(1.0 - outside(p + vec2(0.0, 5.0 * unit)) / (18.0 * unit), 0.0, 1.0);
     // Light glass casts a light shadow.
     float dark = mix(0.30, 0.10, dot(tint.rgb, vec3(0.2126, 0.7152, 0.0722)));
-    float shade = (1.0 - inside) * cast * cast * dark;
+    float shade = (1.0 - inside) * cast * cast * dark * shadow;
     colour = vec4(clamp(seen, 0.0, 1.0) * inside, inside + shade) * opacity;
 }";
 
 /// A place of glass, as a shape to put under what is on it. `tint` is mixed in, `amount` of it.
 pub fn shape(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32) -> Shape {
-    made(rect, radius, tint, amount, opacity, false)
+    made(rect, radius, tint, amount, opacity, false, true)
 }
 
 /// The window's background is drawn, and nothing else yet: one copy of it for all
@@ -88,7 +89,8 @@ pub fn ground(painter: &Painter, window: Rect) {
 }
 
 /// `card`: it may use the copy of the background, when no other glass is under it.
-fn made(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32, card: bool) -> Shape {
+/// `shadow`: it casts one around it.
+fn made(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32, card: bool, shadow: bool) -> Shape {
     if FAILED.load(Ordering::Relaxed) {
         return Shape::rect_filled(rect, radius, tint.gamma_multiply(opacity));
     }
@@ -103,7 +105,7 @@ fn made(rect: Rect, radius: f32, tint: Color32, amount: f32, opacity: f32, card:
             }
             if let Some(kit) = kit {
                 // The place may have been moved since: it is read here, not above.
-                kit.paint(painter, info.viewport, info.clip_rect, info.pixels_per_point, info.screen_size_px, radius, [r, g, b, amount], opacity, card);
+                kit.paint(painter, info.viewport, info.clip_rect, info.pixels_per_point, info.screen_size_px, radius, [r, g, b, amount], opacity, card, shadow);
             }
         });
     });
@@ -133,16 +135,17 @@ pub fn slab(painter: &Painter, rect: Rect, radius: f32, fill: Color32, stroke: S
     if !worn() {
         painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     } else if painter.clip_rect().intersects(rect) {
-        painter.add(made(rect, radius, fill, CARD, painter.opacity(), painter.layer_id().order == Order::Background));
+        painter.add(made(rect, radius, fill, CARD, painter.opacity(), painter.layer_id().order == Order::Background, true));
         painter.add(edge(rect, radius, stroke));
     }
 }
 
 /// The band at the top of a session: what scrolls goes on under it. Its lower side is
-/// straight, so the glass goes on past it, out of sight.
+/// straight, so the glass goes on past it, out of sight. It casts no shadow: cut at the
+/// band's place, it would only show as a dark square behind each round corner.
 pub fn band(painter: &Painter, place: Rect, radius: f32) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(place));
-    pane(&painter, place.with_max_y(place.bottom() + 24.0), radius, theme::PANEL(), BAND);
+    painter.add(made(place.with_max_y(place.bottom() + 24.0), radius, theme::PANEL(), BAND, painter.opacity(), false, false));
 }
 
 /// A frame whose fill is glass when the window wears it.
@@ -164,7 +167,7 @@ fn framed<R>(frame: Frame, ui: &mut Ui, (tint, amount): (Color32, f32), add: imp
     let rect = shown.response.rect - out;
     if ui.is_rect_visible(rect) {
         let card = ui.layer_id().order == Order::Background;
-        ui.painter().set(under, Shape::Vec(vec![made(rect, radius, tint, amount, ui.opacity(), card), edge(rect, radius, stroke)]));
+        ui.painter().set(under, Shape::Vec(vec![made(rect, radius, tint, amount, ui.opacity(), card, true), edge(rect, radius, stroke)]));
     }
     shown
 }
@@ -227,7 +230,7 @@ struct Kit {
     laid: Vec<Rect>,
 }
 
-const VALUES: [&str; 7] = ["under", "copied", "box", "radius", "unit", "tint", "opacity"];
+const VALUES: [&str; 8] = ["under", "copied", "box", "radius", "unit", "tint", "opacity", "shadow"];
 
 impl Kit {
     fn new(painter: &GlPainter) -> Result<Self, String> {
@@ -294,7 +297,7 @@ impl Kit {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, painter: &GlPainter, rect: Rect, clip: Rect, unit: f32, screen: [u32; 2], radius: f32, tint: [f32; 4], opacity: f32, card: bool) {
+    fn paint(&mut self, painter: &GlPainter, rect: Rect, clip: Rect, unit: f32, screen: [u32; 2], radius: f32, tint: [f32; 4], opacity: f32, card: bool, shadow: bool) {
         let gl = painter.gl();
         let tall = screen[1] as f32;
         let Some([x, y, w, h]) = pixels(rect.expand(AROUND), unit, screen) else { return };
@@ -318,7 +321,7 @@ impl Kit {
             gl.viewport(0, 0, screen[0] as i32, screen[1] as i32);
             gl.scissor(cx, cy, cw, ch);
             gl.use_program(Some(self.program));
-            let [under, place, shape, round, points, colour, seen] = std::array::from_fn(|at| self.places[at].as_ref());
+            let [under, place, shape, round, points, colour, seen, casts] = std::array::from_fn(|at| self.places[at].as_ref());
             let (half, middle) = (rect.size() * unit / 2.0, rect.center() * unit);
             gl.uniform_1_i32(under, 0);
             gl.uniform_4_f32(place, copied[0] as f32, copied[1] as f32, copied[2] as f32, copied[3] as f32);
@@ -327,6 +330,7 @@ impl Kit {
             gl.uniform_1_f32(points, unit);
             gl.uniform_4_f32(colour, tint[0], tint[1], tint[2], tint[3]);
             gl.uniform_1_f32(seen, opacity);
+            gl.uniform_1_f32(casts, if shadow { 1.0 } else { 0.0 });
             gl.bind_vertex_array(Some(self.corners));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);
