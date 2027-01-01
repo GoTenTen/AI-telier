@@ -4231,7 +4231,7 @@ fn the_team_shows_who_leads_whom() {
     assert!(window.query_by_label_contains("Chef d'orchestre : ").is_some(), "alone for now");
     let mission = atelier.start_mission("Go", Some("Demo"), None).unwrap();
     let sub = atelier.start_subagent_of(mission["id"].as_str().unwrap(), "Doors").unwrap();
-    atelier.start_subagent("Sounds", Some("Demo"), None).unwrap();
+    let sounds_agent = atelier.start_subagent("Sounds", Some("Demo"), None).unwrap();
     let apart = atelier.open_free_session("claude").unwrap();
     wait_for(&mut window, "its agents", |w| ["Super agent : Go", "Sub agent : Doors", "Sub agent : Sounds"].iter().all(|name| w.query_by_label(name).is_some()));
     wait_for(&mut window, "the session apart", |w| w.query_by_label_contains("À part : ").is_some());
@@ -4259,6 +4259,18 @@ fn the_team_shows_who_leads_whom() {
     turned(&mut window);
     turned(&mut window);
     assert!(window.query_by_label("Sub agent : Doors").is_some() && window.query_by_label("Sub agent : Lights").is_none());
+
+    // Two agents that finished, one already looked at: both still say so.
+    let now = atelier::system::now();
+    for (started, seen) in [(&sub, now), (&sounds_agent, now - 60.0)] {
+        let terminal = atelier.terminals().into_iter().find(|t| t.id == started["terminal"].as_str().unwrap()).unwrap();
+        *terminal.activity.lock().unwrap() = atelier::terminal::Activity { last_output: now - 10.0, seen, burst: Some(now - 50.0), worked: 40.0, ..Default::default() };
+        assert_eq!(terminal.view()["waiting"], seen < now, "only the one not looked at waits for the player");
+    }
+    for name in ["Doors", "Sounds"] {
+        window.get_by_label(&format!("Sub agent : {name}")).hover();
+        wait_for(&mut window, "it has finished", |w| w.query_by_label_contains(&format!("{name}\nA fini")).is_some());
+    }
 
     // What is typed there goes to no session unseen.
     window.input_mut().events.push(egui::Event::Text("nowhere".to_owned()));

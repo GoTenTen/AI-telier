@@ -264,6 +264,13 @@ pub(super) fn asks_in_words(terminal: &Terminal, working: bool, led: bool) -> bo
     (words.question && !working && !(words.for_chief && led)) || crate::chat::menu(&terminal.screen_text()).is_some()
 }
 
+/// Whether an agent's task is over, seen by the player or not: it worked, it is quiet,
+/// and it has no step left when it gave a list of them.
+fn task_over(view: &Value, worked: i64) -> bool {
+    view["alive"] == true && view["working"] != true && view["asking"] != true && worked as f64 >= crate::terminal::WORKED
+        && crate::steps::Steps::read(&view["spent"]["steps"]).is_none_or(|steps| steps.finished())
+}
+
 /// The colour of a wait, to be read: darker on the light theme.
 pub(super) fn wait_ink() -> Color32 {
     Sign::Asks.ink()
@@ -355,6 +362,12 @@ impl App {
             // The edge and the tie say the same, in a probe's picture too.
             member.face.asking |= member.face.life == Life::Asking;
             member.finished |= matches!(member.face.life, Life::Done(_));
+            // Looked at, an agent whose task is over still shows it, until it works again.
+            if let Some(view) = terminal(&member.face.pane).map(|t| t.view())
+                && [SUPER, SUB].contains(&member.role) && !member.face.asking && member.face.life != Life::Working && task_over(&view, member.worked) {
+                member.finished = true;
+                member.doing = "A fini".to_owned();
+            }
             let own = parent.and_then(|parent| owners.iter().position(|owner| owner.as_ref() == Some(&parent)));
             let led = [SUPER, SUB, LOCAL].contains(&member.role);
             member.leader = own.or(at_chief).filter(|leader| led && *leader != at);
@@ -793,6 +806,8 @@ fn headcount(agents: usize, waiting: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -837,6 +852,17 @@ mod tests {
     }
 
     /// A team is seen whole, whatever its size, and as large as the window allows.
+    #[test]
+    fn a_task_over_stays_so_once_seen() {
+        let view = |working: bool, done: usize| json!({"alive": true, "working": working, "waiting": false, "asking": false, "spent": {"steps": {"done": done, "total": 5, "title": ""}}});
+        assert!(task_over(&view(false, 5), 155), "seen, and still over");
+        assert!(!task_over(&view(true, 5), 155), "at work again");
+        assert!(!task_over(&view(false, 3), 155), "stopped on the way");
+        let plain = json!({"alive": true, "working": false, "asking": false});
+        assert!(task_over(&plain, 155) && !task_over(&plain, 0), "without a list: once it has worked");
+        assert!(!task_over(&json!({"alive": false}), 155), "closed");
+    }
+
     #[test]
     fn a_team_is_shown_whole() {
         let large: Vec<Option<usize>> = [vec![None], vec![Some(0); 13], vec![Some(3); 4]].concat();
