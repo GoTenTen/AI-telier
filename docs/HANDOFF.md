@@ -556,6 +556,11 @@ Paramètres.
   jour, afficher plutôt un message qui propose de passer à une nouvelle
   conversation. Une session Claude Code coûte déjà environ 100 Mo hors de
   l'app : le gros de la mémoire est là, pas dans l'Ai-telier.
+- Blender dans la vue Équipe, comme une carte d'agent (demandé par le joueur
+  le 2027-01-01, pour plus tard : ne pas commencer sans son feu vert). À la
+  place de la simple pastille « Blender » en bas de la vue, un petit aperçu
+  de sa fenêtre, réduit, pour suivre de loin ce qui s'y passe. Piste : l'image
+  que le panneau Blender affiche déjà, en plus petit.
 
 ## Résultats des agents, barre d'écriture et effets (2026-12-19)
 
