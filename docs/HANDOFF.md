@@ -620,7 +620,7 @@ Paramètres.
 - L'animation (`Switch`) : l'ancienne rentre dans la barre, la fiche du chef vient, puis
   chaque lien pousse et fait apparaître son agent. Rien sans le fond animé. Sonde :
   `ATELIER_PROBE_SWITCH=0,0.5` (place dans la barre, moment en secondes).
-- Un terminal ou Blender est aussi dans la barre ; un clic l'ouvre.
+- Un terminal est aussi dans la barre ; un clic l'ouvre.
 - Le voile derrière une fiche va jusqu'en haut de la fenêtre.
 
 ## Lire et répondre depuis l'équipe (2026-12-20)
@@ -1052,3 +1052,16 @@ le mode esthétique ne la voyait pas.
   question reste dans la ligne.
 - Contrôle avec le vrai Claude, sans rien dépenser : `cargo test --test real the_trust -- --ignored`
   (`ATELIER_REAL_CLAUDE`). La question d'Antigravity garde « Répondre dans le terminal ».
+
+## Blender dans l'équipe (2027-01-02)
+
+- Quand Blender est ouvert dans l'Ai-telier, il a sa carte dans l'équipe montrée, sous
+  le chef, avec la scène en petit (`paint_scene` dans `src/ui/team.rs`). Il est le même
+  pour toutes les sessions : il suit l'équipe qu'on regarde, et n'est pas compté dans
+  les agents. Sans aucune équipe, il reste dans la barre du bas.
+- C'est l'image du panneau Blender, demandée à la taille de la carte (`ask_scene`), du
+  côté où le joueur a tourné la scène. « En construction » et la lumière bleue : la
+  scène a changé il y a moins de 4 s (`BUILDING`). Un clic ouvre le panneau.
+- Blender ouvert dans sa propre fenêtre : la carte le dit, sans image.
+- Sonde, avec le vrai Blender : `BLENDER=<blender.exe> ATELIER_PROBE_OPEN=blender-view
+  ATELIER_PROBE_TEAM=1 python tools/probe.py sortie.png`.

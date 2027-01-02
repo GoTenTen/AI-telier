@@ -120,6 +120,11 @@ const CHIEF: &str = "Chef d'orchestre";
 const SUPER: &str = "Super agent";
 const SUB: &str = "Sub agent";
 const LOCAL: &str = "Agent local";
+/// Blender, in the team shown as if it were one of its agents.
+const SCENE: &str = "Scène 3D";
+/// Where its picture starts in its card, and the room around it.
+const SCENE_TOP: f32 = 31.0;
+const SCENE_EDGE: f32 = 6.0;
 
 /// One session or local agent, as the view shows it.
 pub(super) struct Member {
@@ -148,6 +153,7 @@ impl Member {
             SUPER => "peut lancer des sub agents. Il demande au chef avant une commande non autorisée.",
             SUB => "ne lance ni super agent ni sub agent. Il te demande à toi avant une commande non autorisée.",
             LOCAL => "gratuit, sur ta carte graphique. Il ne lance personne.",
+            SCENE => "ce que les sessions construisent dans Blender, la même pour toutes. Clique pour la voir en grand.",
             _ => "",
         }
     }
@@ -394,7 +400,7 @@ impl App {
                 .is_some_and(|task| !self.state["tasks"].as_array().is_some_and(|all| all.iter().any(|t| t["id"] == task))),
             _ => false,
         };
-        let (mut teams, tools): (Vec<Team>, Vec<Team>) = teams(&leaders).into_iter().filter(|team| !unknown(team))
+        let (mut teams, mut tools): (Vec<Team>, Vec<Team>) = teams(&leaders).into_iter().filter(|team| !unknown(team))
             .partition(|team| !members[team.members[0]].role.is_empty() || ["claude", "antigravity"].contains(&members[team.members[0]].face.kind.as_str()));
         // Each team has its own chief, for what it works on.
         for team in &teams {
@@ -406,6 +412,15 @@ impl App {
         let top = |team: &Team| members[team.members[0]].face.pane.clone();
         self.order_teams(teams.iter().map(top).collect());
         teams.sort_by_key(|team| self.teams.order.iter().position(|pane| *pane == top(team)));
+        // Blender is everyone's: in the team shown, whichever it is, to follow it from afar.
+        if let Some(team) = teams.first_mut()
+            && let Some(at) = tools.iter().position(|tool| members[tool.members[0]].face.pane == Pane::Blender) {
+            let blender = tools.remove(at).members[0];
+            self.follow_scene(ui.ctx(), &mut members[blender]);
+            team.members.push(blender);
+            team.leaders.push(Some(0));
+        }
+        let top = |team: &Team| members[team.members[0]].face.pane.clone();
 
         let whole = ui.available_rect_before_wrap();
         let mut opened = None;
@@ -430,6 +445,9 @@ impl App {
         let elapsed = self.switched_for(ui.ctx());
         if let Some(team) = teams.first() {
             let (cards, scale) = fit(&team.leaders, area);
+            if let Some(at) = team.members.iter().position(|at| members[*at].role == SCENE) {
+                self.ask_scene(ui.ctx(), scene_place(cards[at]).size());
+            }
             let first = &members[team.members[0]];
             let name = line(ui.painter(), &first.face.name, theme::bold(15.0), theme::TEXT(), whole.width() * 0.5);
             ui.painter().galley(whole.min + vec2(12.0, 10.0), name, theme::TEXT());
@@ -519,6 +537,62 @@ impl App {
         if self.reveal.is_some() {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Blender as one of the team: what it does now, and its last picture.
+    fn follow_scene(&mut self, ctx: &egui::Context, member: &mut Member) {
+        self.blender_view.run(&self.atelier, ctx);
+        self.blender_view.take_picture(ctx);
+        let shared = self.blender_view.shared.lock().unwrap();
+        let (doing, colour) = match shared.status.as_str() {
+            "ready" if !shared.problem.is_empty() => ("Ne montre pas la scène", BAD),
+            "ready" if shared.building => ("En construction", RUN),
+            "ready" => ("Scène ouverte", OK),
+            "window" => ("Ouvert dans sa fenêtre", OK),
+            "opening" => ("Ouverture de sa fenêtre…", WAIT),
+            "missing" => ("Pas installé", OFF),
+            "closed" => ("Fermé", OFF),
+            _ => ("Démarrage…", WAIT),
+        };
+        member.role = SCENE;
+        member.doing = doing.to_owned();
+        member.face.colour = colour;
+        member.face.life = if shared.status == "ready" && shared.building { Life::Working } else { Life::Calm };
+    }
+
+    /// Asks for pictures of the scene as large as they are shown in its card.
+    fn ask_scene(&self, ctx: &egui::Context, size: egui::Vec2) {
+        let pixels = |points: f32| ((points * ctx.pixels_per_point() / 16.0).ceil().max(0.0) as u32 * 16).clamp(64, 1600);
+        self.blender_view.shared.lock().unwrap().size = [pixels(size.x), pixels(size.y)];
+    }
+
+    /// Blender's card: its name, and the scene in small in all the rest.
+    fn paint_scene(&self, painter: &egui::Painter, member: &Member, card: Rect) {
+        let scale = card.width() / CARD.x;
+        let sized = |size: f32| (size * scale * 4.0).round().max(4.0) / 4.0;
+        let middle = card.top() + 17.0 * scale;
+        logo(painter, pos2(card.left() + 20.0 * scale, middle), 17.0 * scale, &member.face.kind);
+        let name = line(painter, &member.face.name, theme::bold(sized(13.0)), theme::TEXT(), 80.0 * scale);
+        let after = card.left() + 33.0 * scale + name.size().x;
+        painter.galley(pos2(card.left() + 33.0 * scale, middle - name.size().y / 2.0), name, theme::TEXT());
+        let dot = card.right() - 15.0 * scale;
+        painter.circle_filled(pos2(dot, middle), 3.6 * scale, member.face.colour);
+        let place = scene_place(card);
+        let round = theme::round(7.0) * scale;
+        painter.rect_filled(place, round, theme::DEEP());
+        let ready = self.blender_view.shared.lock().unwrap().status == "ready";
+        let Some((_, texture)) = self.blender_view.texture.as_ref().filter(|_| ready) else {
+            let words = line(painter, &member.doing, FontId::proportional(sized(11.5)), theme::WEAK(), place.width() - 12.0 * scale);
+            painter.galley(place.center() - words.size() / 2.0, words, theme::WEAK());
+            return;
+        };
+        let doing = line(painter, &member.doing, FontId::proportional(sized(11.0)), theme::WEAK(), dot - 18.0 * scale - after);
+        painter.galley(pos2(dot - 9.0 * scale - doing.size().x, middle - doing.size().y / 2.0), doing, theme::WEAK());
+        // Whole, whatever its shape: the panel's last one until its own comes.
+        let size = texture.size_vec2();
+        let size = size * (place.width() / size.x).min(place.height() / size.y);
+        painter.add(egui::epaint::RectShape::filled(Rect::from_center_size(place.center(), size), round, Color32::WHITE)
+            .with_texture(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
     }
 
     /// Keeps each team at its place: the first time the chief's is shown, and a new one goes last.
@@ -648,7 +722,7 @@ impl App {
 
     /// What the whole team spent and who waits, at the top right.
     fn total(&self, ui: &egui::Ui, team: &Team, members: &[Member], area: Rect) {
-        let agents = team.members.len() - 1;
+        let agents = team.members.iter().skip(1).filter(|at| members[**at].role != SCENE).count();
         if area.width() < 3.2 * CARD.x || agents == 0 {
             return;
         }
@@ -746,6 +820,10 @@ impl App {
         let round = theme::round(11.0) * scale;
         painter.rect(card, round, if hovered { theme::HOVER() } else { theme::CARD() }, Stroke::new(1.2, edge), egui::StrokeKind::Inside);
         living_state(painter, card, round, face.life, self.drift(ctx));
+        if member.role == SCENE {
+            self.paint_scene(painter, member, card);
+            return;
+        }
         // From the card's corner, at its usual size.
         let at = |x: f32, y: f32| card.min + vec2(x, y) * scale;
         let (left, right) = (13.0, CARD.x - 13.0);
@@ -784,6 +862,12 @@ impl App {
             painter.text(pos2(gone.left() - 5.0 * scale, gone.center().y), egui::Align2::RIGHT_CENTER, format!("+{added}"), small(), OK);
         }
     }
+}
+
+/// Where the scene's picture goes in Blender's card.
+fn scene_place(card: Rect) -> Rect {
+    let scale = card.width() / CARD.x;
+    Rect::from_min_max(card.min + vec2(SCENE_EDGE, SCENE_TOP) * scale, card.max - vec2(SCENE_EDGE, SCENE_EDGE) * scale)
 }
 
 /// The same painter, what it draws more or less seen.
