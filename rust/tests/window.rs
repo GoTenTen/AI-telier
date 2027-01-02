@@ -4294,6 +4294,52 @@ fn the_team_shows_who_leads_whom() {
     atelier.shutdown();
 }
 
+/// Blender has its card in the team shown, like an agent, and says when its scene is being built.
+#[test]
+fn blender_is_in_the_team_that_is_shown() {
+    let _guard = one_at_a_time();
+    let world = World::blender();
+    let atelier = &world.atelier;
+    for (key, value) in [("layout", "roulette"), ("aesthetic", "on"), ("super_account", "claude")] {
+        atelier.change_setting(key, value).unwrap();
+    }
+    let mut window = world.window();
+    atelier.show_blender().unwrap();
+    wait_for(&mut window, "the choice of views", |w| w.query_by_label("Affichage : Équipe").is_some());
+    click(&mut window, "Affichage : Équipe");
+    wait_for(&mut window, "no team yet: in the bar", |w| w.query_by_label("À part : Blender").is_some());
+
+    atelier.open_free_session("claude").unwrap();
+    atelier.open_free_session("claude").unwrap();
+    let card = "Scène 3D : Blender";
+    wait_for(&mut window, "its card", |w| w.query_by_label(card).is_some() && w.query_by_label_contains("Chef d'orchestre : ").is_some());
+    assert!(window.query_by_label("À part : Blender").is_none(), "no longer in the bar");
+    let chief = window.get_by_label_contains("Chef d'orchestre : ").rect();
+    let place = window.get_by_label(card).rect();
+    assert!(chief.bottom() < place.top() && (chief.center().x - place.center().x).abs() < 1.0, "{chief:?} {place:?}");
+
+    // What it does, as its scene changes, then once it is left alone.
+    window.get_by_label(card).hover();
+    wait_for(&mut window, "its scene", |w| w.query_by_label_contains("Blender\nScène ouverte").is_some());
+    atelier::blender::command(atelier.blender_port, "execute_code", json!({"code": "make()"}), Duration::from_secs(5)).unwrap();
+    wait_for(&mut window, "being built", |w| w.query_by_label_contains("Blender\nEn construction").is_some());
+    wait_for(&mut window, "left alone", |w| w.query_by_label_contains("Blender\nScène ouverte").is_some());
+
+    // Another team is shown: Blender follows.
+    click(&mut window, "À part : Session libre 2");
+    turned(&mut window);
+    turned(&mut window);
+    assert!(window.query_by_label("Chef d'orchestre : Session libre 2").is_some() && window.query_by_label(card).is_some());
+
+    // A click shows it in large.
+    click(&mut window, card);
+    turned(&mut window);
+    wait_for(&mut window, "the panel", |w| blender_picture(w).is_some());
+    assert!(window.query_by_label(card).is_none());
+    atelier.hide_blender();
+    atelier.shutdown();
+}
+
 /// A question shows on its card; the card comes forward with the end of the message and a line to answer.
 #[test]
 fn a_question_is_read_and_answered_from_the_team() {

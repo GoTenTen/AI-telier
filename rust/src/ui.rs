@@ -134,7 +134,12 @@ struct BlenderShared {
     /// "starting", "ready", "opening" (Blender's window), "window", "closed" or "missing".
     status: String,
     problem: String,
+    /// The scene changed a moment ago: a session builds in it.
+    building: bool,
 }
+
+/// How long after a change of its scene Blender is said to be at work.
+const BUILDING: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The Blender panel's side of the window: the worker that asks Blender for
 /// pictures, and the last one, ready to draw.
@@ -155,11 +160,16 @@ impl BlenderView {
         std::thread::spawn(move || {
             let port = atelier.blender_port;
             let mut drawn = None;
+            // The scene's count of changes, and when it last moved.
+            let (mut counted, mut moved) = (None, None::<Instant>);
             while atelier.blender_pane() {
                 let mut busy = false;
                 let status = if atelier.hidden_blender_alive() {
                     match crate::blender::changes(port) {
                         Ok(changes) => {
+                            if counted.replace(changes).is_some_and(|before| before != changes) {
+                                moved = Some(Instant::now());
+                            }
                             let (eye, size) = { let s = shared.lock().unwrap(); (s.eye, s.size) };
                             let wanted = Some((changes, eye, size));
                             if size[0] > 0 && drawn != wanted {
@@ -181,7 +191,7 @@ impl BlenderView {
                         Err(_) => "starting",
                     }
                 } else {
-                    drawn = None;
+                    (drawn, counted, moved) = (None, None, None);
                     if crate::blender::answers(port) {
                         "window"
                     } else if atelier.window_blender_alive() == Some(true) {
@@ -194,8 +204,10 @@ impl BlenderView {
                 };
                 let changed = {
                     let mut s = shared.lock().unwrap();
-                    let changed = s.status != status;
+                    let building = moved.is_some_and(|at| at.elapsed() < BUILDING);
+                    let changed = s.status != status || s.building != building;
                     s.status = status.to_owned();
+                    s.building = building;
                     changed
                 };
                 if changed || busy {
@@ -205,6 +217,18 @@ impl BlenderView {
             }
             running.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// Takes the worker's new picture, if there is one, to be drawn.
+    fn take_picture(&mut self, ctx: &egui::Context) {
+        let Some((serial, image)) = self.shared.lock().unwrap().picture.take() else { return };
+        match &mut self.texture {
+            Some((at, texture)) => {
+                texture.set(image, egui::TextureOptions::LINEAR);
+                *at = serial;
+            }
+            None => self.texture = Some((serial, ctx.load_texture("blender-view", image, egui::TextureOptions::LINEAR))),
+        }
     }
 }
 
@@ -2500,19 +2524,11 @@ impl App {
     /// The Blender panel: the scene, from the side the player turned it to.
     fn blender_panel(&mut self, ui: &mut egui::Ui) {
         self.blender_view.run(&self.atelier, ui.ctx());
-        let (status, problem, eye, fresh) = {
-            let mut s = self.blender_view.shared.lock().unwrap();
-            (s.status.clone(), s.problem.clone(), s.eye, s.picture.take())
+        self.blender_view.take_picture(ui.ctx());
+        let (status, problem, eye) = {
+            let s = self.blender_view.shared.lock().unwrap();
+            (s.status.clone(), s.problem.clone(), s.eye)
         };
-        if let Some((serial, image)) = fresh {
-            match &mut self.blender_view.texture {
-                Some((at, texture)) => {
-                    texture.set(image, egui::TextureOptions::LINEAR);
-                    *at = serial;
-                }
-                None => self.blender_view.texture = Some((serial, ui.ctx().load_texture("blender-view", image, egui::TextureOptions::LINEAR))),
-            }
-        }
         let ready = status == "ready";
         let (said, colour) = match status.as_str() {
             "ready" if !problem.is_empty() => ("Blender ne montre pas la scène", BAD),
