@@ -352,8 +352,7 @@ principale » : huit familles (`theme::ACCENTS`), gardées dans
 **Les onglets d'un projet** (`93895da`). Sur la page d'un projet : Tests &
 diagnostics, Commits (le journal de git, lisible, jour par jour), Docs (les
 `.md` du projet, rendus), Métriques. Pour un jeu en plus : Carte du code
-(les scripts Luau et leurs `require`, placés par une disposition à ressorts,
-à glisser et zoomer), Miniatures, Animations et Écrans (`art/miniatures`,
+(les scripts Luau et leurs `require`, en ville, voir plus bas), Miniatures, Animations et Écrans (`art/miniatures`,
 `art/animations`, `art/ecrans` ; les consignes des agents disent où les
 ranger). Tout est lu en arrière-plan (`insights.rs`, `ui/insight.rs`).
 
@@ -392,21 +391,24 @@ joueur validait chaque jour des dizaines de commandes.
   son agent s'est arrêté avec l'app, elle ne peut plus être lancée, et une
   même commande redemandée est une nouvelle question. Sonde :
   `ATELIER_PROBE_OPEN=requests`.
-- Carte du code en 3D : `insights::layout` place les points dans l'espace
-  (x, y, z dans -1..1). On la tourne en glissant dans le vide (`turned`,
-  `unturned`, perspective `nearness`), on se déplace au clic droit glissé.
-  Un point glissé est porté ; avec Maj, tout son dossier ; avec Ctrl, toute
-  sa couleur. Ces déplacements ne sont pas gardés (`MapView::moved`,
-  « Remettre les points »). Les points brillent : halos additifs en thème
-  sombre, plus pâles au loin. Rien ne bouge seul, donc rien n'est redessiné
-  sans geste. Sonde : `ATELIER_PROBE_TURN="0.9,0.35"` (et un zoom en
-  troisième nombre).
-- Un symbole par type de script, dessiné en traits (`script_symbol`) :
-  serveur (deux baies), client (écran), module (hexagone), test (fiole).
-  Sur la seconde ligne de la légende, sur la fiche, et dans le point quand
-  il est assez grand. Forme des points : module rond, serveur carré, client
-  losange, test triangle. Un module nommé `…Tests`, `…Test` ou `…Spec` est
-  un test (LaMenace : 64).
+- Carte du code en ville (`ui/city.rs`) : un immeuble par script qui n'est pas
+  un test. Haut : script long ; large : très utilisé ; lampe verte : il a ses
+  tests ; tour ronde : StarterPlayer. `insights::layout` rapproche les scripts
+  liés et ceux d'un même sujet (`subject`, le premier mot du nom), puis
+  `Plan::new` donne à chacun le pâté de maisons libre le plus proche. Nuit en
+  thème sombre, jour en thème clair. Tout est un seul `Mesh` sur une petite
+  image (`atlas`). La ville vit seule (60 images par seconde) sauf fond animé
+  coupé ou finition Performance : là, rien n'est redessiné sans geste.
+  Sondes : `CODE=C:/Dev/LaMenace`, `ATELIER_PROBE_TURN="1.2,0.5,2.6"`,
+  `ATELIER_PROBE_MAP_SEARCH`, `ATELIER_PROBE_MAP_CHOSEN=Arena`.
+- Easter egg : « tue-les » puis Entrée dans la recherche de la carte ouvre
+  `ui/sieste.html` (embarquée dans l'exe, `__DATA__` remplacé par les scripts
+  du projet, écrite dans `data/sieste/`) dans le panneau des maquettes, en
+  grand ; la fermer ramène à la carte. Gore de dessin animé, avec un écran
+  « interdit aux moins de 18 ans » avant.
+- `script_symbol` dessine le type d'un script sur sa fiche. Un module nommé
+  `…Tests`, `…Test` ou `…Spec` est un test (LaMenace : 106). Un `init` à la
+  racine d'un dossier Rojo porte le nom de ce dossier.
 - Plus de `--add-dir` pour les sessions Claude (2026-11-20) : Claude Code
   demandait à chaque démarrage de faire confiance au dossier des images.
   Les images jointes à une tâche sont copiées dans sa copie

@@ -3178,10 +3178,10 @@ fn drag_holding(window: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2,
     frames(window);
 }
 
-/// The points of the map can be carried by hand, one or a whole folder, and put
-/// back; the map turns round under the pointer and comes back with Recentrer.
+/// The map of the code is a city: a building is found by its name or clicked, its card
+/// leads to the others, and the words that few know open a page of their own.
 #[test]
-fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
+fn the_map_is_a_city_whose_buildings_open_their_card() {
     let _guard = one_at_a_time();
     let world = World::roblox();
     fs::write(world.repo.join("default.project.json"), r#"{"name": "Demo", "tree": {"$className": "DataModel",
@@ -3189,9 +3189,8 @@ fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
     fs::create_dir_all(world.repo.join("src/shared")).unwrap();
     fs::create_dir_all(world.repo.join("src/server")).unwrap();
     fs::write(world.repo.join("src/shared/Arena.luau"), "return {}\n").unwrap();
-    fs::write(world.repo.join("src/shared/Combat.luau"), "local Arena = require(script.Parent.Arena)\nreturn {}\n").unwrap();
-    fs::write(world.repo.join("src/server/Main.server.luau"), "local Arena = require(ReplicatedStorage.Shared.Arena)\nlocal Combat = require(ReplicatedStorage.Shared.Combat)\n").unwrap();
-    let map = atelier::insights::code_map(&world.repo).unwrap();
+    fs::write(world.repo.join("src/shared/ArenaTests.luau"), "local Arena = require(script.Parent.Arena)\n").unwrap();
+    fs::write(world.repo.join("src/server/Main.server.luau"), "local Arena = require(ReplicatedStorage.Shared.Arena)\n").unwrap();
 
     let mut window = world.window();
     frames(&mut window);
@@ -3201,62 +3200,48 @@ fn the_map_s_points_are_carried_by_hand_and_the_map_turns() {
     click(&mut window, "Carte du code");
     wait_for(&mut window, "the map", |w| w.query_by_label("Carte du code : 3 scripts").is_some());
     let rect = window.get_by_label("Carte du code : 3 scripts").rect();
-    // The legend names each kind there is by its symbol, and only those.
-    assert!(window.query_by_label("Symbole : Serveur").is_some() && window.query_by_label("Serveur · 1").is_some());
-    assert!(window.query_by_label("Symbole : Module").is_some() && window.query_by_label("Module · 2").is_some());
-    assert!(window.query_by_label("Symbole : Client").is_none() && window.query_by_label("Symbole : Test").is_none());
-    // Where each script is drawn, unturned: as the map lays it out, nearer ones bigger.
-    let spot = |name: &str| {
-        let node = map["nodes"].as_array().unwrap().iter().find(|n| n["name"] == name).unwrap();
-        let [x, y, z] = ["x", "y", "z"].map(|side| node[side].as_f64().unwrap() as f32);
-        let near = 3.5 / (3.5 - z).max(0.8);
-        rect.center() + egui::vec2(x, y) * rect.width().min(rect.height()) / 2.0 * 0.82 * near
+    assert!(window.query_by_label("ReplicatedStorage · 1").is_some(), "a test is no building");
+    assert!(window.query_by_label("ServerScriptService · 1").is_some());
+    let search = |w: &mut Harness<'_, App>, words: &str| {
+        let field = w.get_all_by_role(egui::accesskit::Role::TextInput).next_back().unwrap().rect().center();
+        tap(w, field);
+        w.event(egui::Event::Text(words.to_owned()));
+        w.step();
+        w.key_press(egui::Key::Enter);
+        frames(w);
     };
-    let empty = rect.left_top() + egui::vec2(30.0, 30.0);
-    let card = |w: &Harness<'_, App>, name: &str| w.query_by_label(name).is_some() && w.query_by_label("Ouvrir le fichier").is_some();
-    let (arena, combat, main) = (spot("Arena"), spot("Combat"), spot("Main"));
-    for (name, at) in [("Arena", arena), ("Combat", combat), ("Main", main)] {
-        tap(&mut window, at);
-        assert!(card(&window, name), "{name} is drawn where the map says, at {at:?}");
-        tap(&mut window, empty);
-        assert!(window.query_by_label("Ouvrir le fichier").is_none(), "a tap on nothing closes the card");
-    }
-    assert!(window.query_by_label("Remettre les points").is_none(), "nothing moved yet");
+    let card = |w: &Harness<'_, App>| w.query_by_label("Ouvrir le fichier").is_some();
 
-    // One point carried: it is where it was put, and only it.
-    let step = egui::vec2(-90.0, 70.0);
-    drag_holding(&mut window, arena, arena + step, egui::Modifiers::NONE);
-    assert!(window.query_by_label("Ouvrir le fichier").is_none(), "carrying is no click");
-    tap(&mut window, arena + step);
-    assert!(card(&window, "Arena"), "Arena where it was put");
-    tap(&mut window, empty);
-    tap(&mut window, combat);
-    assert!(card(&window, "Combat"), "the others stay");
-    tap(&mut window, empty);
-    click(&mut window, "Remettre les points");
-    assert!(window.query_by_label("Remettre les points").is_none());
-    tap(&mut window, arena);
-    assert!(card(&window, "Arena"), "back where the map put it");
-    tap(&mut window, empty);
-
-    // With Maj, its whole folder comes along; the server script stays.
-    drag_holding(&mut window, arena, arena + step, egui::Modifiers::SHIFT);
-    for (name, at) in [("Arena", arena + step), ("Combat", combat + step), ("Main", main)] {
-        tap(&mut window, at);
-        assert!(card(&window, name), "{name} at {at:?}");
-        tap(&mut window, empty);
-    }
-    click(&mut window, "Remettre les points");
-
-    // Dragged on nothing, the map turns: Main is no longer where it was, and
-    // Recentrer brings it back.
-    drag_holding(&mut window, empty, empty + egui::vec2(160.0, 60.0), egui::Modifiers::NONE);
-    tap(&mut window, main);
-    assert!(!card(&window, "Main"), "turned, the map moved under the pointer");
-    tap(&mut window, empty);
+    // By its name, then from its card to the script that uses it.
+    search(&mut window, "arena");
+    assert!(card(&window) && window.query_by_label("Module · 1 lignes").is_some());
+    assert!(window.query_by_label("Utilisé par · 1").is_some() && window.query_by_label("Testé par · 1").is_some() && window.query_by_label("ArenaTests").is_some());
+    click(&mut window, "Main");
+    assert!(window.query_by_label("Script serveur · 1 lignes").is_some() && window.query_by_label("Utilise · 1").is_some());
     click(&mut window, "Recentrer");
-    tap(&mut window, main);
-    assert!(card(&window, "Main"), "Recentrer turns it back");
+    assert!(!card(&window), "the whole city, nothing chosen");
+
+    // By a click on it, wherever it stands; a click on no building closes the card.
+    let empty = rect.left_top() + egui::vec2(20.0, 20.0);
+    for _ in 0..120 {
+        window.step(); // the eye comes back over the city
+    }
+    let spots = (0..17).flat_map(|y| (0..29).map(move |x| egui::vec2(x as f32, y as f32) * 24.0 - egui::vec2(336.0, 192.0)));
+    let hit = spots.map(|step| rect.center() + step).find(|at| {
+        tap(&mut window, *at);
+        card(&window)
+    });
+    assert!(hit.is_some(), "a building answers a click");
+    tap(&mut window, empty);
+    assert!(!card(&window), "a click on nothing closes the card");
+
+    // The words that few know: the page comes with the scripts of this project, and closes onto the map.
+    search(&mut window, "Tue-les");
+    wait_for(&mut window, "the page", |w| w.query_by_label("Fermer la maquette").is_some());
+    let page = fs::read_to_string(world.atelier.paths.data.join("sieste/sieste.html")).unwrap();
+    assert!(page.contains(r#""n":"Arena""#) && !page.contains("__DATA__"));
+    click(&mut window, "Fermer la maquette");
+    wait_for(&mut window, "the map again", |w| w.query_by_label("Carte du code : 3 scripts").is_some());
     world.atelier.shutdown();
 }
 

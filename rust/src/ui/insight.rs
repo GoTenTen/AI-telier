@@ -59,7 +59,7 @@ pub(super) fn tabs_for(game: bool) -> Vec<Shown> {
     tabs
 }
 
-type Reading = Result<Value, String>;
+pub(super) type Reading = Result<Value, String>;
 
 #[derive(Default)]
 pub(super) struct Insights {
@@ -73,99 +73,12 @@ pub(super) struct Insights {
     art: Option<String>,
     search: String,
     commits_kind: u8,
-    map: MapView,
+    pub(super) map: city::CityView,
     pictures: Pictures,
 }
 
-#[derive(Default)]
-struct MapView {
-    project: String,
-    offset: egui::Vec2,
-    zoom: f32,
-    /// How far the map is turned round, left and right, then up and down.
-    turn: f32,
-    tilt: f32,
-    chosen: Option<usize>,
-    search: String,
-    /// Points the player put elsewhere, by hand: for this time only.
-    moved: HashMap<usize, [f32; 3]>,
-    /// The points being carried, while the pointer is down.
-    held: Vec<usize>,
-}
-
-/// How far the eye stands from the middle of the map: nearer points look bigger.
-const EYE: f32 = 3.5;
-
-/// A point of the map once turned: x to the right, y down, z towards the viewer.
-pub(super) fn turned(p: [f32; 3], turn: f32, tilt: f32) -> [f32; 3] {
-    let (s, c) = turn.sin_cos();
-    let (x, z) = (p[0] * c + p[2] * s, -p[0] * s + p[2] * c);
-    let (s, c) = tilt.sin_cos();
-    [x, p[1] * c - z * s, p[1] * s + z * c]
-}
-
-/// The other way round: a move seen on the screen, back into the map.
-pub(super) fn unturned(p: [f32; 3], turn: f32, tilt: f32) -> [f32; 3] {
-    let (s, c) = tilt.sin_cos();
-    let (y, z) = (p[1] * c + p[2] * s, -p[1] * s + p[2] * c);
-    let (s, c) = turn.sin_cos();
-    [p[0] * c - z * s, y, p[0] * s + z * c]
-}
-
-/// How much bigger a point at this depth looks.
-pub(super) fn nearness(depth: f32) -> f32 {
-    EYE / (EYE - depth).max(0.8)
-}
-
-/// A light that adds to what is under it, as neon does on a dark wall; on a
-/// light theme, a plain see-through colour.
-fn neon(colour: Color32, strength: f32) -> Color32 {
-    let lit = colour.gamma_multiply(strength);
-    if theme::is_light() { lit } else { Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0) }
-}
-
-/// How much more a point shines while a search is typed: the scripts found a
-/// tenth more, all the others a tenth less.
-pub(super) fn search_shine(searching: bool, found: bool) -> f32 {
-    match (searching, found) {
-        (false, _) => 1.0,
-        (true, true) => 1.1,
-        (true, false) => 0.9,
-    }
-}
-
-/// How strong a point's glow is at `t` of its reach (0 the middle, 1 the edge):
-/// soft, and nothing at the edge, so no square shows round it.
-pub(super) fn halo_at(t: f32) -> f32 {
-    ((-t * t * 2.4).exp() * (1.0 - t * t)).clamp(0.0, 1.0)
-}
-
-/// One small picture of a glow, made once and drawn under every point: four
-/// corners each, where three circles took hundreds of points.
-fn halo_texture(ctx: &egui::Context) -> egui::TextureId {
-    let key = egui::Id::new("map-halo");
-    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
-        return texture.id();
-    }
-    const SIDE: usize = 64;
-    let pixels: Vec<Color32> = (0..SIDE * SIDE).map(|i| {
-        let (x, y) = ((i % SIDE) as f32 + 0.5, (i / SIDE) as f32 + 0.5);
-        let t = ((x - SIDE as f32 / 2.0).hypot(y - SIDE as f32 / 2.0) / (SIDE as f32 / 2.0)).min(1.0);
-        // Stored as the screen shows it: a texture is read back in light, not in shades.
-        let a = (halo_at(t).powf(1.0 / 2.2) * 255.0).round() as u8;
-        Color32::from_rgba_premultiplied(a, a, a, a)
-    }).collect();
-    let texture = ctx.load_texture("map-halo", egui::ColorImage::new([SIDE, SIDE], pixels), egui::TextureOptions::LINEAR);
-    let id = texture.id();
-    ctx.data_mut(|d| d.insert_temp(key, texture));
-    id
-}
-
-/// The kinds of script, as the map and its legend name them.
-pub(super) const SCRIPT_KINDS: [(&str, &str); 4] = [("server", "Serveur"), ("client", "Client"), ("module", "Module"), ("test", "Test")];
-
 /// A script's kind as the map reads it: anything unknown is a module.
-fn kind_of(node: &Value) -> &'static str {
+pub(super) fn kind_of(node: &Value) -> &'static str {
     match node["kind"].as_str() {
         Some("server") => "server",
         Some("client") => "client",
@@ -213,26 +126,6 @@ pub(super) fn script_symbol(painter: &egui::Painter, centre: egui::Pos2, size: f
             }).collect();
             line(corners, true);
             painter.circle_filled(centre, (size * 0.11).max(1.0), colour);
-        }
-    }
-}
-
-/// A point of the map in the shape of its kind: a module round, a server
-/// square, a client a diamond, a test a triangle.
-fn script_point(painter: &egui::Painter, centre: egui::Pos2, size: f32, kind: &str, colour: Color32) {
-    let at = |x: f32, y: f32| centre + vec2(x, y) * size;
-    match kind {
-        "server" => {
-            painter.rect_filled(egui::Rect::from_center_size(centre, vec2(size * 1.8, size * 1.8)), size * 0.3, colour);
-        }
-        "client" => {
-            painter.add(egui::Shape::convex_polygon(vec![at(0.0, -1.25), at(1.25, 0.0), at(0.0, 1.25), at(-1.25, 0.0)], colour, egui::Stroke::NONE));
-        }
-        "test" => {
-            painter.add(egui::Shape::convex_polygon(vec![at(0.0, -1.25), at(1.15, 0.8), at(-1.15, 0.8)], colour, egui::Stroke::NONE));
-        }
-        _ => {
-            painter.circle_filled(centre, size, colour);
         }
     }
 }
@@ -320,6 +213,10 @@ impl Pictures {
 }
 
 impl Insights {
+    pub(super) fn map_of(&self, atelier: &Arc<Atelier>, ctx: &egui::Context, project: &str) -> Option<Arc<Reading>> {
+        self.get(atelier, ctx, project, "map", "", 60)
+    }
+
     /// What the Atelier answers about a project, read in the background; again once
     /// `fresh` seconds old. Nothing until the first answer.
     fn get(&self, atelier: &Arc<Atelier>, ctx: &egui::Context, project: &str, what: &str, detail: &str, fresh: u64) -> Option<Arc<Reading>> {
@@ -365,7 +262,7 @@ pub(super) fn day_title(time: f64, offset: f64) -> String {
     if year == today.0 { words } else { format!("{words} {year}") }
 }
 
-fn waiting(ui: &mut egui::Ui) {
+pub(super) fn waiting(ui: &mut egui::Ui) {
     ui.add_space(20.0);
     ui.horizontal(|ui| {
         ui.spinner();
@@ -398,7 +295,7 @@ fn number_card(ui: &mut egui::Ui, width: f32, number: &str, label: &str, under: 
     }
 }
 
-/// The colours of the map's places, one each, in order.
+/// The colours of the languages, one each, in order.
 fn place_colour(at: usize) -> Color32 {
     let colours = [theme::ACCENT(), Color32::from_rgb(98, 160, 255), Color32::from_rgb(110, 196, 132), Color32::from_rgb(214, 120, 210),
                    theme::GLOW3(), Color32::from_rgb(150, 132, 255), Color32::from_rgb(90, 196, 200)];
@@ -966,306 +863,6 @@ impl App {
         });
     }
 
-    // --- Carte du code ------------------------------------------------------------------
-
-    fn map_tab(&mut self, ui: &mut egui::Ui, name: &str) {
-        let Some(answer) = self.insights.get(&self.atelier, ui.ctx(), name, "map", "", 60) else { return waiting(ui) };
-        let map = match answer.as_ref() {
-            Ok(map) => map,
-            Err(_) => {
-                ui.label(RichText::new("Pas de carte : ce projet n'a pas de default.project.json (Rojo).").color(theme::WEAK()));
-                return;
-            }
-        };
-        if self.insights.map.project != name {
-            self.insights.map = MapView { project: name.to_owned(), zoom: 1.0, ..Default::default() };
-            // A probe can show the map turned, and zoomed: ATELIER_PROBE_TURN="turn,tilt[,zoom]".
-            if self.probe.is_some() && let Ok(angles) = std::env::var("ATELIER_PROBE_TURN") {
-                let angles: Vec<f32> = angles.split(',').filter_map(|a| a.trim().parse().ok()).collect();
-                if let [turn, tilt, ..] = angles[..] {
-                    (self.insights.map.turn, self.insights.map.tilt) = (turn, tilt);
-                }
-                if let Some(zoom) = angles.get(2) {
-                    self.insights.map.zoom = *zoom;
-                }
-            }
-            if self.probe.is_some() && let Ok(wanted) = std::env::var("ATELIER_PROBE_MAP_SEARCH") {
-                self.insights.map.search = wanted;
-            }
-        }
-        let none = Vec::new();
-        let nodes = map["nodes"].as_array().unwrap_or(&none);
-        let edges: Vec<(usize, usize)> = map["edges"].as_array().into_iter().flatten()
-            .filter_map(|e| Some((e[0].as_u64()? as usize, e[1].as_u64()? as usize))).filter(|(a, b)| *a < nodes.len() && *b < nodes.len()).collect();
-        let mut services: Vec<String> = nodes.iter().map(|n| n["service"].as_str().unwrap_or("").to_owned()).collect();
-        services.sort();
-        services.dedup();
-        let colour_of = |node: &Value| place_colour(services.iter().position(|s| s == node["service"].as_str().unwrap_or("")).unwrap_or(0));
-        let mut used_by = vec![0usize; nodes.len()];
-        for (_, to) in &edges {
-            used_by[*to] += 1;
-        }
-        // The most used scripts keep their name on the map: the landmarks.
-        let mut ranked: Vec<usize> = (0..nodes.len()).filter(|at| used_by[*at] >= 5).collect();
-        ranked.sort_by_key(|at| std::cmp::Reverse(used_by[*at]));
-        let landmarks: HashSet<usize> = ranked.into_iter().take(10).collect();
-        // The row over the map: what each colour is, and a search.
-        ui.horizontal(|ui| {
-            for (at, service) in services.iter().enumerate() {
-                let count = nodes.iter().filter(|n| n["service"] == service.as_str()).count();
-                let (dot, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4.5, place_colour(at));
-                ui.label(RichText::new(format!("{service} · {count}")).size(12.0).color(theme::TEXT()));
-                ui.add_space(8.0);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if tiny(ui, "Recentrer").clicked() {
-                    let view = &mut self.insights.map;
-                    (view.offset, view.zoom, view.turn, view.tilt) = (egui::Vec2::ZERO, 1.0, 0.0, 0.0);
-                }
-                if !self.insights.map.moved.is_empty() && tiny(ui, "Remettre les points").clicked() {
-                    self.insights.map.moved.clear();
-                }
-                let field = ui.add(theme::field(egui::TextEdit::singleline(&mut self.insights.map.search).hint_text("Chercher un script").desired_width(180.0)));
-                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    let wanted = self.insights.map.search.trim().to_lowercase();
-                    self.insights.map.chosen = nodes.iter().position(|n| n["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted));
-                }
-            });
-        });
-        // Under the colours, the shape of each kind of script there is.
-        ui.horizontal(|ui| {
-            for (kind, label) in SCRIPT_KINDS {
-                let count = nodes.iter().filter(|n| kind_of(n) == kind).count();
-                if count == 0 {
-                    continue;
-                }
-                let (place, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                script_symbol(ui.painter(), place.center(), 15.0, kind, theme::TEXT());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("Symbole : {label}")));
-                ui.label(RichText::new(format!("{label} · {count}")).size(12.0).color(theme::TEXT()));
-                ui.add_space(10.0);
-            }
-        });
-        ui.add_space(6.0);
-        let height = (ui.clip_rect().bottom() - ui.cursor().top() - 12.0).max(460.0);
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("Carte du code : {} scripts", nodes.len())));
-        let view = &mut self.insights.map;
-        view.moved.retain(|at, _| *at < nodes.len());
-        let place_of = |view: &MapView, at: usize| view.moved.get(&at).copied().unwrap_or_else(|| {
-            let node = &nodes[at];
-            ["x", "y", "z"].map(|side| node[side].as_f64().unwrap_or(0.0) as f32)
-        });
-        let scale = rect.width().min(rect.height()) / 2.0 * 0.82 * view.zoom;
-        // Each point on the screen: where, how deep, how much nearer it looks.
-        let project = |view: &MapView| -> Vec<(egui::Pos2, f32, f32)> {
-            (0..nodes.len()).map(|at| {
-                let p = turned(place_of(view, at), view.turn, view.tilt);
-                let near = nearness(p[2]);
-                (rect.center() + view.offset + vec2(p[0], p[1]) * scale * near, p[2], near)
-            }).collect()
-        };
-        let radius = |at: usize, near: f32, zoom: f32| (3.0 + (nodes[at]["lines"].as_f64().unwrap_or(0.0) as f32).sqrt() / 4.0).clamp(3.0, 13.0) * zoom.sqrt() * near;
-        let zoom = view.zoom;
-        let under = |spots: &[(egui::Pos2, f32, f32)], p: egui::Pos2| (0..nodes.len()).filter(|at| spots[*at].0.distance(p) <= radius(*at, spots[*at].2, zoom) + 4.0)
-            .min_by(|a, b| spots[*a].0.distance(p).total_cmp(&spots[*b].0.distance(p)));
-        let spots = project(view);
-        // Pressed on a point, it is carried; with Maj, its whole folder; with Ctrl, all of its colour.
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            let (origin, modifiers) = ui.input(|i| (i.pointer.press_origin(), i.modifiers));
-            view.held = match origin.and_then(|p| under(&spots, p)) {
-                Some(at) if modifiers.shift => (0..nodes.len()).filter(|o| nodes[*o]["group"] == nodes[at]["group"]).collect(),
-                Some(at) if modifiers.command => (0..nodes.len()).filter(|o| nodes[*o]["service"] == nodes[at]["service"]).collect(),
-                Some(at) => vec![at],
-                None => Vec::new(),
-            };
-        }
-        let delta = response.drag_delta();
-        if response.dragged_by(egui::PointerButton::Primary) && delta != egui::Vec2::ZERO {
-            if view.held.is_empty() {
-                view.turn += delta.x * 0.008;
-                view.tilt = (view.tilt + delta.y * 0.008).clamp(-1.4, 1.4);
-            } else {
-                for at in view.held.clone() {
-                    let near = spots[at].2;
-                    let step = unturned([delta.x / (scale * near), delta.y / (scale * near), 0.0], view.turn, view.tilt);
-                    let was = place_of(view, at);
-                    view.moved.insert(at, [was[0] + step[0], was[1] + step[1], was[2] + step[2]]);
-                }
-            }
-        }
-        if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
-            view.offset += delta;
-        }
-        if response.drag_stopped() {
-            view.held.clear();
-        }
-        if response.double_clicked() {
-            (view.offset, view.zoom, view.turn, view.tilt) = (egui::Vec2::ZERO, 1.0, 0.0, 0.0);
-        }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                // Zoomed around the pointer; the page does not scroll meanwhile.
-                let before = view.zoom;
-                view.zoom = (view.zoom * (scroll * 0.003).exp()).clamp(0.4, 8.0);
-                if let Some(pointer) = response.hover_pos() {
-                    let from_middle = pointer - rect.center() - view.offset;
-                    view.offset -= from_middle * (view.zoom / before - 1.0);
-                }
-                ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
-            }
-        }
-        let scale = rect.width().min(rect.height()) / 2.0 * 0.82 * view.zoom;
-        let spots: Vec<(egui::Pos2, f32, f32)> = (0..nodes.len()).map(|at| {
-            let p = turned(place_of(view, at), view.turn, view.tilt);
-            let near = nearness(p[2]);
-            (rect.center() + view.offset + vec2(p[0], p[1]) * scale * near, p[2], near)
-        }).collect();
-        let zoom = view.zoom;
-        let radius = |at: usize| radius(at, spots[at].2, zoom);
-        let pointer = response.hover_pos();
-        let hovered = if view.held.is_empty() { pointer.and_then(|p| under(&spots, p)) } else { view.held.first().copied() };
-        if response.clicked() {
-            view.chosen = hovered;
-        }
-        let focus = hovered.or(view.chosen);
-        let near: HashSet<usize> = focus.map(|f| edges.iter().filter(|(a, b)| *a == f || *b == f).flat_map(|(a, b)| [*a, *b]).collect()).unwrap_or_default();
-        let wanted = view.search.trim().to_lowercase();
-        // Far points fade into the dark, as in fog.
-        let fog = |depth: f32| (0.35 + 0.65 * ((depth + 1.6) / 3.2)).clamp(0.3, 1.0);
-        let painter = ui.painter_at(rect);
-        painter.rect(rect, 10.0, theme::DEEP(), egui::Stroke::new(1.0, theme::EDGE()), egui::StrokeKind::Inside);
-        for (a, b) in &edges {
-            let lit = focus.is_some_and(|f| f == *a || f == *b);
-            let depth = fog((spots[*a].1 + spots[*b].1) / 2.0);
-            let colour = if lit { colour_of(&nodes[*a]).gamma_multiply(0.85) } else if focus.is_some() { theme::EDGE().gamma_multiply(0.35 * depth) } else { theme::WEAK().gamma_multiply(0.22 * depth) };
-            let (from, to) = (spots[*a].0, spots[*b].0);
-            painter.line_segment([from, to], egui::Stroke::new(if lit { 1.6 } else { 0.8 }, colour));
-            if lit && from.distance(to) > radius(*b) + 8.0 {
-                // An arrow head at the script that is used.
-                let way = (to - from).normalized();
-                let tip = to - way * (radius(*b) + 1.0);
-                let side = vec2(-way.y, way.x) * 3.5;
-                painter.add(egui::Shape::convex_polygon(vec![tip, tip - way * 7.0 + side, tip - way * 7.0 - side], colour, egui::Stroke::NONE));
-            }
-        }
-        let halo = halo_texture(ui.ctx());
-        // The farthest first, so the nearest cover them.
-        let mut order: Vec<usize> = (0..nodes.len()).collect();
-        order.sort_by(|a, b| spots[*a].1.total_cmp(&spots[*b].1));
-        let mut names = Vec::new();
-        for &at in &order {
-            let node = &nodes[at];
-            let place = spots[at].0;
-            if !rect.expand(30.0).contains(place) {
-                continue;
-            }
-            let found = !wanted.is_empty() && node["name"].as_str().unwrap_or("").to_lowercase().contains(&wanted);
-            // A script found by the search is never dimmed, even beside the one looked at.
-            let dim = focus.is_some() && focus != Some(at) && !near.contains(&at) && !found;
-            let shine = search_shine(!wanted.is_empty(), found);
-            let light = if dim { 0.25 } else { fog(spots[at].1) } * shine;
-            let colour = colour_of(node).gamma_multiply(light);
-            let size = radius(at);
-            // A soft glow round each point, brighter round the one looked at.
-            let glow = if Some(at) == focus || view.held.contains(&at) { 1.6 } else { 1.0 } * shine;
-            painter.image(halo, egui::Rect::from_center_size(place, vec2(size * 6.0, size * 6.0)),
-                          egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), neon(colour, 0.36 * glow));
-            script_point(&painter, place, size, kind_of(node), colour);
-            if size >= 9.0 {
-                // Big enough, it shows its symbol, dark on its light.
-                script_symbol(&painter, place, size * 1.15, kind_of(node), theme::DEEP().gamma_multiply(0.9));
-            } else if !dim {
-                // Its heart, near white: the neon tube itself.
-                painter.circle_filled(place, size * 0.4, neon(Color32::WHITE, 0.4 * light));
-            }
-            let named = Some(at) == focus || near.contains(&at) || found || view.zoom >= 2.2 || (landmarks.contains(&at) && focus.is_none());
-            if named && !(dim && focus.is_some()) {
-                names.push((at, place, size));
-            }
-        }
-        // The names over all the points, so none hides behind one nearer.
-        for (at, place, size) in names {
-            let font = if Some(at) == focus { theme::bold(13.0) } else { egui::FontId::proportional(11.5) };
-            let galley = painter.layout_no_wrap(nodes[at]["name"].as_str().unwrap_or("").to_owned(), font, theme::TEXT());
-            let at_text = place + vec2(size + 4.0, -galley.size().y / 2.0);
-            painter.rect_filled(egui::Rect::from_min_size(at_text - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0)), 4.0, theme::DEEP().gamma_multiply(0.85));
-            painter.galley(at_text, galley, theme::TEXT());
-        }
-        if view.held.len() > 1 {
-            // What is carried, when it is more than one point.
-            let first = &nodes[view.held[0]];
-            let what = if ui.input(|i| i.modifiers.command) { first["service"].as_str().unwrap_or("") } else { first["group"].as_str().unwrap_or("") };
-            painter.text(rect.left_top() + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("{what} · {} scripts", view.held.len()),
-                         theme::bold(12.5), theme::TEXT());
-        }
-        painter.text(rect.left_bottom() + vec2(12.0, -10.0), egui::Align2::LEFT_BOTTOM,
-                     "Glisse pour tourner · clic droit glissé pour te déplacer · molette pour zoomer · glisse un point pour le bouger, avec Maj tout son dossier, avec Ctrl toute sa couleur",
-                     egui::FontId::proportional(11.0), theme::WEAK());
-        if hovered.is_some() {
-            ui.ctx().set_cursor_icon(if view.held.is_empty() { egui::CursorIcon::Grab } else { egui::CursorIcon::Grabbing });
-        }
-        // The chosen script's card, over the map's corner.
-        let Some(chosen) = view.chosen.filter(|c| *c < nodes.len()) else { return };
-        let node = nodes[chosen].clone();
-        let uses: Vec<usize> = edges.iter().filter(|(a, _)| *a == chosen).map(|(_, b)| *b).collect();
-        let users: Vec<usize> = edges.iter().filter(|(_, b)| *b == chosen).map(|(a, _)| *a).collect();
-        let card = egui::Rect::from_min_size(rect.right_top() + vec2(-290.0, 10.0), vec2(280.0, (rect.height() - 20.0).min(460.0)));
-        let mut next = None;
-        let path = self.state["project_list"].as_array().and_then(|l| l.iter().find(|p| p["name"] == name)).and_then(|p| p["path"].as_str()).unwrap_or("").to_owned();
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)), |ui| {
-            egui::Frame::new().fill(theme::CARD()).stroke(egui::Stroke::new(1.0, theme::EDGE())).corner_radius(10).inner_margin(12)
-                .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if theme::is_light() { 30 } else { 90 }) })
-                .glazed(ui, |ui| {
-                    ui.set_width(card.width() - 24.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(node["name"].as_str().unwrap_or("")).font(theme::bold(16.0)).color(theme::TEXT()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if tiny(ui, "✕").on_hover_text("Fermer").clicked() {
-                                next = Some(None);
-                            }
-                        });
-                    });
-                    let kind = match kind_of(&node) { "server" => "Script serveur", "client" => "Script client", "test" => "Test", _ => "Module" };
-                    ui.horizontal(|ui| {
-                        let (place, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                        script_symbol(ui.painter(), place.center(), 14.0, kind_of(&node), theme::WEAK());
-                        ui.label(RichText::new(format!("{kind} · {} lignes", node["lines"])).size(12.0).color(theme::WEAK()));
-                    });
-                    ui.label(RichText::new(node["group"].as_str().unwrap_or("")).size(11.5).color(theme::WEAK()));
-                    ui.label(RichText::new(node["path"].as_str().unwrap_or("")).monospace().size(11.0).color(theme::WEAK()));
-                    ui.horizontal(|ui| {
-                        if tiny(ui, "Ouvrir le fichier").clicked() {
-                            open_folder(&format!("{path}/{}", node["path"].as_str().unwrap_or("")));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical().id_salt("map card").auto_shrink([false, true]).show(ui, |ui| {
-                        for (title, list) in [("Utilise", &uses), ("Utilisé par", &users)] {
-                            ui.label(RichText::new(format!("{title} · {}", list.len())).font(theme::bold(12.5)).color(theme::TEXT()));
-                            if list.is_empty() {
-                                ui.label(RichText::new("rien").small().color(theme::WEAK()));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                for other in list.iter() {
-                                    if tiny(ui, nodes[*other]["name"].as_str().unwrap_or("")).clicked() {
-                                        next = Some(Some(*other));
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-                        }
-                    });
-                });
-        });
-        if let Some(next) = next {
-            self.insights.map.chosen = next;
-        }
-    }
-
     // --- Art -------------------------------------------------------------------------------
 
     fn art_tab(&mut self, ui: &mut egui::Ui, name: &str, kind: &'static str) {
@@ -1430,46 +1027,6 @@ mod tests {
         assert!(out.chunks(4).all(|p| p == [128, 0, 128, 255]));
         let (w, h, _) = shrunk(1025, 1, vec![0; 1025 * 4]);
         assert_eq!((w, h), (1025, 1), "a line one pixel high cannot be halved");
-    }
-
-    #[test]
-    fn a_glow_fades_from_its_middle_to_nothing_at_its_edge() {
-        assert_eq!(halo_at(0.0), 1.0);
-        assert_eq!(halo_at(1.0), 0.0, "no edge to see");
-        let mut before = 1.0;
-        for step in 1..=20 {
-            let now = halo_at(step as f32 / 20.0);
-            assert!(now < before, "always fading: {now} after {before}");
-            before = now;
-        }
-    }
-
-    #[test]
-    fn a_search_lights_what_it_finds_a_tenth_more_and_the_rest_a_tenth_less() {
-        assert_eq!(search_shine(false, false), 1.0);
-        assert_eq!(search_shine(false, true), 1.0, "no search, no difference");
-        assert_eq!(search_shine(true, true), 1.1);
-        assert_eq!(search_shine(true, false), 0.9);
-    }
-
-    #[test]
-    fn the_map_turns_and_turns_back_and_near_points_look_bigger() {
-        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
-        let p = [0.3, -0.7, 0.5];
-        assert!(close(turned(p, 0.0, 0.0), p), "unturned, the map is as laid out");
-        for (turn, tilt) in [(0.4, 0.0), (0.0, -1.2), (2.5, 0.9), (-6.0, 1.4)] {
-            assert!(close(unturned(turned(p, turn, tilt), turn, tilt), p), "{turn} {tilt}");
-            let length = |q: [f32; 3]| (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
-            assert!((length(turned(p, turn, tilt)) - length(p)).abs() < 1e-5, "turning keeps sizes");
-        }
-        // A quarter turn brings the right side to the front.
-        assert!(close(turned([1.0, 0.0, 0.0], std::f32::consts::FRAC_PI_2, 0.0), [0.0, 0.0, -1.0]));
-        assert!(close(turned([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2, 0.0), [1.0, 0.0, 0.0]));
-        // Tilted forward, the top comes towards the viewer.
-        assert!(turned([0.0, -1.0, 0.0], 0.0, -0.5)[2] > 0.4);
-        assert_eq!(nearness(0.0), 1.0);
-        assert!(nearness(1.0) > 1.0 && nearness(-1.0) < 1.0);
-        assert!(nearness(50.0).is_finite() && nearness(50.0) <= EYE / 0.8, "a point pulled very near stays drawable");
     }
 
     #[test]

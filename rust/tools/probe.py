@@ -17,12 +17,16 @@ ATELIER_PROBE_OVER=4 opens the search over it, 4 seconds before the picture.
 ATELIER_PROBE_OPEN=blender-view opens Blender's scene; BLENDER=path uses a real blender.exe.
 ACCOUNTS=Perso,Travail: Claude accounts added, signed in, with their own figures.
 USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
+CODE=folder of a Roblox game, copied, with ATELIER_PROBE_TAB=project and ATELIER_PROBE_INSIGHT=map:
+its map. ATELIER_PROBE_TURN=turn,tilt,zoom, ATELIER_PROBE_MAP_SEARCH=word, ATELIER_PROBE_MAP_CHOSEN=script.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
 """
-import json, os, random, re, subprocess, sys, tempfile, time, pathlib
+import json, os, random, re, shutil, subprocess, sys, tempfile, time, pathlib
 top = pathlib.Path(tempfile.mkdtemp(prefix='atelier-probe-'))
 repo = top / 'LaMenace'; repo.mkdir(parents=True)
 (repo / 'readme.txt').write_text('x')
+if 'CODE' in os.environ:
+    shutil.copy(pathlib.Path(os.environ['CODE'])/'default.project.json', repo); shutil.copytree(pathlib.Path(os.environ['CODE'])/'src', repo/'src')
 for a in (['init','-q','-b','main'],['config','user.name','T'],['config','user.email','t@t'],['add','-A'],['commit','-q','-m','start']):
     subprocess.run(['git',*a],cwd=repo,check=True,capture_output=True)
 target = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or pathlib.Path(__file__).parent.parent / 'target') / 'debug'
