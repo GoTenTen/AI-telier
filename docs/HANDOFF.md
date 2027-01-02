@@ -986,7 +986,8 @@ jaune d'avant. La discussion ne bouge plus quand Claude pose une question.
 Maquette validée par le joueur (`docs/maquettes/icones-et-maquettes.html`).
 
 - Le signe dit l'état ; qui dirige (`Mark` : rond de chef, losange de super agent) est en
-  petit et gris après le nom. La vue Équipe garde ses marques, elle dit déjà les rôles.
+  petit et gris après le nom. Depuis le 2027-01-02, les fiches de la vue Équipe ont aussi ce
+  signe animé à la place de la marque : le rôle est écrit en bas de la fiche.
 - `App::session_sign` : la même réponse partout. Une question dans les derniers mots compte ;
   elle est lue une fois par seconde dans `read_state` (`asks_in_words`), pas à chaque image.
 - « En petit, on ne voit pas les points bouger » : les trois points d'une question sautent

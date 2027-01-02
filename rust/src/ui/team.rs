@@ -761,9 +761,9 @@ impl App {
             dots(painter, at(right - 2.0, 17.0), self.drift(ctx), scale);
         }
         write(at(left + 28.0, 34.0), if face.model.is_empty() { "Modèle pas encore connu" } else { &face.model }, small(), theme::WEAK(), room);
-        painter.extend(face.mark.shapes(at(left + 5.0, 54.0), 4.5 * scale, face.colour));
+        self.sign(painter, egui::Id::new(("team sign", format!("{:?}", face.pane))), at(left + 6.0, 54.0), 14.0 * scale, member.sign());
         let counted = face.steps.as_ref().map_or(0.0, |steps| self.steps_count(painter, at(right, 54.0), steps, sized(11.5)) / scale);
-        write(at(left + 17.0, 54.0), &member.doing, small(), if face.asking { wait_ink() } else { theme::TEXT() }, right - left - 17.0 - counted);
+        write(at(left + 18.0, 54.0), &member.doing, small(), if face.asking { wait_ink() } else { theme::TEXT() }, right - left - 18.0 - counted);
         let across = egui::Rangef::new(at(left, 0.0).x, at(right, 0.0).x);
         match &face.steps {
             Some(steps) => progress_line(painter, across, at(0.0, 68.0).y, steps, face.working, self.progress_time(ctx, face.working)),
