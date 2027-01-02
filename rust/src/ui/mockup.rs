@@ -43,6 +43,15 @@ pub(super) struct Mockup {
     png: Png,
     picture: Option<egui::TextureHandle>,
     problem: Option<String>,
+    /// The page to go back to once it is closed, when no session showed it.
+    back: Option<Tab>,
+}
+
+impl Mockup {
+    /// In the whole room, and back to `tab` once closed.
+    pub(super) fn whole(&mut self, tab: Tab) {
+        (self.big, self.back) = (true, Some(tab));
+    }
 }
 
 fn changed(file: &Path) -> Option<SystemTime> {
@@ -118,7 +127,7 @@ impl App {
             return;
         }
         self.mockup = Some(Mockup { changed: changed(&file), file, title, big: false, page: None, place: None, looked: Instant::now(),
-                                    asked: None, png: Default::default(), picture: None, problem: None });
+                                    asked: None, png: Default::default(), picture: None, problem: None, back: None });
     }
 
     /// Takes the room of an open mock-up at the right of `room`; what is left for the sessions, if any.
@@ -157,7 +166,7 @@ impl App {
             let y = head.center().y;
             let (name, _) = elide(ui, &open.title, &theme::bold(14.0), head.width() - 150.0);
             ui.painter().text(pos2(head.left() + 16.0, y + 1.0), Align2::LEFT_BOTTOM, name, theme::bold(14.0), theme::STRONG());
-            ui.painter().text(pos2(head.left() + 16.0, y + 3.0), Align2::LEFT_TOP, "Maquette", FontId::proportional(12.0), theme::WEAK());
+            ui.painter().text(pos2(head.left() + 16.0, y + 3.0), Align2::LEFT_TOP, if open.back.is_some() { "Chut" } else { "Maquette" }, FontId::proportional(12.0), theme::WEAK());
             ui.painter().hline(whole.x_range().shrink(1.0), head.bottom(), Stroke::new(1.0, theme::EDGE()));
             let place = |at: f32| Rect::from_center_size(pos2(head.right() - 26.0 - at * 36.0, y), vec2(30.0, 30.0));
             close = pages::row_tool(ui, ("mockup", icon::CLOSE), place(0.0), "×", "Fermer la maquette", theme::TEXT()).on_hover_text("Fermer").clicked();
@@ -210,7 +219,9 @@ impl App {
         }
         if close {
             ui.data_mut(|d| d.remove::<f64>(id));
-            self.mockup = None;
+            if let Some(back) = self.mockup.take().and_then(|open| open.back) {
+                self.tab = back;
+            }
         }
     }
 

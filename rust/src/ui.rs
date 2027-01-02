@@ -22,6 +22,7 @@ use crate::view;
 
 mod asked;
 mod chat;
+mod city;
 mod forward;
 mod home;
 mod insight;
@@ -3026,7 +3027,7 @@ impl App {
         let blender = self.atelier.blender_pane();
         self.sync_panes(&terminals, &agents, blender);
         let count = terminals.len() + agents.len() + blender as usize;
-        if count == 0 {
+        if count == 0 && self.mockup.is_none() {
             self.welcome(ui);
             return;
         }

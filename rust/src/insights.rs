@@ -249,7 +249,10 @@ pub fn code_map(folder: &Path) -> Result<Value, String> {
             let inner = relative(&root, &file);
             let inside = inner.rsplit_once('/').map(|(f, _)| f.replace('/', ".")).unwrap_or_default();
             // init.luau is its folder.
-            let (name, group) = if base == "init" {
+            let (name, group) = if base == "init" && inside.is_empty() {
+                // At the top of a mapped folder, it is that place of the game itself.
+                place.rsplit_once('.').map_or_else(|| (place.clone(), place.clone()), |(up, last)| (last.to_owned(), up.to_owned()))
+            } else if base == "init" {
                 let (up, last) = inside.rsplit_once('.').map(|(u, l)| (u.to_owned(), l.to_owned())).unwrap_or((String::new(), inside.clone()));
                 (last, if up.is_empty() { place.clone() } else { format!("{place}.{up}") })
             } else {
@@ -279,11 +282,28 @@ pub fn code_map(folder: &Path) -> Result<Value, String> {
             }
         }
     }
-    let spots = layout(nodes.len(), &edges, &nodes.iter().map(|n| n["group"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>());
-    for (node, [x, y, z]) in nodes.iter_mut().zip(spots) {
-        node["x"] = json!(x);
-        node["y"] = json!(y);
-        node["z"] = json!(z);
+    // The tests have no place of their own. A script everyone uses pulls less on each, and
+    // those of one subject (ShopPanel, ShopPrices) hold together.
+    let code: Vec<usize> = (0..nodes.len()).filter(|at| nodes[*at]["kind"] != "test").collect();
+    let place: HashMap<usize, usize> = code.iter().enumerate().map(|(spot, at)| (*at, spot)).collect();
+    let mut used = vec![0.0f32; code.len()];
+    let inner: Vec<(usize, usize)> = edges.iter().filter_map(|(a, b)| Some((*place.get(a)?, *place.get(b)?))).collect();
+    for (_, to) in &inner {
+        used[*to] += 1.0;
+    }
+    let mut pulls: Vec<(usize, usize, f32)> = inner.iter().map(|&(a, b)| (a, b, 1.0 / used[b].sqrt())).collect();
+    let subjects: Vec<String> = code.iter().map(|at| subject(nodes[*at]["name"].as_str().unwrap_or(""))).collect();
+    let mut of_subject: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (spot, name) in subjects.iter().enumerate() {
+        let others = of_subject.entry(name).or_default();
+        if !others.is_empty() {
+            pulls.push((spot, others[others.len() / 2], 0.9));
+        }
+        others.push(spot);
+    }
+    for (at, [x, y]) in code.iter().zip(layout(code.len(), &pulls, &subjects)) {
+        nodes[*at]["x"] = json!(x);
+        nodes[*at]["y"] = json!(y);
     }
     Ok(json!({"nodes": nodes, "edges": edges.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
               "places": places.iter().map(|(place, path)| json!({"place": place, "path": path})).collect::<Vec<_>>()}))
@@ -352,11 +372,21 @@ pub fn required_names(text: &str) -> Vec<String> {
     names
 }
 
-/// Where each point sits in space, in -1..1 on each side: those that require each
-/// other close, all others apart, each group starting on its own side. The same
-/// input always gives the same map. Seen from the front (z towards the viewer),
-/// it reads as the flat map did; it can be turned to see what hides behind.
-pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<[f32; 3]> {
+/// What a script is about: the first word of its name. ShopPanel and ShopsData are both "shop".
+fn subject(name: &str) -> String {
+    let end = name.char_indices().skip(1).find(|(_, c)| !(c.is_lowercase() || c.is_ascii_digit())).map_or(name.len(), |(at, _)| at);
+    let word = name[..end].to_lowercase();
+    match word.strip_suffix('s') {
+        Some(one) if word.len() > 4 && !one.ends_with('s') => one.to_owned(),
+        _ => word,
+    }
+}
+
+/// Where each point sits on the map, in -1..1 on each side: those held by a pull (from,
+/// to, how strong) close, all others apart, each group starting on its own side. The same
+/// input always gives the same map. A little depth lets the points pass over each other
+/// while they find their place; the map keeps none of it.
+pub fn layout(count: usize, pulls: &[(usize, usize, f32)], groups: &[String]) -> Vec<[f32; 2]> {
     if count == 0 {
         return Vec::new();
     }
@@ -386,10 +416,10 @@ pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<
                 }
             }
         }
-        for &(a, b) in edges {
+        for &(a, b, strength) in pulls {
             let d = apart(spots[a], spots[b]);
             let far = length(d).max(0.002);
-            let force = far * far / ideal;
+            let force = far * far / ideal * strength;
             for k in 0..3 {
                 push[a][k] -= d[k] / far * force;
                 push[b][k] += d[k] / far * force;
@@ -397,7 +427,7 @@ pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<
         }
         for (spot, push) in spots.iter_mut().zip(push) {
             // A pull to the middle keeps the lone ones in sight.
-            let pull = [push[0] - spot[0] * 0.6, push[1] - spot[1] * 0.6, push[2] - spot[2] * 0.6];
+            let pull = [push[0] - spot[0] * 0.6, push[1] - spot[1] * 0.6, push[2] - spot[2] * 2.2];
             let strength = length(pull).max(1e-6);
             let step = strength.min(heat);
             for k in 0..3 {
@@ -406,18 +436,15 @@ pub fn layout(count: usize, edges: &[(usize, usize)], groups: &[String]) -> Vec<
         }
         heat *= 0.985;
     }
-    // Fitted to -1..1 by the most of them: a few loners far out sit on the edge
-    // rather than squeezing all the others into the middle.
-    let mut middle = [0.0f32; 3];
-    for spot in &spots {
-        for k in 0..3 {
-            middle[k] += spot[k] / count as f32;
-        }
-    }
-    let mut reaches: Vec<f32> = spots.iter().map(|s| (0..3).map(|k| (s[k] - middle[k]).abs()).fold(0.0, f32::max)).collect();
-    reaches.sort_by(f32::total_cmp);
-    let reach = reaches[((count as f32 * 0.92) as usize).min(count - 1)].max(1e-6);
-    spots.into_iter().map(|s| [0, 1, 2].map(|k| ((s[k] - middle[k]) / reach).clamp(-1.0, 1.0))).collect()
+    // Fitted to -1..1 by the most of them, each side for itself: a few loners far out sit
+    // on the edge rather than squeezing all the others into the middle.
+    let fitted = [0, 1].map(|k| {
+        let middle = spots.iter().map(|s| s[k]).sum::<f32>() / count as f32;
+        let mut reaches: Vec<f32> = spots.iter().map(|s| (s[k] - middle).abs()).collect();
+        reaches.sort_by(f32::total_cmp);
+        (middle, reaches[((count as f32 * 0.97) as usize).min(count - 1)].max(1e-6))
+    });
+    spots.into_iter().map(|s| [0, 1].map(|k| ((s[k] - fitted[k].0) / fitted[k].1).clamp(-1.0, 1.0))).collect()
 }
 
 // --- Art ---------------------------------------------------------------------
@@ -584,13 +611,15 @@ mod tests {
         fs::write(place.join("src/shared/ArenaTests.luau"), "return {}").unwrap();
         fs::write(place.join("src/shared/Shop.spec.luau"), "return {}").unwrap();
         fs::write(place.join("src/shared/Testing.luau"), "return {}").unwrap();
+        fs::write(place.join("src/server/init.server.luau"), "return {}").unwrap();
         let map = code_map(&place).unwrap();
         let nodes = map["nodes"].as_array().unwrap();
         let find = |name: &str| nodes.iter().position(|n| n["name"] == name).unwrap();
-        assert_eq!(nodes.len(), 6, "packages are someone else's code: {nodes:?}");
+        assert_eq!(nodes.len(), 7, "packages are someone else's code: {nodes:?}");
         assert_eq!(nodes[find("ArenaTests")]["kind"], "test", "named for its tests");
         assert_eq!(nodes[find("Shop")]["kind"], "test", "a .spec file");
         assert_eq!(nodes[find("Testing")]["kind"], "module", "only the end of the name counts");
+        assert_eq!((&nodes[find("Server")]["group"], &nodes[find("Server")]["kind"]), (&json!("ServerScriptService"), &json!("server")), "init at the top of a place is that place");
         let (arena, combat, main) = (find("Arena"), find("Combat"), find("Main"));
         assert_eq!(nodes[main]["kind"], "server");
         assert_eq!(nodes[main]["group"], "ServerScriptService.Server");
@@ -602,8 +631,8 @@ mod tests {
         wanted.sort();
         assert_eq!(edges, wanted, "a require to nothing known draws nothing");
         for node in nodes {
-            for side in ["x", "y", "z"] {
-                assert!((-1.0..=1.0).contains(&node[side].as_f64().unwrap()), "{node}");
+            for side in ["x", "y"] {
+                assert_eq!(node[side].as_f64().is_some_and(|at| (-1.0..=1.0).contains(&at)), node["kind"] != "test", "{node}");
             }
         }
         assert!(code_map(&scratch("notrojo")).is_err());
@@ -613,10 +642,10 @@ mod tests {
     #[test]
     fn the_layout_is_the_same_each_time_keeps_points_apart_and_linked_ones_closer() {
         let groups: Vec<String> = (0..30).map(|i| if i < 15 { "a".into() } else { "b".into() }).collect();
-        let edges: Vec<(usize, usize)> = (1..15).map(|i| (0, i)).collect();
+        let edges: Vec<(usize, usize, f32)> = (1..15).map(|i| (0, i, 1.0)).collect();
         let one = layout(30, &edges, &groups);
         assert_eq!(one, layout(30, &edges, &groups), "the same map every time");
-        let far = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
         for a in 0..30 {
             for b in a + 1..30 {
                 assert!(far(one[a], one[b]) > 0.01, "{a} and {b} on top of each other");
@@ -625,9 +654,9 @@ mod tests {
         let linked: f32 = (1..15).map(|i| far(one[0], one[i])).sum::<f32>() / 14.0;
         let apart: f32 = (15..30).map(|i| far(one[0], one[i])).sum::<f32>() / 15.0;
         assert!(linked < apart, "linked {linked} should be closer than the others {apart}");
-        let depth: Vec<f32> = one.iter().map(|s| s[2]).collect();
-        let (low, high) = depth.iter().fold((f32::MAX, f32::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
-        assert!(high - low > 0.5, "the points spread in depth too, to be seen turning: {low}..{high}");
+        for (name, about) in [("ShopPanel", "shop"), ("ShopsData", "shop"), ("Boss", "boss"), ("arena", "arena"), ("UIScale", "u"), ("", "")] {
+            assert_eq!(subject(name), about, "{name}");
+        }
         assert!(layout(0, &[], &[]).is_empty());
         assert_eq!(layout(1, &[], &["a".into()]).len(), 1);
     }
