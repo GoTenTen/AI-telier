@@ -14,6 +14,7 @@ sounds, skills or updates; GAME=0 for a project that is not a Roblox game.
 ATELIER_PROBE_TEAM=1, ATELIER_PROBE_SWITCH=0,0.5 (another team, that moment of the change), ATELIER_PROBE_FORWARD=0, ATELIER_PROBE_LIFE=working,asking,done,calm,
 ATELIER_PROBE_MOCKUP=page.html opens a mock-up, with its card in the first conversation;
 ATELIER_PROBE_OVER=4 opens the search over it, 4 seconds before the picture.
+ATELIER_PROBE_OPEN=blender-view opens Blender's scene; BLENDER=path uses a real blender.exe.
 ACCOUNTS=Perso,Travail: Claude accounts added, signed in, with their own figures.
 USAGE=1 with ATELIER_PROBE_TAB=usage: some stretches of five hours already kept.
 and the others of docs/HANDOFF.md. Start two at once at least a second apart.
@@ -28,7 +29,7 @@ target = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or pathlib.Path(__file_
 fake = str(target/'examples/fake_cli.exe')
 out, middle = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else '0'
 (top/'app').mkdir()
-(top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':dict({'path':str(repo),'test':None},**({'serve':['rojo','serve']} if os.environ.get('GAME','1')=='1' else {}))},'claude':fake,'antigravity':fake,'blender':str(target/'examples/fake_blender.exe'),
+(top/'app/config.json').write_text(json.dumps({'projects':{'LaMenace':dict({'path':str(repo),'test':None},**({'serve':['rojo','serve']} if os.environ.get('GAME','1')=='1' else {}))},'claude':fake,'antigravity':fake,'blender':os.environ.get('BLENDER') or str(target/'examples/fake_blender.exe'),
   'settings':{'aesthetic':'on','super_account':'claude','accent':os.environ.get('ACC','bleu'),'theme':os.environ.get('TH','dark'),'project':'LaMenace','motion':os.environ.get('MO','on'),'layout':os.environ.get('LAY','roulette'),'super_limit':'3','side':os.environ.get('SIDE','open'),'finish':os.environ.get('FI','usual'),'medals':os.environ.get('MED','free'),**({'overlap':os.environ['OV']} if 'OV' in os.environ else {}),'text_size':os.environ.get('TEXT','100')}}))
 if 'USAGE' in os.environ:
     def part(ai, ago, used, total, model):
